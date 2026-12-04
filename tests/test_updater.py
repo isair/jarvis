@@ -603,22 +603,10 @@ class TestUpdateStatus:
         assert status.releases_since_current == []
 
     @pytest.mark.unit
-    def test_collects_all_releases_since_current_version(self):
-        """Stable channel should return every release newer than the installed version."""
+    def test_orders_newer_stable_releases_by_version(self):
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = [
-            {
-                "id": 3,
-                "tag_name": "v1.3.0",
-                "name": "v1.3.0",
-                "draft": False,
-                "prerelease": False,
-                "html_url": "https://example.com/v1.3.0",
-                "body": "* feat: feature three (#3)",
-                "assets": [{"id": 300, "name": "Jarvis-macOS-arm64.zip",
-                            "browser_download_url": "https://example.com/dl3", "size": 1000}],
-            },
             {
                 "id": 2,
                 "tag_name": "v1.2.0",
@@ -629,6 +617,17 @@ class TestUpdateStatus:
                 "body": "* fix: bug two (#2)",
                 "assets": [{"id": 200, "name": "Jarvis-macOS-arm64.zip",
                             "browser_download_url": "https://example.com/dl2", "size": 1000}],
+            },
+            {
+                "id": 3,
+                "tag_name": "v1.10.0",
+                "name": "v1.10.0",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://example.com/v1.10.0",
+                "body": "* feat: feature three (#3)",
+                "assets": [{"id": 300, "name": "Jarvis-macOS-arm64.zip",
+                            "browser_download_url": "https://example.com/dl3", "size": 1000}],
             },
             {
                 "id": 1,
@@ -649,10 +648,11 @@ class TestUpdateStatus:
                     with patch("platform.machine", return_value="arm64"):
                         status = check_for_updates()
                         assert status.update_available is True
-                        assert status.latest_release.version == "1.3.0"
-                        assert len(status.releases_since_current) == 2
-                        assert status.releases_since_current[0].version == "1.3.0"
-                        assert status.releases_since_current[1].version == "1.2.0"
+                        assert status.latest_release is not None
+                        assert status.latest_release.download_url == "https://example.com/dl3"
+                        assert [release.version for release in status.releases_since_current] == [
+                            "1.10.0", "1.2.0"
+                        ]
 
     @pytest.mark.unit
     def test_releases_since_current_empty_when_no_update(self):
