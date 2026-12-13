@@ -30,7 +30,7 @@ _SMALL_MODEL_THRESHOLD = 7.5
 
 # Model families whose bare names (no size tag) should be treated as SMALL.
 # Sized variants follow the size threshold like any other model — e.g.
-# ``gemma4:12b`` is LARGE, only a bare ``gemma4`` (the 2B default) is SMALL.
+# ``qwen3.8:27b`` is LARGE, only a bare ``gemma4`` (the 2B default) is SMALL.
 _SMALL_MODEL_FAMILIES = ("gemma4", "gemma-4")
 
 # Regex to extract parameter count from a model name.
