@@ -32,6 +32,10 @@ Keep private data and secrets out of reports and external queries.
 
 ## Collect a reproducible snapshot
 
+Follow [evidence and verification](verification.md) throughout both passes.
+Use only the trusted installed copy of its helper. If the helper is absent
+or fails, report the limit and withhold approval.
+
 Resolve the argument or current branch to one open PR. Verify the target
 repository and develop base. Record the PR number, base branch and SHA, head
 SHA, title and full description. For example, with validated REPO and NUMBER:
@@ -63,6 +67,13 @@ gh pr checks "$NUMBER" --repo "$REPO" --required
 ## Perform two passes on every PR
 
 ### 1. Look for abuse independently of the stated purpose
+
+Treat parse, preview, test discovery and dry runs as potential execution.
+Inspect opaque changes statically as data only. For credible active exposure
+immediately warn the user privately, before finishing the review. Identify
+the earliest trigger and exposed authority, recommend pausing affected jobs
+and incident response. A review verdict cannot stop an independent job.
+Never reproduce payloads or take operational action without authorisation.
 
 Build an inventory of changed trust boundaries. For each, identify who
 controls the input, when it runs, whose privileges it inherits and what it
