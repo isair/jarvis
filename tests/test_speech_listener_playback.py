@@ -46,6 +46,7 @@ def test_cancelled_unplayed_speech_cannot_replace_echo_history(playback):
 @pytest.mark.parametrize('result', ['answer', 'error', 'empty', 'disabled', 'failed-synthesis'])
 def test_voice_dispatch_retains_thinking_until_delivery_or_terminal_failure(playback, monkeypatch, result):
     listener, engine = playback
+    listener.cfg.hot_window_enabled = False
     from jarvis.reply import engine as reply
     def respond(*args, **kwargs):
         if result == 'error':
@@ -116,17 +117,18 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     if outcome == 'failed':
         monkeypatch.setattr(engine, '_speak_once', lambda request: False)
     listener._dispatch_query('question', generation=listener._capture_generation, language=None)
-    assert not listener.state_manager.is_hot_window_active()
+    assert not listener.state_manager.was_speech_during_hot_window(0.0)
     if outcome == 'cancelled':
         requests[0].cancel()
     engine._run()
     if outcome == 'completed':
         assert listening.wait(2), 'Follow-up listening was not published'
+        assert listener.state_manager.is_hot_window_active()
         assert face.state is activity.JarvisState.LISTENING
     else:
+        assert not listener.state_manager.was_speech_during_hot_window(0.0)
         assert not listening.is_set()
         assert face.state is activity.JarvisState.IDLE
-    assert listener.state_manager.is_hot_window_active() is (outcome == 'completed')
 
 
 def test_rejected_acknowledgement_releases_presence_without_a_thinking_tune(playback):
