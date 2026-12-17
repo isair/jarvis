@@ -34,7 +34,8 @@ def test_daemon_drains_timers_before_tts_and_reopens_for_its_next_run(monkeypatc
         manager.set_announcer(lambda entry, on_terminal: None)
         managers.append(manager)
         entries.append(manager.start(30, 'Owned daemon countdown'))
-        daemon.request_stop()
+        if not smoke:
+            daemon.request_stop()
 
     def stop_tts():
         assert not entries[-1].timer.is_alive(), 'TTS retired before its countdown worker'

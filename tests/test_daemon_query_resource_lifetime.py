@@ -79,7 +79,7 @@ def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeyp
     def start_voice():
         daemon.submit_text_query('Owned query', on_complete=completed.append)
         assert entered.wait(3)
-        if exit_mode == 'requested':
+        if exit_mode == 'requested' and not smoke:
             daemon.request_stop()
 
     def save_diary(*args, **kwargs):
