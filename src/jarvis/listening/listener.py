@@ -399,8 +399,19 @@ def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: st
 
     path = prepare_faster_whisper_model(model_name)
     print(f"     🎤 Loading Whisper '{model_name}' (device={device}, compute={compute_type})...", flush=True)
-    return WhisperModel(path, device=device, compute_type=compute_type,
-                        cpu_threads=cpu_threads, local_files_only=True)
+    try:
+        return WhisperModel(path, device=device, compute_type=compute_type,
+                            cpu_threads=cpu_threads, local_files_only=True)
+    except (MemoryError, RuntimeError) as error:
+        if not isinstance(error, MemoryError) and not str(error).lower().startswith(
+            "mkl_malloc: failed to allocate memory"
+        ):
+            raise
+        debug_log("faster-whisper model memory allocation failed", "voice")
+        raise RuntimeError(
+            "Could not allocate memory for Whisper. Close other applications or choose "
+            "a smaller Whisper model in Settings, then restart Jarvis."
+        ) from None
 
 
 @contextmanager

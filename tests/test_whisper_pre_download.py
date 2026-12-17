@@ -124,6 +124,32 @@ def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, cap
     assert 'Listening!' not in output
 
 
+@pytest.mark.parametrize('memory_failure', ['mkl', 'python'])
+def test_model_allocation_failure_gives_recovery_guidance(tmp_path, monkeypatch, capsys, memory_failure):
+    listener, module = listener_for_loading(monkeypatch)
+    cache = complete_model(tmp_path / 'private-model')
+    configured_model = listener.cfg.whisper_model
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', lambda name: str(cache))
+
+    def fail_model_load(*args, **kwargs):
+        if memory_failure == 'mkl':
+            raise RuntimeError(f'mkl_malloc: failed to allocate memory ({cache})')
+        raise MemoryError(str(cache))
+
+    monkeypatch.setattr(module, 'WhisperModel', fail_model_load)
+    listener.run()
+
+    output = capsys.readouterr().out
+    assert 'Failed to load Whisper model' in output
+    assert 'allocate memory' in output
+    assert 'smaller Whisper model in Settings' in output
+    assert 'restart Jarvis' in output
+    assert str(cache) not in output
+    assert 'Listening!' not in output
+    assert listener.cfg.whisper_model == configured_model
+    assert (cache / 'model.bin').read_bytes() == b'{}'
+
+
 def test_listener_passes_complete_path_and_forbids_network_loading(tmp_path, monkeypatch):
     import numpy as np
     from types import SimpleNamespace

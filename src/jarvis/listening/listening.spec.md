@@ -574,6 +574,14 @@ to resume. Both retain cached files and stop automatic startup retries. Raw
 exception messages, request URLs and private paths are excluded from the child
 error result. Certificate verification remains enabled.
 
+### Model memory allocation
+
+When the local faster-whisper constructor raises a Python memory error or an
+MKL allocation failure, Jarvis reports that the model could not allocate memory.
+The diagnostic suggests closing other applications or choosing a smaller
+Whisper model in Settings, then restarting Jarvis. It omits the local model
+path and does not change the configured model.
+
 ### Corrupted Cache Recovery
 
 If the HuggingFace model cache is corrupted (e.g. from an interrupted download), the system detects the CTranslate2 "unable to open file" error, deletes the parent `models--` cache directory, and retries the download once. Automatic deletion requires a recognised snapshot directly within the configured HuggingFace Hub cache. Local model directories, nested non-cache directories and symlinked model roots are retained. Recovery is attempted at most once per startup, across all device and compute fallbacks. Downloaded files from that attempt remain available to later fallbacks and restarts. Missing-file errors take priority over device and compute classification, including when the cache path contains those terms. If the retry also fails, a message guides the user to manually delete the cache, and the final failure reports the latest loading error.
