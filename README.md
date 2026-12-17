@@ -40,6 +40,8 @@ Your diary and knowledge graph stay on your computer. Speech and chat models run
 | Windows · x64 | `Jarvis-Windows-x64.zip` | Extract, then run `Jarvis.exe` |
 | Linux · x64 | `Jarvis-Linux-x64.tar.gz` | Extract, then run `./Jarvis/Jarvis` |
 
+Windows Application Control can block the unsigned installer. If setup shows Error 4551, see [Windows installation troubleshooting](docs/CONFIGURATION.md#windows-application-control).
+
 **2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp.
 
 **3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
