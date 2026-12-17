@@ -1485,14 +1485,13 @@ class TestWhisperRateLimitRetry:
         _mock_input_devices(audio, [{"name": "Test Mic", "max_input_channels": 1}])
         audio.InputStream.side_effect = Exception("Stop test here")
         monkeypatch.setattr(listener, "sd", audio)
-        clock = MagicMock(wraps=time)
-        clock.sleep.return_value = None
-        monkeypatch.setattr(listener, "time", clock)
         instance = listener.VoiceListener(
             MagicMock(), _create_mock_config(whisper_model="medium"),
             MagicMock(), MagicMock(),
         )
-        return instance, model_factory, clock.sleep
+        wait = MagicMock(return_value=False)
+        monkeypatch.setattr(instance._stop_event, "wait", wait)
+        return instance, model_factory, wait
 
     def test_429_retried_then_succeeds(self, retry_listener):
         """WhisperModel loading retries on 429 and succeeds."""

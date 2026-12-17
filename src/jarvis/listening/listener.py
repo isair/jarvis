@@ -453,6 +453,7 @@ class VoiceListener(threading.Thread):
         self.dialogue_memory = dialogue_memory
         self.on_low_confidence = on_low_confidence
         self._should_stop = False
+        self._stop_event = threading.Event()
         self._capture_pause_reasons = frozenset()
         self._capture_pause_reset_pending = False
         self._capture_generation = 0
@@ -553,6 +554,7 @@ class VoiceListener(threading.Thread):
     def stop(self) -> None:
         """Stop the voice listener."""
         self._should_stop = True
+        self._stop_event.set()
         self.state_manager.stop()
         self._stop_thinking_tune()
 
@@ -1600,6 +1602,13 @@ class VoiceListener(threading.Thread):
         except Exception as exc:
             self._audio_callback_error = str(exc)
 
+    def _wait_for_whisper_retry(self, seconds: float) -> bool:
+        """Wait for the next attempt unless the listener is stopping."""
+        if self._stop_event.wait(seconds) or self._should_stop:
+            debug_log("listener stopped during Whisper download backoff", "voice")
+            return False
+        return True
+
     def _determine_whisper_backend(self) -> str:
         """Determine which Whisper backend to use based on config and availability."""
         backend_pref = getattr(self.cfg, "whisper_backend", "auto")
@@ -2005,7 +2014,8 @@ class VoiceListener(threading.Thread):
                         wait = 2 ** (attempt + 1)
                         debug_log(f"rate limited loading MLX Whisper (attempt {attempt + 1}): {e}", "voice")
                         print(f"  ⏳ Rate limited by HuggingFace, retrying in {wait}s ({attempt + 1}/{max_retries})...", flush=True)
-                        time.sleep(wait)
+                        if not self._wait_for_whisper_retry(wait):
+                            return
                         continue
                     debug_log(f"failed to initialise MLX Whisper: {e}", "voice")
                     print(f"  ❌ Failed to initialise MLX Whisper: {e}", flush=True)
@@ -2151,7 +2161,8 @@ class VoiceListener(threading.Thread):
                         for retry_num in range(1, _max_retries + 1):
                             wait = _backoff ** retry_num
                             print(f"  ⏳ {retry_reason}, retrying in {wait}s ({retry_num}/{_max_retries})...", flush=True)
-                            time.sleep(wait)
+                            if not self._wait_for_whisper_retry(wait):
+                                return
                             try:
                                 self.model = _load_faster_whisper_model(
                                     model_name, device=try_device, compute_type=try_compute,

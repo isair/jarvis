@@ -39,6 +39,7 @@ def listener(rate=48000):
     obj._capture_generation = 0
     obj._transcription_worker_thread = None
     import threading
+    obj._stop_event = threading.Event()
     obj._audio_worker_thread = None
     obj._audio_state_lock = threading.RLock()
     obj._audio_generation = 0
