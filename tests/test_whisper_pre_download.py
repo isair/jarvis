@@ -82,6 +82,25 @@ def test_successful_child_cannot_supply_incomplete_model(tmp_path, monkeypatch):
     assert failure.value.category == 'incomplete'
 
 
+@pytest.mark.parametrize("message,expected", [
+    ("HTTP 429", ("error", "rate_limit", "HTTP 429")),
+    ("Could not read /owned/archive-429/model.bin", ("error", "download", "RuntimeError")),
+], ids=["legacy-status", "private-path"])
+def test_download_child_classifies_legacy_status_without_returning_path(monkeypatch, message, expected):
+    from unittest.mock import MagicMock
+    import faster_whisper.utils
+
+    def fail_download(model_name):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(faster_whisper.utils, "download_model", fail_download)
+    connection = MagicMock()
+
+    model_download._download_worker(connection, "small")
+
+    assert connection.send.call_args.args == (expected,)
+
+
 def test_rate_limit_status_survives_wrapped_cache_error():
     from types import SimpleNamespace
     original = RuntimeError('remote request rejected')

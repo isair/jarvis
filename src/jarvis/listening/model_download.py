@@ -44,7 +44,10 @@ def _complete_faster_whisper_model(path: str) -> bool:
 
 
 def _download_error_category(error: Exception) -> str:
-    """Classify structured failures through the Hub's nested cache errors."""
+    """Classify failures through the Hub's nested cache errors."""
+    if isinstance(error, ModelDownloadError):
+        return error.category
+
     import errno
     import ssl
 
@@ -70,8 +73,8 @@ def _download_error_category(error: Exception) -> str:
             current.__cause__, current.__context__, getattr(current, 'reason', None),
             *current.args,
         ) if isinstance(item, BaseException))
-    if any(getattr(getattr(item, 'response', None), 'status_code', None) == 429
-           for item in errors):
+    statuses = [getattr(getattr(item, 'response', None), 'status_code', None) for item in errors]
+    if 429 in statuses:
         return 'rate_limit'
     filesystem_errors = [item for item in errors if isinstance(item, OSError)
                          and not isinstance(item, (ssl.SSLError, RequestException))]
@@ -96,22 +99,23 @@ def _download_error_category(error: Exception) -> str:
     if (any(isinstance(item, network_errors) for item in errors)
             or any(item.errno in network_codes for item in filesystem_errors)):
         return 'network'
+
+    # Older adapters may only preserve the HTTP status line.
+    for item, status in zip(errors, statuses):
+        if status is not None:
+            continue
+        message = str(item).lstrip().casefold()
+        if message == 'http 429' or message.startswith((
+            '429 too many requests', '429 client error: too many requests',
+            'http 429 ', 'http 429:',
+        )):
+            return 'rate_limit'
     return 'download'
 
 
 def is_whisper_rate_limited(error: Exception) -> bool:
     """Recognise a classified or explicit Hub HTTP 429 failure."""
-    if isinstance(error, ModelDownloadError):
-        return error.category == "rate_limit"
-    category = _download_error_category(error)
-    if category != "download":
-        return category == "rate_limit"
-    # Older adapters may only preserve the HTTP status line.
-    message = str(error).lstrip().casefold()
-    return message == "http 429" or message.startswith((
-        "429 too many requests", "429 client error: too many requests",
-        "http 429 ", "http 429:",
-    ))
+    return _download_error_category(error) == 'rate_limit'
 
 
 def _download_worker(connection, model_name: str) -> None:
@@ -133,8 +137,7 @@ def _download_worker(connection, model_name: str) -> None:
             raise ModelDownloadError('incomplete_download', 'required model files are missing')
         connection.send(('ready', path, ''))
     except Exception as error:
-        category = (error.category if isinstance(error, ModelDownloadError)
-                    else _download_error_category(error))
+        category = _download_error_category(error)
         detail = 'HTTP 429' if category == 'rate_limit' else type(error).__name__
         connection.send(('error', category, detail))
     finally:
