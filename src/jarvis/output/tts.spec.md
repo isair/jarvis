@@ -13,6 +13,10 @@ backend. The daemon reports availability after startup, and continues initialisi
 the listener and text chat when speech output is unavailable. Saved settings are
 unchanged; restarting Jarvis creates a fresh engine that can load a repaired model.
 
+Packaged desktop builds include Piper. Chatterbox requires a source
+installation. If a packaged build loads a saved Chatterbox selection, speech
+startup reports how to select Piper or use the source installation.
+
 ## Queued utterance ownership
 
 Each speech submission returns a cancellable `SpeechRequest` that owns its

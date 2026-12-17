@@ -29,6 +29,7 @@ from jarvis.config import (
     SUPPORTED_CHAT_MODELS,
 )
 from jarvis.debug import debug_log
+from jarvis.output import chatterbox_installation_hint
 from jarvis.utils.audio_diagnostics import input_device_label
 from desktop_app.themes import apply_theme
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
@@ -53,6 +54,7 @@ class FieldMeta:
     step: Optional[float] = None
     suffix: Optional[str] = None
     nullable: bool = False  # Whether None/"" is a valid value (shows "Default" option)
+    disabled_choices: frozenset[str] = frozenset()
 
 
 # Categories and their display order
@@ -182,8 +184,15 @@ def _build_field_metadata() -> List[FieldMeta]:
     # --- Text-to-Speech ---
     f("tts_enabled", "Enable TTS", "Enable text-to-speech output",
       "tts", "bool")
-    f("tts_engine", "TTS Engine", "Speech synthesis engine",
-      "tts", "choice", choices=[("piper", "Piper (Neural)"), ("chatterbox", "Chatterbox (Voice Cloning)")])
+    chatterbox_hint = chatterbox_installation_hint()
+    chatterbox_label = "Chatterbox (Voice Cloning)"
+    disabled_engines = frozenset()
+    if chatterbox_hint:
+        chatterbox_label = "Chatterbox (requires source installation)"
+        disabled_engines = frozenset({"chatterbox"})
+    f("tts_engine", "TTS Engine", chatterbox_hint or "Speech synthesis engine",
+      "tts", "choice", choices=[("piper", "Piper (Neural)"), ("chatterbox", chatterbox_label)],
+      disabled_choices=disabled_engines)
     f("tts_rate", "Speech Rate", "Words per minute (200 = normal)",
       "tts", "int", min_val=80, max_val=400, step=10, suffix="WPM", nullable=True)
 
@@ -597,6 +606,8 @@ class SettingsWindow(QDialog):
             choices = get_input_devices() if fm.field_type == "device" else (fm.choices or [])
             for val, display in choices:
                 w.addItem(display, val)
+                if val in fm.disabled_choices:
+                    w.model().item(w.count() - 1).setEnabled(False)
             cur_str = str(current) if current is not None else ""
             idx = w.findData(cur_str)
             if idx < 0:
