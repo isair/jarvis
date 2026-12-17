@@ -1,6 +1,8 @@
 """Prepare local Whisper files before GPU model initialisation."""
 
+from os import stat_result
 from pathlib import Path
+from stat import S_ISDIR, S_ISREG
 
 from jarvis.debug import debug_log
 
@@ -30,13 +32,21 @@ class ModelDownloadError(RuntimeError):
         super().__init__(f"Whisper model download {category}: {detail}")
 
 
+def _stat_if_present(path: Path) -> stat_result | None:
+    try:
+        return path.stat()
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+
+
 def _faster_whisper_file_error(path: str) -> str | None:
     """Describe incomplete model files using only fixed public filenames."""
     root = Path(path)
     required = ('model.bin', 'config.json', 'tokenizer.json')
 
     def has_contents(file: Path) -> bool:
-        return file.is_file() and file.stat().st_size > 0
+        info = _stat_if_present(file)
+        return info is not None and S_ISREG(info.st_mode) and info.st_size > 0
 
     try:
         missing = [name for name in required if not has_contents(root / name)]
@@ -187,7 +197,13 @@ def prepare_faster_whisper_model(model_name: str) -> str:
     """Return complete local files, isolating every required network download."""
     from faster_whisper.utils import download_model
 
-    if Path(model_name).is_dir():
+    try:
+        model_status = _stat_if_present(Path(model_name))
+    except OSError as error:
+        category = _download_error_category(error)
+        debug_log(f'Whisper configured model path check failed: {category}', 'voice')
+        raise ModelDownloadError(category, 'configured model path could not be checked') from None
+    if model_status is not None and S_ISDIR(model_status.st_mode):
         if detail := _faster_whisper_file_error(model_name):
             raise ModelDownloadError('incomplete', detail)
         return model_name

@@ -291,6 +291,56 @@ def test_unreadable_snapshot_does_not_report_missing_vocabulary(tmp_path, monkey
     assert detail == 'required model files could not be checked'
 
 
+def test_unreadable_required_file_does_not_report_a_missing_file(tmp_path, monkeypatch):
+    import errno
+    import faster_whisper.utils
+
+    snapshot = complete_model(tmp_path / 'private-snapshot')
+    tokeniser = snapshot / 'tokenizer.json'
+    stat, is_file = Path.stat, Path.is_file
+
+    def deny_tokeniser_stat(path, *args, **kwargs):
+        if path == tokeniser:
+            raise PermissionError(errno.EACCES, 'Synthetic stat denial', str(path))
+        return stat(path, *args, **kwargs)
+
+    def suppress_lookup_error(path):
+        # Python 3.14's file predicate suppresses filesystem errors.
+        return path != tokeniser and is_file(path)
+
+    monkeypatch.setattr(Path, 'stat', deny_tokeniser_stat)
+    monkeypatch.setattr(Path, 'is_file', suppress_lookup_error)
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', lambda name: str(snapshot))
+    connection = MagicMock()
+    model_download._download_worker(connection, 'small')
+    assert connection.send.call_args.args[0] == (
+        'error', 'incomplete_download', 'required model files could not be checked',
+    )
+
+
+def test_unreadable_explicit_model_path_is_private_and_does_not_download(tmp_path, monkeypatch):
+    import errno
+    import faster_whisper.utils
+
+    snapshot = complete_model(tmp_path / 'private-model')
+    stat = Path.stat
+
+    def deny_snapshot_stat(path, *args, **kwargs):
+        if path == snapshot:
+            raise PermissionError(errno.EACCES, 'Synthetic root stat denial', str(path))
+        return stat(path, *args, **kwargs)
+
+    def forbid_download(*args, **kwargs):
+        pytest.fail('An unreadable local path must not be sent to the Hub')
+
+    monkeypatch.setattr(Path, 'stat', deny_snapshot_stat)
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', forbid_download)
+    with pytest.raises(model_download.ModelDownloadError) as failure:
+        model_download.prepare_faster_whisper_model(str(snapshot))
+    assert failure.value.category == 'cache_access'
+    assert str(snapshot) not in str(failure.value)
+
+
 @pytest.mark.parametrize('cached', [True, False])
 @pytest.mark.parametrize('failure', ['rate_limit', 'network'])
 def test_download_failure_uses_complete_cache_or_preserves_cause(tmp_path, monkeypatch, cached, failure):
