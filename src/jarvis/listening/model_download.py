@@ -1,6 +1,11 @@
 """Prepare local Whisper files before GPU model initialisation."""
 
+import time
+from collections.abc import Callable
+
 from jarvis.debug import debug_log
+
+_CANCELLATION_POLL_SEC = 0.1
 
 
 def prepare_mlx_model(repo: str) -> str:
@@ -26,6 +31,15 @@ class ModelDownloadError(RuntimeError):
     def __init__(self, category: str, detail: str):
         self.category = category
         super().__init__(f"Whisper model download {category}: {detail}")
+
+
+class ModelDownloadCancelled(Exception):
+    """Model preparation stopped at the listener's request."""
+
+
+def _check_download_cancellation(stop_requested: Callable[[], bool] | None) -> None:
+    if stop_requested is not None and stop_requested():
+        raise ModelDownloadCancelled
 
 
 def _complete_faster_whisper_model(path: str) -> bool:
@@ -126,25 +140,50 @@ def _download_worker(connection, model_name: str) -> None:
         connection.close()
 
 
-def _run_download_worker(model_name: str, timeout_sec: float = 300) -> str:
+def _run_download_worker(
+    model_name: str,
+    timeout_sec: float = 300,
+    *,
+    stop_requested: Callable[[], bool] | None = None,
+) -> str:
     """Bound child execution and reap it before exposing its result."""
     import multiprocessing
 
+    _check_download_cancellation(stop_requested)
     context = multiprocessing.get_context('spawn')
     receiver, sender = context.Pipe(duplex=False)
     process = context.Process(target=_download_worker, args=(sender, model_name))
     started = False
+    cancelled = False
     try:
+        _check_download_cancellation(stop_requested)
         process.start()
         started = True
         sender.close()
-        if not receiver.poll(timeout_sec):
-            raise ModelDownloadError('timeout', 'download exceeded its time limit')
+        deadline = time.monotonic() + timeout_sec
+        while True:
+            _check_download_cancellation(stop_requested)
+            remaining = max(0.0, deadline - time.monotonic())
+            interval = remaining if stop_requested is None else min(remaining, _CANCELLATION_POLL_SEC)
+            if receiver.poll(interval):
+                break
+            _check_download_cancellation(stop_requested)
+            if stop_requested is None or time.monotonic() >= deadline:
+                raise ModelDownloadError('timeout', 'download exceeded its time limit')
+        _check_download_cancellation(stop_requested)
         try:
             result = receiver.recv()
         except EOFError:
             raise ModelDownloadError('worker_exit', 'download process exited without a result') from None
-        process.join(timeout=1)
+        exit_deadline = time.monotonic() + 1
+        while process.is_alive():
+            _check_download_cancellation(stop_requested)
+            remaining = exit_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            interval = remaining if stop_requested is None else min(remaining, _CANCELLATION_POLL_SEC)
+            process.join(timeout=interval)
+        _check_download_cancellation(stop_requested)
         if process.is_alive():
             raise ModelDownloadError('worker_exit', 'download process did not stop after its result')
         if process.exitcode != 0:
@@ -157,6 +196,9 @@ def _run_download_worker(model_name: str, timeout_sec: float = 300) -> str:
         if status != 'ready' or not isinstance(value, str) or not _complete_faster_whisper_model(value):
             raise ModelDownloadError('incomplete', 'required model files are missing')
         return value
+    except ModelDownloadCancelled:
+        cancelled = True
+        raise
     except (OSError, RuntimeError) as error:
         if isinstance(error, ModelDownloadError):
             raise
@@ -171,12 +213,16 @@ def _run_download_worker(model_name: str, timeout_sec: float = 300) -> str:
             if process.is_alive():
                 process.kill()
                 process.join(timeout=1)
-            if not process.is_alive():
+            # Interpreter shutdown can also be joining this process.
+            if not cancelled and not process.is_alive():
                 process.close()
 
 
-def prepare_faster_whisper_model(model_name: str) -> str:
+def prepare_faster_whisper_model(
+    model_name: str, *, stop_requested: Callable[[], bool] | None = None,
+) -> str:
     """Return complete local files, isolating every required network download."""
+    _check_download_cancellation(stop_requested)
     from pathlib import Path
     from faster_whisper.utils import download_model
 
@@ -191,10 +237,14 @@ def prepare_faster_whisper_model(model_name: str) -> str:
             return path
     except Exception as error:
         debug_log(f'Whisper local cache unavailable: {type(error).__name__}', 'voice')
+    _check_download_cancellation(stop_requested)
     print('  📥 Checking Whisper model files (first run may download a large model)...', flush=True)
     debug_log('Starting isolated Whisper model download', 'voice')
     try:
-        path = _run_download_worker(model_name)
+        path = _run_download_worker(model_name, stop_requested=stop_requested)
+    except ModelDownloadCancelled:
+        debug_log('Whisper download stopped during listener shutdown', 'voice')
+        raise
     except ModelDownloadError as error:
         debug_log(f'Whisper download failed: {error.category}', 'voice')
         if error.category == 'disk_space':

@@ -112,7 +112,7 @@ def listener_for_loading(monkeypatch):
 
 def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, capsys):
     listener, module = listener_for_loading(monkeypatch)
-    def fail_preparation(name):
+    def fail_preparation(name, *, stop_requested):
         raise model_download.ModelDownloadError('worker_exit', 'download child aborted')
     monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', fail_preparation)
     def unsafe_model(*args, **kwargs):
@@ -129,7 +129,8 @@ def test_listener_passes_complete_path_and_forbids_network_loading(tmp_path, mon
     from types import SimpleNamespace
     listener, module = listener_for_loading(monkeypatch)
     ready = str(complete_model(tmp_path / 'ready'))
-    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', lambda name: ready)
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model',
+                        lambda name, *, stop_requested: ready)
     def load(path, **options):
         assert path == ready
         assert options['local_files_only']
@@ -151,7 +152,8 @@ def test_runtime_cpu_recovery_uses_isolated_local_model(tmp_path, monkeypatch):
         raise RuntimeError('CUDA runtime failed')
     listener.model = SimpleNamespace(transcribe=broken_decode)
     ready = str(complete_model(tmp_path / 'ready'))
-    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', lambda name: ready)
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model',
+                        lambda name, *, stop_requested: ready)
     def load(path, **options):
         assert path == ready
         assert options['local_files_only']
@@ -203,7 +205,7 @@ def test_retryable_preparation_recovers_before_listener_can_decode(tmp_path, mon
     detail = 'remote quota exhausted' if category == 'rate_limit' else 'required files missing'
     results = iter([model_download.ModelDownloadError(category, detail), ready])
     observed = []
-    def prepare(name):
+    def prepare(name, *, stop_requested):
         result = next(results)
         if isinstance(result, Exception):
             raise result
@@ -320,7 +322,7 @@ def test_retry_stops_when_preparation_becomes_non_retryable(monkeypatch, capsys,
     listener, module, _pause = retry_listener
     outcomes = iter([model_download.ModelDownloadError('incomplete_download', 'partial cache'),
                      model_download.ModelDownloadError(category, 'terminal preparation failure')])
-    def prepare(name):
+    def prepare(name, *, stop_requested):
         try:
             raise next(outcomes)
         except StopIteration:
@@ -340,7 +342,7 @@ def test_cache_recovery_stops_after_download_child_failure(tmp_path, monkeypatch
     listener, module = listener_for_loading(monkeypatch)
     snapshot = complete_model(tmp_path / 'models--Test--whisper' / 'snapshots' / 'revision')
     outcomes = iter([str(snapshot), model_download.ModelDownloadError('worker_exit', 'child aborted')])
-    def prepare(name):
+    def prepare(name, *, stop_requested):
         try:
             outcome = next(outcomes)
         except StopIteration:
@@ -362,7 +364,7 @@ def test_terminal_download_failure_explains_retained_cache_and_recovery(monkeypa
     def no_cache(*args, **kwargs):
         raise FileNotFoundError('fixture has no cached model')
     monkeypatch.setattr('faster_whisper.utils.download_model', no_cache)
-    def fail_worker(*args):
+    def fail_worker(*args, stop_requested):
         raise model_download.ModelDownloadError(category, 'fixture failure')
     monkeypatch.setattr(model_download, '_run_download_worker', fail_worker)
     with pytest.raises(model_download.ModelDownloadError) as failure:

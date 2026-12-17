@@ -2027,4 +2027,4 @@ def cached_whisper_files(monkeypatch, tmp_path):
     """Model-loading tests use an isolated Hub cache and synthetic local files."""
     monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr("jarvis.listening.model_download.prepare_faster_whisper_model",
-                        lambda name: name)
+                        lambda name, *, stop_requested: name)

@@ -58,7 +58,7 @@ def test_network_failure_explains_safe_recovery_and_retains_cache(monkeypatch, t
     cached = tmp_path / 'model.bin'
     cached.write_bytes(b'partial weights')
     monkeypatch.setattr('faster_whisper.utils.download_model', lambda *args, **kwargs: str(tmp_path))
-    def fail_worker(*args):
+    def fail_worker(*args, stop_requested):
         raise model_download.ModelDownloadError(category, 'FileNotFoundError')
     monkeypatch.setattr(model_download, '_run_download_worker', fail_worker)
     with pytest.raises(model_download.ModelDownloadError) as failure:
