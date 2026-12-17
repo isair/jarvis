@@ -42,7 +42,8 @@ configured rate. Successful Windows probing reports stream startup, not measured
 speech or signal quality. A failed Windows probe displays the reported error.
 Explicit access denials direct users to microphone privacy settings. Other
 startup errors direct users to Windows Sound settings or input selection in
-Jarvis Settings.
+Jarvis Settings. An unanticipated host error without a specific native
+cause also offers microphone privacy settings as a possible check.
 
 Five-second health windows accumulate sample-weighted RMS and peak levels for
 input channels and the actual mono downmix. These reductions run on the audio

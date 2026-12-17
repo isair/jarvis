@@ -767,32 +767,50 @@ def test_listener_reports_missing_default_before_loading_whisper(monkeypatch, ca
 
 
 @pytest.mark.parametrize(
-    'error, expected_hint, irrelevant_hint',
+    'error, expected_hints, irrelevant_hint',
     [
         (
-            RuntimeError('Unanticipated host error [PaErrorCode -9999]: Invalid parameter [MME error 11]'),
-            'Windows Sound settings',
+            RuntimeError('Unanticipated host error', -9999, (0, 11, 'Invalid parameter')),
+            ('Windows Sound settings',),
             'Privacy & security',
         ),
         (
             RuntimeError('Unable to access selected device [PaErrorCode -9996]'),
-            'Windows Sound settings',
+            ('Windows Sound settings',),
             'Privacy & security',
         ),
         (
             RuntimeError('Device access denied'),
-            'Privacy & security',
+            ('Privacy & security',),
             'Windows Sound settings',
         ),
         (
             PermissionError('Windows refused microphone use'),
-            'Privacy & security',
+            ('Privacy & security',),
+            'Windows Sound settings',
+        ),
+        (
+            RuntimeError('Unanticipated host error', -9999, (0, 1, 'Undefined external error')),
+            ('Windows Sound settings', 'Privacy & security'),
+            'MICROPHONE ACCESS DENIED',
+        ),
+        (
+            RuntimeError('Unanticipated host error', -9999, (1, -2147024891, 'Odmowa dostępu')),
+            ('Privacy & security',),
+            'Windows Sound settings',
+        ),
+        (
+            RuntimeError('Unanticipated host error', -9999, (1, 0x80070005, 'Odmowa dostępu')),
+            ('Privacy & security',),
             'Windows Sound settings',
         ),
     ],
-    ids=['host-error', 'invalid-device', 'explicit-denial', 'permission-error'],
+    ids=[
+        'host-error', 'invalid-device', 'explicit-denial', 'permission-error',
+        'opaque-mme-error', 'signed-access-denied', 'unsigned-access-denied',
+    ],
 )
-def test_windows_microphone_startup_reports_relevant_recovery(monkeypatch, capsys, error, expected_hint, irrelevant_hint):
+def test_windows_microphone_startup_reports_relevant_recovery(monkeypatch, capsys, error, expected_hints, irrelevant_hint):
     obj = listener()
     obj.cfg.voice_device = 'Synthetic microphone'
     obj._start_llm_warmup = lambda: pytest.fail('Microphone startup failure should stop voice initialisation')
@@ -810,7 +828,8 @@ def test_windows_microphone_startup_reports_relevant_recovery(monkeypatch, capsy
 
     output = capsys.readouterr().out
     assert str(error) in output
-    assert expected_hint in output
+    for hint in expected_hints:
+        assert hint in output
     assert irrelevant_hint not in output
 
 

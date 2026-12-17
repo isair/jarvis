@@ -1912,7 +1912,15 @@ class VoiceListener(threading.Thread):
                 elif mic_error[0] is not None:
                     error = mic_error[0]
                     message = str(error).casefold()
-                    access_denied = isinstance(error, PermissionError) or any(
+                    # PortAudio's unanticipated host error can include a native Windows code.
+                    portaudio_code = error.args[1] if len(error.args) > 1 else None
+                    host_error = (
+                        error.args[2] if portaudio_code == -9999 and len(error.args) > 2 else ()
+                    )
+                    host_code = host_error[1] if isinstance(host_error, tuple) and len(host_error) == 3 else None
+                    # E_ACCESSDENIED can be returned as a signed or unsigned HRESULT.
+                    windows_denied = isinstance(host_code, int) and (host_code & 0xFFFFFFFF) == 0x80070005
+                    access_denied = isinstance(error, PermissionError) or windows_denied or any(
                         detail in message for detail in (
                             "access denied", "access is denied", "permission denied", "unapproved",
                         )
@@ -1922,9 +1930,9 @@ class VoiceListener(threading.Thread):
                     if access_denied:
                         print("", flush=True)
                         print("  ┌─────────────────────────────────────────────────────────┐", flush=True)
-                        print("  │  🔒 MICROPHONE ACCESS BLOCKED BY WINDOWS               │", flush=True)
+                        print("  │  🔒 MICROPHONE ACCESS DENIED                           │", flush=True)
                         print("  │                                                         │", flush=True)
-                        print("  │  To fix this:                                          │", flush=True)
+                        print("  │  Check these settings:                                 │", flush=True)
                         print("  │  1. Open Windows Settings                              │", flush=True)
                         print("  │  2. Go to Privacy & security → Microphone              │", flush=True)
                         print("  │  3. Turn ON 'Microphone access'                        │", flush=True)
@@ -1940,6 +1948,13 @@ class VoiceListener(threading.Thread):
                             "or choose an available input in Jarvis Settings and restart Jarvis.",
                             flush=True,
                         )
+                        # MME code 1 is a generic error, so the cause can still be permission-related.
+                        if portaudio_code == -9999 and host_code in (None, 0, 1):
+                            print(
+                                "     🔒 If the problem persists, also check "
+                                "Privacy & security → Microphone in Windows Settings.",
+                                flush=True,
+                            )
                     return
                 elif mic_ok.is_set():
                     print("  ✅ Microphone stream startup OK (signal levels checked after capture starts)", flush=True)
