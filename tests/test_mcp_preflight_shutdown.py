@@ -1,9 +1,9 @@
-"""Daemon stop and command delivery while a stdio server is discovering tools."""
+"""Bundled daemon stop while a configured stdio server is discovering tools."""
 
 import os
 import sys
 import time
-from threading import Event, Thread
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
@@ -47,8 +47,7 @@ for line in sys.stdin:
 
 
 @pytest.mark.parametrize('phase', ['initialize', 'tools/list'])
-@pytest.mark.parametrize('delivery', ['bundled', 'stdin_eof', 'stdin_shutdown', 'stdin_queued'])
-def test_stop_during_owned_stdio_discovery(tmp_path, mock_config, monkeypatch, phase, delivery):
+def test_stop_during_owned_stdio_discovery(tmp_path, mock_config, monkeypatch, phase):
     mock_config.db_path = str(tmp_path / 'owned.db')
     mock_config.location_enabled = False
     mock_config.dictation_enabled = False
@@ -86,31 +85,7 @@ def test_stop_during_owned_stdio_discovery(tmp_path, mock_config, monkeypatch, p
         start=lambda: voice_started.append(True), stop=lambda: None,
         join=lambda **kw: None, is_alive=lambda: False,
     ))
-    received = []
-    read_request, handled_requests = Event(), Event()
-
-    def record(command):
-        received.append((command, bool(voice_started)))
-        if len(received) == 2:
-            handled_requests.set()
-
-    if delivery == 'bundled':
-        reader = writer = None
-        monkeypatch.delenv('JARVIS_STDIN_IPC', raising=False)
-    else:
-        read_fd, write_fd = os.pipe()
-        reader = os.fdopen(read_fd, 'r', encoding='utf-8')
-        writer = os.fdopen(write_fd, 'w', encoding='utf-8')
-        def read_stdin():
-            line = reader.readline()
-            if line.startswith(daemon.CHAT_QUERY_IPC_PREFIX):
-                read_request.set()
-            return line
-
-        monkeypatch.setattr(daemon.sys, 'stdin', SimpleNamespace(readline=read_stdin))
-        monkeypatch.setenv('JARVIS_STDIN_IPC', '1')
-        monkeypatch.setattr(daemon, 'submit_text_query', lambda text, **_: record(text))
-        monkeypatch.setattr(daemon, 'cancel_active_chat_query', lambda: record('cancel'))
+    monkeypatch.delenv('JARVIS_STDIN_IPC', raising=False)
     failures = []
 
     def run_daemon():
@@ -129,44 +104,20 @@ def test_stop_during_owned_stdio_discovery(tmp_path, mock_config, monkeypatch, p
         assert (pending / 'waiting').exists(), 'Owned server never reached the test phase'
         child = psutil.Process(int((pending / 'pid').read_text(encoding='ascii')))
         assert child.ppid() == os.getpid()
-        if writer is not None:
-            writer.write(f'{daemon.CHAT_QUERY_IPC_PREFIX}{{"text":"owned query"}}\n')
-            writer.flush()
-            assert read_request.wait(2), 'The subprocess reader was absent during discovery'
-            assert not received, 'The daemon dispatched commands before its owners were ready'
-        if delivery == 'stdin_eof':
-            writer.close()
-        elif delivery == 'stdin_shutdown':
-            writer.write('SHUTDOWN\n')
-            writer.flush()
-        elif delivery == 'stdin_queued':
-            writer.write(f'{daemon.CHAT_CANCEL_IPC_PREFIX}\n')
-            writer.flush()
-            (pending / 'release').touch()
-            assert handled_requests.wait(5), 'The daemon did not replay its queued commands'
-            assert received == [('owned query', True), ('cancel', True)]
-            writer.close()
-        else:
-            daemon.request_stop()
+        daemon.request_stop()
         owner.join(5)
         assert not owner.is_alive(), 'The daemon still waits for the owned MCP server after Stop'
         assert not child.is_running(), 'The daemon stopped before reaping its owned server'
-        if delivery != 'stdin_queued':
-            assert not (next_server / 'pid').exists(), 'The daemon started the next MCP server after Stop'
-            assert not voice_started, 'The daemon started voice after Stop'
-            assert not received, 'Shutdown dispatched a command buffered during startup'
+        assert not (next_server / 'pid').exists(), 'The daemon started the next MCP server after Stop'
+        assert not voice_started, 'The daemon started voice after Stop'
         assert not failures
         lock = acquire_daemon_lock()
         assert lock is not None, 'Cancelled startup still holds the instance lock'
         release_daemon_lock(lock)
     finally:
         (pending / 'release').touch()
-        if writer is not None and not writer.closed:
-            writer.close()
         daemon.request_stop()
         owner.join(8)
-        if reader is not None:
-            reader.close()
         mcp_runtime.shutdown_runtime()
         assert not owner.is_alive(), 'The owned baseline did not drain after release'
         if child is not None:

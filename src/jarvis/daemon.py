@@ -26,7 +26,7 @@ from .utils.console import configure_utf8_streams
 if sys.platform == 'win32' and not getattr(sys, 'frozen', False):
     configure_utf8_streams(sys)
 
-from typing import Callable, Optional
+from typing import Optional
 
 from .config import load_settings
 from .memory.db import Database
@@ -703,40 +703,6 @@ def _emit_task_event(event: dict) -> None:
     print(f"{TASK_EVENT_PREFIX}{json.dumps(event, ensure_ascii=False)}", flush=True)
 
 
-def _dispatch_stdin_command(line: str) -> None:
-    for handler in (
-        handle_task_stdin_line,
-        handle_voice_pause_stdin_line,
-        handle_chat_cancel_stdin_line,
-        handle_chat_new_session_stdin_line,
-        handle_chat_rewind_stdin_line,
-        handle_chat_restore_stdin_line,
-        handle_chat_query_stdin_line,
-    ):
-        if handler(line):
-            return
-
-
-def _monitor_stdin(on_command: Callable[[str], None]) -> None:
-    """Receive Stop independently of command dispatch during initialisation."""
-    try:
-        while not is_stop_requested():
-            line = sys.stdin.readline()
-            if not line:
-                debug_log("stdin closed, requesting stop", "jarvis")
-                request_stop()
-                return
-            command = line.strip()
-            if command == "SHUTDOWN":
-                debug_log("SHUTDOWN command received, requesting stop", "jarvis")
-                request_stop()
-                return
-            if command:
-                on_command(command)
-    except Exception:
-        pass  # stdin might not be available
-
-
 def _install_signal_handlers() -> None:
     """Ensure signals like Ctrl+Break trigger clean shutdown."""
     def _raise_keyboard_interrupt(_signum, _frame):
@@ -934,27 +900,6 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     _install_signal_handlers()
 
-    # Windows can rely on stdin EOF for Stop. On other platforms only the
-    # desktop subprocess opts in, so an ordinary CLI keeps its stdin alone.
-    monitor_stdin = (
-        not smoke_test and not getattr(sys, "frozen", False)
-        and (sys.platform == "win32" or os.environ.get("JARVIS_STDIN_IPC") == "1")
-    )
-    pending_stdin: list[str] | None = []
-    stdin_lock = threading.Lock()
-
-    def accept_stdin_command(command: str) -> None:
-        with stdin_lock:
-            if is_stop_requested():
-                return
-            if pending_stdin is not None:
-                pending_stdin.append(command)
-                return
-        _dispatch_stdin_command(command)
-
-    if monitor_stdin:
-        threading.Thread(target=_monitor_stdin, args=(accept_stdin_command,), daemon=True).start()
-
     from . import get_version
     version, release_channel = get_version()
     print(f"📦 Jarvis {version} ({release_channel})", flush=True)
@@ -1013,8 +958,6 @@ def _run_daemon(smoke_test: bool = False) -> None:
     if is_stop_requested():
         from .tools.external.mcp_runtime import shutdown_runtime
 
-        with stdin_lock:
-            pending_stdin = None
         debug_log("daemon stopped during startup before starting voice", "jarvis")
         shutdown_runtime()
         timer_manager.shutdown(timeout_sec=None)
@@ -1276,15 +1219,64 @@ def _run_daemon(smoke_test: bool = False) -> None:
     last_diary_check = time.time()
     diary_check_interval = 60.0
 
-    if monitor_stdin:
-        with stdin_lock:
-            # Deliver commands in pipe order once their runtime owners exist.
-            for command in pending_stdin:
-                if is_stop_requested():
+    # Start stdin monitor thread.
+    # Two jobs:
+    #   1. Windows shutdown signal: CTRL_BREAK_EVENT doesn't work reliably with
+    #      CREATE_NO_WINDOW, so we treat stdin EOF / a bare "SHUTDOWN" line as a
+    #      stop request (unchanged behaviour).
+    #   2. Subprocess chat query-in: the desktop app writes
+    #      ``__CHAT_QUERY__:{"text":"..."}`` lines so the chat window can submit
+    #      text when the daemon runs as a separate process. Non-chat lines are
+    #      ignored so the monitor is a no-op for users who never open the chat.
+    def stdin_monitor():
+        try:
+            # When parent closes our stdin, readline returns empty
+            while True:
+                line = sys.stdin.readline()
+                if not line:  # EOF - stdin closed
+                    debug_log("stdin closed, requesting stop", "jarvis")
+                    request_stop()
                     break
-                with contextlib.suppress(Exception):
-                    _dispatch_stdin_command(command)
-            pending_stdin = None
+                stripped = line.strip()
+                if stripped == "SHUTDOWN":
+                    debug_log("SHUTDOWN command received, requesting stop", "jarvis")
+                    request_stop()
+                    break
+                if handle_task_stdin_line(stripped):
+                    continue
+                # Chat query-in (subprocess mode). Returns False for any other
+                # line, which we silently ignore.
+                if handle_voice_pause_stdin_line(stripped):
+                    continue
+                if handle_chat_cancel_stdin_line(stripped):
+                    continue
+                if handle_chat_new_session_stdin_line(stripped):
+                    continue
+                if handle_chat_rewind_stdin_line(stripped):
+                    continue
+                if handle_chat_restore_stdin_line(stripped):
+                    continue
+                if stripped.startswith(CHAT_QUERY_IPC_PREFIX):
+                    handle_chat_query_stdin_line(stripped)
+        except Exception:
+            pass  # stdin might not be available
+
+    # Run the monitor on Windows (shutdown signal) and whenever the desktop
+    # app explicitly signals it owns our stdin (subprocess chat query-in on
+    # any platform). The desktop app sets JARVIS_STDIN_IPC=1 when spawning us
+    # so that a bare ``python -m jarvis.main < /dev/null`` (or a systemd unit
+    # with StandardInput=null) does NOT start the monitor and immediately exit
+    # on EOF. Bundled mode uses a QThread, not a subprocess, so it's skipped.
+    _start_stdin_monitor = (
+        (sys.platform == "win32" and not getattr(sys, 'frozen', False))
+        or (
+            not getattr(sys, 'frozen', False)
+            and os.environ.get("JARVIS_STDIN_IPC") == "1"
+        )
+    )
+    if _start_stdin_monitor:
+        stdin_thread = threading.Thread(target=stdin_monitor, daemon=True)
+        stdin_thread.start()
 
     try:
         # Main daemon loop
