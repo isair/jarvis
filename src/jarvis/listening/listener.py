@@ -1984,7 +1984,7 @@ class VoiceListener(threading.Thread):
                     path = prepare_mlx_model(
                         repo, stop_requested=lambda: self._should_stop,
                     )
-                    if self._should_stop:
+                    if path is None or self._should_stop:
                         debug_log("listener stopped after MLX model preparation", "voice")
                         return
                     self._mlx_model_repo = path
@@ -1995,6 +1995,9 @@ class VoiceListener(threading.Thread):
                     if np is not None:
                         rng = np.random.default_rng(0)
                         warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
+                        if self._should_stop:
+                            debug_log("listener stopped before MLX warmup", "voice")
+                            return
                         _ = mlx_whisper.transcribe(
                             warmup_audio,
                             path_or_hf_repo=self._mlx_model_repo,

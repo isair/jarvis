@@ -9,11 +9,12 @@ import pytest
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 
 
-@pytest.mark.parametrize('phase', ['snapshot', 'warmup', 'rate_limit'])
+@pytest.mark.parametrize('phase', ['snapshot_admission', 'snapshot', 'warmup_input', 'warmup', 'rate_limit'])
 def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsys, phase):
     import huggingface_hub
     import numpy
     from jarvis.listening import listener as voice
+    from jarvis.listening import model_download
     from test_voice_listener import _create_mock_config
 
     waiting = Event()
@@ -42,9 +43,27 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
         audio_attempts.append(True)
         raise RuntimeError('Owned fixture cannot open an audio device')
 
+    if phase == 'snapshot_admission':
+        def announce_start(message, **kwargs):
+            if message.startswith('📥 Checking Whisper model files'):
+                wait_for_stop()
+            print(message, **kwargs)
+
+        monkeypatch.setattr(model_download, 'print', announce_start, raising=False)
+
+    listener_numpy = SimpleNamespace(**vars(numpy))
+    if phase == 'warmup_input':
+        def standard_normal(size):
+            wait_for_stop()
+            return numpy.zeros(size)
+
+        listener_numpy.random = SimpleNamespace(
+            default_rng=lambda seed: SimpleNamespace(standard_normal=standard_normal),
+        )
+
     monkeypatch.setattr(huggingface_hub, 'snapshot_download', snapshot_download)
     monkeypatch.setattr(voice, 'sys', SimpleNamespace(platform='linux'))
-    monkeypatch.setattr(voice, 'np', numpy)
+    monkeypatch.setattr(voice, 'np', listener_numpy)
     monkeypatch.setattr(voice, 'sd', SimpleNamespace(query_devices=lambda: [
         {'name': 'Owned input', 'max_input_channels': 1},
     ]))
@@ -67,14 +86,15 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
         release.set()
         owner.join(3)
         assert not owner.is_alive()
-        assert len(downloads) == 1, 'Stopped listener retried the download'
+        expected_downloads = 0 if phase == 'snapshot_admission' else 1
+        assert len(downloads) == expected_downloads, 'Stopped listener started or retried the download'
         assert not retries
         assert warmups == ([str(tmp_path)] if phase == 'warmup' else [])
         assert not audio_attempts, 'Stopped listener tried to open audio'
         output = capsys.readouterr().out
         assert 'ready (Apple Silicon GPU)' not in output
         assert 'Failed to initialise MLX Whisper' not in output
-        if phase != 'warmup':
+        if phase not in ('warmup_input', 'warmup'):
             assert 'Loading Whisper into memory' not in output
     finally:
         release.set()

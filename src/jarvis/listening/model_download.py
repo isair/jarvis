@@ -5,7 +5,7 @@ from collections.abc import Callable
 from jarvis.debug import debug_log
 
 
-def prepare_mlx_model(repo: str, *, stop_requested: Callable[[], bool] | None = None) -> str:
+def prepare_mlx_model(repo: str, *, stop_requested: Callable[[], bool] | None = None) -> str | None:
     """Use the Hub cache and native byte progress, without its file-count bar."""
     from huggingface_hub import snapshot_download
     from tqdm.auto import tqdm
@@ -16,6 +16,8 @@ def prepare_mlx_model(repo: str, *, stop_requested: Callable[[], bool] | None = 
             super().__init__(*args, **kwargs)
 
     print("📥 Checking Whisper model files (first run may download a large model)...", flush=True)
+    if stop_requested is not None and stop_requested():
+        return None
     path = snapshot_download(repo_id=repo, tqdm_class=FileCounter)
     debug_log(f"Whisper model files available: {path}", "voice")
     if stop_requested is None or not stop_requested():
