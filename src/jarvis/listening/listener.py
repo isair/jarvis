@@ -1415,12 +1415,13 @@ class VoiceListener(threading.Thread):
     def _start_transcription_worker(self) -> None:
         if self._should_stop or self._transcription_worker_thread is not None:
             return
-        self._transcription_worker_thread = threading.Thread(
+        worker = threading.Thread(
             target=self._run_transcription_worker,
             daemon=True,
             name="jarvis-whisper-transcription",
         )
-        self._transcription_worker_thread.start()
+        worker.start()
+        self._transcription_worker_thread = worker
         debug_log("started serial Whisper transcription worker", "voice")
 
     def _transcription_is_current(self, generation: int) -> bool:
@@ -2310,6 +2311,11 @@ class VoiceListener(threading.Thread):
                         stream.start()
                         if not self._should_stop and not stream.active:
                             raise RuntimeError("Input stream remained inactive")
+                self._start_transcription_worker()
+                if self._should_stop:
+                    return
+                if not stream.active:
+                    raise RuntimeError("Input stream became inactive before listening")
             except Exception as error:
                 message = str(error).lower()
                 debug_log(f"failed to start audio stream ({type(error).__name__})", "voice")
@@ -2317,14 +2323,6 @@ class VoiceListener(threading.Thread):
                     print(f"  ❌ Microphone access denied. Please check: {_get_mic_permission_hint()}", flush=True)
                 else:
                     print(f"  ❌ Failed to start recording: {error}", flush=True)
-                return
-
-            self._start_transcription_worker()
-            if self._should_stop:
-                return
-            if not stream.active:
-                debug_log("microphone stream became inactive before listening readiness", "voice")
-                print("  ❌ Failed to start recording: Input stream became inactive", flush=True)
                 return
 
             # Show ready message only after stream is confirmed active

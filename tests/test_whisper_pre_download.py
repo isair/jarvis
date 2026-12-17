@@ -111,7 +111,8 @@ def listener_for_loading(monkeypatch):
 
 
 @pytest.mark.parametrize("transition", [
-    "model-load", "stream-open", "stream-start", "permission-error", "inactive-input", "worker-handoff",
+    "model-load", "stream-open", "stream-start", "permission-error", "inactive-input",
+    "worker-handoff", "handoff-status-error", "worker-start-error",
 ])
 def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, transition):
     from types import SimpleNamespace
@@ -121,22 +122,30 @@ def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, tran
     opened = []
 
     class OwnedStream:
-        active = False
+        _active = False
         closed = False
         started = False
+        fail_status_read = False
+
+        @property
+        def active(self):
+            if self.fail_status_read:
+                self.fail_status_read = False
+                raise RuntimeError("Owned input status query failed")
+            return self._active
 
         def start(self):
             if transition == "permission-error":
                 raise PermissionError("Owned input denied access")
             if transition == "inactive-input":
                 return
-            self.active = True
+            self._active = True
             self.started = True
             if transition == "stream-start":
                 listener.stop()
 
         def stop(self):
-            self.active = False
+            self._active = False
 
         def close(self):
             self.closed = True
@@ -163,9 +172,25 @@ def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, tran
     if transition == "inactive-input":
         # Bound the scenario even if the listener incorrectly enters capture.
         monkeypatch.setattr(listener, "_start_transcription_worker", listener.stop)
-    elif transition == "worker-handoff":
-        monkeypatch.setattr(listener, "_start_transcription_worker", lambda: setattr(opened[0], "active", False))
+    elif transition in {"worker-handoff", "handoff-status-error"}:
+        def worker_handoff():
+            stream = opened[0]
+            if transition == "worker-handoff":
+                stream.stop()
+            else:
+                stream.fail_status_read = True
+
+        monkeypatch.setattr(listener, "_start_transcription_worker", worker_handoff)
         monkeypatch.setattr(listener, "_start_audio_worker", lambda frame_ms: listener.stop())
+    elif transition == "worker-start-error":
+        start_thread = module.threading.Thread.start
+
+        def start_worker(thread):
+            if thread.name == "jarvis-whisper-transcription":
+                raise RuntimeError("Owned transcription worker could not start")
+            return start_thread(thread)
+
+        monkeypatch.setattr(module.threading.Thread, "start", start_worker)
     listener.run()
 
     output = capsys.readouterr().out
@@ -175,10 +200,12 @@ def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, tran
     else:
         stream, = opened
         assert stream.closed and not stream.active
-        assert stream.started is (transition in {"stream-start", "worker-handoff"})
+        assert stream.started is (transition in {
+            "stream-start", "worker-handoff", "handoff-status-error", "worker-start-error",
+        })
         if transition == "permission-error":
             assert "Microphone access denied" in output
-        elif transition in {"inactive-input", "worker-handoff"}:
+        elif transition in {"inactive-input", "worker-handoff", "handoff-status-error", "worker-start-error"}:
             assert "Failed to start recording" in output
 
 
