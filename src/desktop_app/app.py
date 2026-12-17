@@ -1736,10 +1736,15 @@ class DaemonThread(KeepAliveWorker):
     def __init__(self, log_signals):
         super().__init__()
         self.log_signals = log_signals
+        self._startup_cancel_event = threading.Event()
         self._stop_event = threading.Event()
 
+    def cancel_initialisation(self) -> None:
+        """Cancel startup admission without interrupting an active daemon."""
+        self._startup_cancel_event.set()
+
     def request_stop(self) -> None:
-        """Signal shutdown for this worker, including before its entry point."""
+        """Signal shutdown for this worker."""
         self._stop_event.set()
 
     def run(self):
@@ -1760,8 +1765,10 @@ class DaemonThread(KeepAliveWorker):
                 self.log_signals.new_log.emit("🚀 Jarvis daemon started\n")
                 self.log_signals.new_log.emit("📋 Initializing daemon components...\n")
 
-                # Run daemon - this should run the main loop
-                daemon_main(stop_event=self._stop_event)
+                daemon_main(
+                    stop_event=self._stop_event,
+                    startup_cancel_event=self._startup_cancel_event,
+                )
 
                 from jarvis.daemon import is_stop_requested
                 if is_stop_requested():
@@ -2924,6 +2931,9 @@ class JarvisSystemTray:
 
         try:
             self._daemon_stop_expected = True
+            if self.is_bundled and worker:
+                # A deferred worker can enter the daemon during dialog setup.
+                worker.cancel_initialisation()
             self._set_chat_daemon_status("stopping")
             if self.is_bundled and worker:
                 self.log_signals.new_log.emit("⏸️ Stopping Jarvis daemon...\n")
@@ -2960,9 +2970,8 @@ class JarvisSystemTray:
                     diary_dialog.show()
                     diary_dialog.raise_()
                     diary_dialog.activateWindow()
-                    self.app.processEvents()
-
                     worker.request_stop()
+                    self.app.processEvents()
 
                     # Process events while waiting for thread to finish
                     # Note: We avoid QThread.terminate() as it can corrupt state

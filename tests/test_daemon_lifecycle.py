@@ -149,7 +149,10 @@ def test_queued_qthread_completion_preserves_live_replacement(tray, monkeypatch,
     tray._set_chat_daemon_status.assert_called_with("crashed")
 
 
-def test_stop_before_bundled_daemon_initialises_does_not_start_it(tray, qapp, monkeypatch, tmp_path):
+@pytest.mark.parametrize("show_diary_dialog", [False, True])
+def test_stop_before_bundled_daemon_initialises_does_not_start_it(
+    tray, qapp, monkeypatch, tmp_path, show_diary_dialog,
+):
     from jarvis import daemon
 
     startup_attempted = Event()
@@ -183,8 +186,15 @@ def test_stop_before_bundled_daemon_initialises_does_not_start_it(tray, qapp, mo
 
     tray.start_daemon()
     first = tray.daemon_thread
+
+    def open_diary_dialog():
+        # Let the new thread enter the daemon while the GUI prepares the dialog.
+        assert first.wait(5000)
+        return MagicMock()
+
+    monkeypatch.setattr(app_mod, "DiaryUpdateDialog", open_diary_dialog)
     try:
-        tray.stop_daemon(show_diary_dialog=False)
+        tray.stop_daemon(show_diary_dialog=show_diary_dialog)
         assert not startup_attempted.is_set(), "The stopped worker read settings and began initialising"
         assert first.isFinished()
         assert tray.daemon_thread is None

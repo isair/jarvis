@@ -859,6 +859,7 @@ def main(
     smoke_test: bool = False,
     *,
     stop_event: threading.Event | None = None,
+    startup_cancel_event: threading.Event | None = None,
 ) -> None:
     """Main daemon entry point.
 
@@ -870,6 +871,8 @@ def main(
             marker, and return without entering the main event loop.
             Used by CI smoke tests to verify the build is not broken.
         stop_event: Shutdown signal owned by an in-process caller for this run.
+        startup_cancel_event: Admission signal for a worker whose shutdown
+            callbacks may still be getting ready.
     """
     global _global_voice_listener, _global_stop_event
     from .daemon_lock import acquire_daemon_lock, lock_holder_pid, release_daemon_lock
@@ -888,14 +891,18 @@ def main(
         return
     try:
         _global_stop_event = stop_event
-        _run_daemon(smoke_test)
+        _run_daemon(smoke_test, startup_cancel_event=startup_cancel_event)
     finally:
         _global_voice_listener = None
         _global_stop_event = None
         release_daemon_lock(lock)
 
 
-def _run_daemon(smoke_test: bool = False) -> None:
+def _run_daemon(
+    smoke_test: bool = False,
+    *,
+    startup_cancel_event: threading.Event | None = None,
+) -> None:
     """Initialise and run the daemon while holding its single-instance lock."""
     global _global_dialogue_memory, _global_stop_requested, _global_tts_engine, _global_dictation_engine
     global _global_task_manager
@@ -904,7 +911,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     # The lock prevents contenders from resetting a stopping runtime.
     _global_stop_requested = False
-    if is_stop_requested():
+    if is_stop_requested() or (startup_cancel_event is not None and startup_cancel_event.is_set()):
         request_stop()
         debug_log("daemon stopped before initialisation", "jarvis")
         if smoke_test:
