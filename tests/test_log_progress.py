@@ -369,7 +369,7 @@ def test_recoverable_whisper_cache_failure_keeps_startup_active(qapp, monkeypatc
 
     def construct(*args, **kwargs):
         if len(attempts) == 1:
-            raise RuntimeError('Unable to open file model.bin')
+            raise RuntimeError(f"Unable to open file '{tmp_path / 'Download error models' / 'model.bin'}'")
         return SimpleNamespace(transcribe=lambda *a, **kw: ([], None))
 
     monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', prepare)
@@ -388,7 +388,12 @@ def test_recoverable_whisper_cache_failure_keeps_startup_active(qapp, monkeypatc
 
 
 @pytest.mark.usefixtures('no_network')
-def test_faster_whisper_loading_then_input_failure_ends_progress(qapp, monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize('model_folder', [
+    'owned-model', 'Download failed models', 'Daemon stopped models',
+    'MLX Whisper ready (Apple Silicon GPU)',
+])
+def test_faster_whisper_loading_then_input_failure_ends_progress(
+        qapp, monkeypatch, capsys, tmp_path, model_folder):
     from types import SimpleNamespace
     import faster_whisper.utils
     from desktop_app.app import LogViewerWindow
@@ -396,7 +401,9 @@ def test_faster_whisper_loading_then_input_failure_ends_progress(qapp, monkeypat
     from test_whisper_pre_download import complete_model, listener_for_loading
 
     listener, voice = listener_for_loading(monkeypatch)
-    ready = complete_model(tmp_path / 'owned-model')
+    ready = complete_model(tmp_path / model_folder)
+    if model_folder != 'owned-model':
+        listener.cfg.whisper_model = str(ready)
     window = LogViewerWindow()
     loading = []
 
@@ -407,6 +414,7 @@ def test_faster_whisper_loading_then_input_failure_ends_progress(qapp, monkeypat
         window.append_log(capsys.readouterr().out)
         loading.append(window.download_title.text())
         loading.append(window.download_detail.text())
+        loading.append(window.download_bar.format())
         return SimpleNamespace(transcribe=lambda *a, **kw: ([], None))
 
     def fail_input(*a, **kw):
@@ -419,7 +427,8 @@ def test_faster_whisper_loading_then_input_failure_ends_progress(qapp, monkeypat
     try:
         listener.run()
         window.append_log(capsys.readouterr().out)
-        assert loading == ['🎤 Preparing speech recognition', 'Model files ready · loading into memory and warming up']
+        assert loading == ['🎤 Preparing speech recognition',
+                           'Model files ready · loading into memory and warming up', '%p%']
         assert 'Owned microphone cannot open' in window.log_display.toPlainText()
         assert window.download_bar.format() == 'Interrupted'
     finally:

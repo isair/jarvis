@@ -1293,7 +1293,7 @@ class LogViewerWindow(QMainWindow):
     def append_log(self, text: str) -> None:
         """Keep transfer updates in a card and important events in the timeline."""
         for line in clean_log(text).replace('\r', '\n').splitlines():
-            message = line.lstrip()
+            message = line.strip()
             if not message:
                 continue
             progress = parse_progress(line)
@@ -1343,11 +1343,12 @@ class LogViewerWindow(QMainWindow):
                 self.download_bar.setRange(0, 0)
                 self._progress_detail = 'Model files ready · loading into memory and warming up'
                 self.download_detail.setText(self._progress_detail)
-            elif ('MLX Whisper' in line and 'ready (Apple Silicon GPU)' in line
-                  or line.strip() == '🎙️  Listening! Try:'):
+            elif (message == '🎙️  Listening! Try:'
+                  or (message.startswith("🎤 MLX Whisper '")
+                      and message.endswith("' ready (Apple Silicon GPU)"))):
                 self._progress_timer.stop()
                 self.download_card.hide()
-            voice_startup_failed = message.startswith((
+            if message.startswith((
                 '❌ Failed to load Whisper model',
                 '❌ Failed to prepare Whisper model:',
                 '❌ Microphone access denied',
@@ -1355,10 +1356,12 @@ class LogViewerWindow(QMainWindow):
                 '❌ Failed to open microphone:',
                 '❌ Failed to start audio recording:',
                 '❌ Failed to start recording:',
-            ))
-            if voice_startup_failed or any(detail in line for detail in (
-                'Download failed', 'Download error', 'Failed to initialise MLX Whisper',
-                'Daemon exited unexpectedly', 'Daemon stopped',
+                '❌ Failed to initialise MLX Whisper:',
+                '❌ Download failed:',
+                '❌ Download error:',
+                '⚠️ Daemon exited unexpectedly',
+                '👋 Daemon stopped',
+                '✅ Daemon stopped gracefully',
             )):
                 self._progress_timer.stop()
                 self._downloads.clear()
