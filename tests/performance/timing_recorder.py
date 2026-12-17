@@ -32,6 +32,8 @@ _CALLER_TO_CONTEXT: dict[str, str] = {
     # main chat loop uses chat_with_messages
     "run_reply_engine": "main_chat_turn",
     "chat_with_messages": "main_chat_turn",
+    # Completed reply or announcement rendering, shared by all delivery modes.
+    "_render": "reply_rendering",
     # intent judge (calls via internal helper)
     "IntentJudge.evaluate": "intent_judge",
     "IntentJudge._call_llm": "intent_judge",
@@ -47,8 +49,8 @@ _CALLER_TO_CONTEXT: dict[str, str] = {
     # max-turn loop digest
     "digest_loop_for_max_turns": "max_turn_digest",
     # tool router
-    # Tool searcher reuses select_tools_with_llm and shares this bucket.
-    "select_tools_with_llm": "tool_router",
+    # Tool search reuses the same LLM selector.
+    "_select_llm": "tool_router",
     "plan_query": "planner",
     "resolve_next_tool_call": "plan_step_resolver",
     "merge_node_data": "graph_node_merge",
