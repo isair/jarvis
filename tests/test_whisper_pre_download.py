@@ -110,6 +110,75 @@ def listener_for_loading(monkeypatch):
     return listener, module
 
 
+@pytest.mark.parametrize("transition", [
+    "model-load", "stream-open", "stream-start", "permission-error", "inactive-input",
+])
+def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, transition):
+    from types import SimpleNamespace
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.wake_word = "Jarvis"
+    opened = []
+
+    class OwnedStream:
+        active = False
+        closed = False
+        started = False
+
+        def start(self):
+            if transition == "permission-error":
+                raise PermissionError("Owned input denied access")
+            if transition == "inactive-input":
+                return
+            self.active = True
+            self.started = True
+            if transition == "stream-start":
+                listener.stop()
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            self.closed = True
+
+    def open_input(audio, rate, frame_ms, device, *, callback=None, **options):
+        stream = OwnedStream()
+        if callback is None:
+            # The separate Windows permission probe stays synthetic.
+            stream.start = lambda: None
+        else:
+            opened.append(stream)
+            if transition == "stream-open":
+                listener.stop()
+        return stream, rate, 1
+
+    def load_model(name, **options):
+        if transition == "model-load":
+            listener.stop()
+        return SimpleNamespace(model=SimpleNamespace(device="cpu"))
+
+    monkeypatch.setattr(module, "open_input_stream", open_input)
+    monkeypatch.setattr(module, "_load_faster_whisper_model", load_model)
+    monkeypatch.setattr(listener, "_decode_faster_whisper", lambda audio: ([], None))
+    if transition == "inactive-input":
+        # Bound the scenario even if the listener incorrectly enters capture.
+        monkeypatch.setattr(listener, "_start_transcription_worker", listener.stop)
+    listener.run()
+
+    output = capsys.readouterr().out
+    assert "Listening!" not in output
+    if transition == "model-load":
+        assert not opened
+    else:
+        stream, = opened
+        assert stream.closed and not stream.active
+        assert stream.started is (transition == "stream-start")
+        if transition == "permission-error":
+            assert "Microphone access denied" in output
+        elif transition == "inactive-input":
+            assert "Input stream remained inactive" in output
+
+
 def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, capsys):
     listener, module = listener_for_loading(monkeypatch)
     def fail_preparation(name):

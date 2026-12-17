@@ -405,14 +405,7 @@ def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: st
 
 @contextmanager
 def _serialised_stream(stream):
-    """Like ``with stream:`` but with lifecycle calls under portaudio_lock.
-
-    sounddevice's context manager calls start() on enter and stop()/close()
-    on exit; those are the thread-unsafe PortAudio lifecycle operations that
-    must be serialised process-wide (see jarvis.utils.audio_lock).
-    """
-    with portaudio_lock:
-        stream.start()
+    """Own an opened input stream through start, capture and locked teardown."""
     try:
         yield stream
     finally:
@@ -1818,6 +1811,8 @@ class VoiceListener(threading.Thread):
 
     def _run(self) -> None:
         """Main voice listening loop."""
+        if self._should_stop:
+            return
         if np is None:
             debug_log("audio processing not available", "voice")
             print("  ❌ Voice listening unavailable because audio processing could not load.", flush=True)
@@ -2209,6 +2204,9 @@ class VoiceListener(threading.Thread):
                 except Exception as e:
                     debug_log(f"faster-whisper warmup failed: {e}", "voice")
 
+        if self._should_stop:
+            return
+
         # Wait for LLM probes before announcing "Listening!". A single
         # 60s budget is shared across
         # all warmup threads so a slow/down Ollama can't block us from
@@ -2220,6 +2218,8 @@ class VoiceListener(threading.Thread):
             for t in warmup_threads:
                 remaining = max(0.0, deadline - time.time())
                 t.join(timeout=remaining)
+                if self._should_stop:
+                    return
 
             still_warming = any(t.is_alive() for t in warmup_threads)
             self._report_llm_warmup()
@@ -2262,21 +2262,14 @@ class VoiceListener(threading.Thread):
         except Exception:
             pass
 
+        if self._should_stop:
+            return
         self._stream_samplerate = self._samplerate
-        open_error = None
         try:
             stream, self._stream_samplerate, channels = open_input_stream(
                 sd, self._samplerate, frame_ms, stream_kwargs, callback=self._on_audio,
             )
-            self._frame_samples = max(1, int(self._stream_samplerate * frame_ms / 1000))
-            print(f"  🎤 Capture format: {self._stream_samplerate} Hz, {channels} input channel(s)", flush=True)
-            if self._stream_samplerate != self._samplerate or channels != 1:
-                print(f"  🎤 Using {self._stream_samplerate} Hz, {channels} input channel(s); "
-                      "converting to mono and resampling for speech recognition", flush=True)
-        except Exception as e:
-            open_error = e
-
-        if open_error is not None:
+        except Exception as open_error:
             error_msg = str(open_error).lower()
             debug_log(f"failed to open input stream: {open_error}", "voice")
 
@@ -2292,27 +2285,40 @@ class VoiceListener(threading.Thread):
                 print(f"  ❌ Failed to start audio recording: {open_error}", flush=True)
             return
 
-        self._pending_audio = None
-        self._callback_count = 0
-        self._reset_audio_health()
-        debug_log(f"Capture stream: {self._stream_samplerate} Hz, {self._frame_samples} samples per {frame_ms} ms frame", "voice")
-        # Main audio processing loop
         with _serialised_stream(stream):
-            # Verify stream is actually recording (helps catch permission issues)
-            if not stream.active:
-                try:
-                    with portaudio_lock:
+            if self._should_stop:
+                return
+            self._frame_samples = max(1, int(self._stream_samplerate * frame_ms / 1000))
+            print(f"  🎤 Capture format: {self._stream_samplerate} Hz, {channels} input channel(s)", flush=True)
+            if self._stream_samplerate != self._samplerate or channels != 1:
+                print(f"  🎤 Using {self._stream_samplerate} Hz, {channels} input channel(s); "
+                      "converting to mono and resampling for speech recognition", flush=True)
+            self._pending_audio = None
+            self._callback_count = 0
+            self._reset_audio_health()
+            debug_log(f"Capture stream: {self._stream_samplerate} Hz, {self._frame_samples} samples per {frame_ms} ms frame", "voice")
+
+            try:
+                with portaudio_lock:
+                    if self._should_stop:
+                        return
+                    stream.start()
+                    if not self._should_stop and not stream.active:
                         stream.start()
-                except Exception as e:
-                    error_msg = str(e).lower()
-                    debug_log(f"failed to start audio stream: {e}", "voice")
-                    if "access" in error_msg or "permission" in error_msg:
-                        print(f"  ❌ Microphone access denied. Please check: {_get_mic_permission_hint()}", flush=True)
-                    else:
-                        print(f"  ❌ Failed to start recording: {e}", flush=True)
-                    return
+                        if not self._should_stop and not stream.active:
+                            raise RuntimeError("Input stream remained inactive")
+            except Exception as error:
+                message = str(error).lower()
+                debug_log(f"failed to start audio stream ({type(error).__name__})", "voice")
+                if isinstance(error, PermissionError) or "access" in message or "permission" in message:
+                    print(f"  ❌ Microphone access denied. Please check: {_get_mic_permission_hint()}", flush=True)
+                else:
+                    print(f"  ❌ Failed to start recording: {error}", flush=True)
+                return
 
             self._start_transcription_worker()
+            if self._should_stop:
+                return
 
             # Show ready message only after stream is confirmed active
             wake_word = getattr(self.cfg, "wake_word", "jarvis").lower()
