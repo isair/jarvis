@@ -19,6 +19,8 @@ that owns all active countdowns and announces them when they elapse.
   Cancellation results report the actual affected IDs and count in structured
   result metadata, and include the count in their factual text. A successful
   no-op reports zero affected timers rather than evidence of a removed timer.
+  An already-cancelled notification remains owned until it drains and does
+  not count towards later cancellation results.
 
 ## Hard limits
 

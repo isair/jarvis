@@ -283,8 +283,10 @@ class TimerManager:
     def cancel(self, timer_id: str) -> Optional[TimerEntry]:
         with self._lock:
             entry = self._timers.pop(timer_id, None) or self._announcing.get(timer_id)
-            if entry is not None:
+            if entry is not None and not entry.cancelled.is_set():
                 entry.cancelled.set()
+            else:
+                entry = None
         if entry is not None:
             self._cancel_entry_work([entry])
         try:
@@ -302,7 +304,7 @@ class TimerManager:
                         if _label_key(entry.label) == target]
             cancelled = [self._timers.pop(tid) for tid in matching]
             cancelled.extend(entry for entry in self._announcing.values()
-                             if _label_key(entry.label) == target)
+                             if not entry.cancelled.is_set() and _label_key(entry.label) == target)
             for entry in cancelled:
                 entry.cancelled.set()
         self._cancel_entry_work(cancelled)
@@ -314,7 +316,9 @@ class TimerManager:
 
     def cancel_all(self) -> List[TimerEntry]:
         with self._lock:
-            entries = list(self._timers.values()) + list(self._announcing.values())
+            entries = list(self._timers.values())
+            entries.extend(entry for entry in self._announcing.values()
+                           if not entry.cancelled.is_set())
             self._timers.clear()
             for entry in entries:
                 entry.cancelled.set()
@@ -916,6 +920,7 @@ class TimerTool(Tool):
             )
 
         context.user_print(f"⏲️ Cancelled {len(cancelled)} timer(s)")
+        debug_log(f"Timer cancellation affected {len(cancelled)} timer(s)", "tools")
         payload = {
             "status": "cancelled",
             "cancelled": [t.to_dict() for t in cancelled],
