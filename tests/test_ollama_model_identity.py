@@ -47,7 +47,8 @@ def test_benchmark_requires_the_selected_model_variant(
     response = requests.Response()
     response.status_code = 200
     response._content = json.dumps({'models': [{'name': installed}]}).encode()
-    monkeypatch.setattr(requests, 'get', lambda *args, **kwargs: response)
+    response._content_consumed = True
+    monkeypatch.setattr(requests.Session, 'request', lambda *args, **kwargs: response)
     monkeypatch.setattr(benchmark, 'PERF_MODEL', required)
     assert benchmark._ollama_reachable() is available
 
