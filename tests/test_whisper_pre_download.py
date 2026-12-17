@@ -75,6 +75,32 @@ def test_child_failures_are_bounded_and_report_their_category(monkeypatch, worke
     assert time.monotonic() - start < 5
 
 
+def test_timed_out_worker_can_be_joined_by_concurrent_shutdown(monkeypatch):
+    import multiprocessing
+
+    context = multiprocessing.get_context('spawn')
+    receiver, sender = context.Pipe(duplex=False)
+    existing_children = set(multiprocessing.active_children())
+    shutdown_children = []
+
+    def poll_until_timeout(_timeout):
+        # Model shutdown taking its child snapshot while the download is in flight.
+        shutdown_children.extend(set(multiprocessing.active_children()) - existing_children)
+        return False
+
+    monkeypatch.setattr(receiver, 'poll', poll_until_timeout)
+    monkeypatch.setattr(context, 'Pipe', lambda *, duplex: (receiver, sender))
+    monkeypatch.setattr(model_download, '_download_worker', stalled_worker)
+
+    with pytest.raises(model_download.ModelDownloadError, match='download timeout'):
+        model_download._run_download_worker('small')
+
+    child, = shutdown_children
+    assert child not in multiprocessing.active_children()
+    child.join(timeout=1)
+    assert child.exitcode is not None
+
+
 def test_successful_child_cannot_supply_incomplete_model(tmp_path, monkeypatch):
     monkeypatch.setattr(model_download, '_download_worker', successful_worker, raising=False)
     with pytest.raises(model_download.ModelDownloadError) as failure:

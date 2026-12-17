@@ -171,8 +171,9 @@ def _run_download_worker(model_name: str, timeout_sec: float = 300) -> str:
             if process.is_alive():
                 process.kill()
                 process.join(timeout=1)
-            if not process.is_alive():
-                process.close()
+        # Shutdown may already hold the child for joining. Let the process
+        # finaliser release its handle after the last owner drops its reference.
+        del process
 
 
 def prepare_faster_whisper_model(model_name: str) -> str:
