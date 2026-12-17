@@ -178,12 +178,15 @@ def test_failed_startup_releases_its_connection_before_returning(startup_runtime
     assert state.connection_closed['slow'].is_set(), 'Failed startup left an unowned connection'
 
 
-@pytest.mark.parametrize('terminal_error', [False, True])
+@pytest.mark.parametrize('outcome', ['ready', 'server_timeout', 'after_deadline'])
 def test_discovery_reads_the_result_when_a_poll_expires_as_setup_finishes(
-        startup_runtime, monkeypatch, terminal_error):
+        startup_runtime, monkeypatch, outcome):
     runtime, state = startup_runtime
-    if terminal_error:
+    if outcome == 'server_timeout':
         state.setup_errors.append(TimeoutError('Owned server handshake failed'))
+    if outcome == 'after_deadline':
+        timeout = mcp_runtime._DISCOVERY_STOP_POLL_SEC / 2
+        monkeypatch.setattr(mcp_runtime, '_SETUP_TIMEOUT_SEC', timeout)
     real_start = mcp_runtime._ServerWorker.start
 
     def start(worker, *, stop_requested):
@@ -198,7 +201,7 @@ def test_discovery_reads_the_result_when_a_poll_expires_as_setup_finishes(
                     raise
                 assert state.entered.is_set()
                 state.release.set()
-                if terminal_error:
+                if outcome == 'server_timeout':
                     with pytest.raises(TimeoutError, match='Owned server handshake failed'):
                         real_result(timeout=1)
                 else:
@@ -209,8 +212,11 @@ def test_discovery_reads_the_result_when_a_poll_expires_as_setup_finishes(
         return real_start(worker, stop_requested=stop_requested)
 
     monkeypatch.setattr(mcp_runtime._ServerWorker, 'start', start)
-    if terminal_error:
+    if outcome == 'server_timeout':
         with pytest.raises(TimeoutError, match='Owned server handshake failed'):
+            runtime.list_tools('slow', _cfg('slow'), stop_requested=lambda: False)
+    elif outcome == 'after_deadline':
+        with pytest.raises(TimeoutError):
             runtime.list_tools('slow', _cfg('slow'), stop_requested=lambda: False)
     else:
         assert runtime.list_tools('slow', _cfg('slow'), stop_requested=lambda: False) == ('slow', 0)
