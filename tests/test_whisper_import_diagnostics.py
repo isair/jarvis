@@ -17,10 +17,15 @@ pytestmark = pytest.mark.unit
     ('native', True, 'Report Issue in Logs'),
 ])
 def test_whisper_import_failure_reports_the_right_recovery(tmp_path, failure, frozen, guidance):
-    fixtures = Path(__file__).parent / 'fixtures'
+    repo = Path(__file__).resolve().parents[1]
+    fixtures = repo / 'tests' / 'fixtures'
     scenario = tmp_path / 'scenario.py'
     scenario.write_bytes((fixtures / 'whisper_import_probe.py').read_bytes())
+    python_paths = [str(repo / 'src')]
+    if inherited_path := os.environ.get('PYTHONPATH'):
+        python_paths.append(inherited_path)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
+               PYTHONPATH=os.pathsep.join(python_paths),
                JARVIS_VOICE_DEBUG='1',
                JARVIS_TEST_WHISPER_IMPORT=failure,
                JARVIS_TEST_WHISPER_FROZEN='1' if frozen else '0')
