@@ -945,6 +945,9 @@ class TestOpenAICompatiblePage:
         no_embed = SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=False)
         assert "No embeddings" in OpenAICompatiblePage._capability_summary(no_embed)
 
+        unverified_tools = SimpleNamespace(reachable=True, chat=True, tools=False, embeddings=True)
+        assert "⚠️ Tool calling unverified" in OpenAICompatiblePage._capability_summary(unverified_tools)
+
         unreachable = SimpleNamespace(reachable=False, chat=False, tools=False, embeddings=False)
         assert "Couldn't" in OpenAICompatiblePage._capability_summary(unreachable)
 

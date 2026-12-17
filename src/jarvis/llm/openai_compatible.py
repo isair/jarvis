@@ -100,6 +100,26 @@ def _normalise_response(data: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
+def _called_probe_tool(response: Optional[Dict[str, Any]], name: str) -> bool:
+    message = (response or {}).get("message")
+    calls = message.get("tool_calls") if isinstance(message, dict) else None
+    if not isinstance(calls, list):
+        return False
+    for call in calls:
+        function = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(function, dict) or function.get("name") != name:
+            continue
+        arguments = function.get("arguments", {})
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                continue
+        if arguments == {}:
+            return True
+    return False
+
+
 class OpenAICompatibleBackend(LLMBackend):
     """:class:`LLMBackend` implementation for OpenAI-compatible servers."""
 
@@ -504,11 +524,9 @@ class OpenAICompatibleBackend(LLMBackend):
         if caps.models:
             caps.reachable = True
 
-        # Cap generation: we only need to know the endpoint answers, so a short
-        # reply keeps the probe fast on large models and avoids a long
-        # generation tripping the timeout and reporting a false "chat broken".
-        probe = [{"role": "user", "content": "ping"}]
-        probe_opts = {"max_tokens": 16}
+        # Leave a small budget for reasoning models to reach a visible reply or call.
+        probe = [{"role": "user", "content": "Reply with the word pong."}]
+        probe_opts = {"max_tokens": 96, "temperature": 0}
         try:
             resp = self.chat(chat_model, probe, timeout_sec=timeout_sec, extra_options=probe_opts)
             if isinstance(resp, dict):
@@ -524,22 +542,26 @@ class OpenAICompatibleBackend(LLMBackend):
             pass
 
         if caps.chat:
+            tool_name = "ping"
             trivial_tool = [{
                 "type": "function",
                 "function": {
-                    "name": "ping",
+                    "name": tool_name,
                     "description": "A no-op used to probe tool support.",
                     "parameters": {"type": "object", "properties": {}},
                 },
             }]
+            tool_probe = [{"role": "user", "content": f"Call the {tool_name} tool with no arguments."}]
             try:
-                tool_resp = self.chat(chat_model, probe, tools=trivial_tool,
-                                       timeout_sec=timeout_sec, extra_options=probe_opts)
-                caps.tools = isinstance(tool_resp, dict)
-            except ToolsNotSupportedError:
-                caps.tools = False
+                tool_resp = self.chat(
+                    chat_model, tool_probe, tools=trivial_tool, timeout_sec=timeout_sec,
+                    extra_options={**probe_opts, "max_tokens": 160},
+                )
+                caps.tools = _called_probe_tool(tool_resp, tool_name)
             except Exception:
-                caps.tools = False
+                pass
+            if not caps.tools:
+                debug_log("OpenAI-compatible setup probe did not verify native tool calling", "llm")
 
         em = (embed_model or "").strip() or chat_model
         if self.embed("ping", em, timeout_sec=timeout_sec):

@@ -32,6 +32,7 @@ class _StubServer:
     def __init__(self, *, tools=True, embeddings=True):
         self.tools = tools
         self.embeddings = embeddings
+        self.tool_message = None
         self.calls: list[tuple[str, dict, dict]] = []  # (path, headers, body)
         server = self  # close over for the handler
 
@@ -73,15 +74,17 @@ class _StubServer:
                         self.wfile.write(b"data: [DONE]\n\n")
                         return
                     if req.get("tools"):
+                        offered = req["tools"][0]["function"]
+                        arguments = {} if offered.get("parameters") else {"location": "London"}
                         # OpenAI returns tool-call arguments as a JSON *string*.
-                        msg = {
+                        msg = server.tool_message if server.tool_message is not None else {
                             "role": "assistant",
                             "content": "",
                             "tool_calls": [{
                                 "id": "c1", "type": "function",
                                 "function": {
-                                    "name": "getWeather",
-                                    "arguments": "{\"location\": \"London\"}",
+                                    "name": offered["name"],
+                                    "arguments": json.dumps(arguments),
                                 },
                             }],
                         }
@@ -241,6 +244,26 @@ class TestCheckCapabilities:
             assert caps.tools is False
         finally:
             srv.stop()
+
+    @pytest.mark.parametrize("message", [
+        {"role": "assistant", "content": "pong"},
+        {"role": "assistant", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "different", "arguments": "{}"}},
+        ]},
+        {"role": "assistant", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "ping", "arguments": "{"}},
+        ]},
+    ], ids=["plain-text", "unoffered-tool", "malformed-arguments"])
+    def test_tool_capability_requires_a_valid_call_to_the_probe_tool(self, stub, message):
+        from jarvis.llm import OpenAICompatibleBackend
+
+        stub.tool_message = message
+        caps = OpenAICompatibleBackend(stub.base_url).check_capabilities(
+            "stub-chat", "stub-embed", timeout_sec=3,
+        )
+
+        assert caps.reachable and caps.chat and caps.embeddings
+        assert caps.tools is False
 
     def test_server_without_embeddings(self):
         from jarvis.llm import OpenAICompatibleBackend

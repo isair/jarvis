@@ -1633,7 +1633,8 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             return ("⚠️ Couldn't get a response with that model. Check the URL, "
                     "key, and that the model id is loaded on the server.")
         mark = lambda ok: "✅" if ok else "⚠️"
-        parts = [f"{mark(caps.chat)} Chat", f"{mark(caps.tools)} Tool calling"]
+        parts = [f"{mark(caps.chat)} Chat",
+                 "✅ Tool calling" if caps.tools else "⚠️ Tool calling unverified"]
         parts.append("✅ Embeddings" if caps.embeddings
                      else "⚠️ No embeddings (memory uses keyword search)")
         return "   ".join(parts)
