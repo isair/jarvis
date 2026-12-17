@@ -359,6 +359,7 @@ def test_spoken_pipeline_timings(performance_voice_path, monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", str(home))
 
     from jarvis import activity
+    from jarvis.config import get_default_config
     from jarvis.memory.conversation import DialogueMemory
     from jarvis.memory.db import Database
     from jarvis.output import tts
@@ -380,6 +381,10 @@ def test_spoken_pipeline_timings(performance_voice_path, monkeypatch, tmp_path):
 
     monkeypatch.setattr(tts, "_download_piper_voice", missing_voice)
     cfg = _make_cfg()
+    shipped_settings = get_default_config()
+    cfg.llm_tools_timeout_sec = shipped_settings["llm_tools_timeout_sec"]
+    cfg.planner_timeout_sec = shipped_settings["planner_timeout_sec"]
+    cfg.llm_chat_timeout_sec = shipped_settings["llm_chat_timeout_sec"]
     cfg.mcps = {}
     cfg.skills_enabled = False
     cfg.location_enabled = False

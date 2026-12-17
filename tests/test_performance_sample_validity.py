@@ -238,6 +238,27 @@ def test_spoken_benchmark_reports_time_to_a_non_silent_buffer(benchmark, spoken_
     assert str(voice.parent) not in report
 
 
+def test_spoken_benchmark_uses_shipped_stage_timeouts(benchmark, spoken_sample, monkeypatch, tmp_path):
+    from jarvis.config import get_default_config
+    from jarvis.reply import engine
+
+    settings = get_default_config()
+    stages = ('llm_tools_timeout_sec', 'planner_timeout_sec', 'llm_chat_timeout_sec')
+    voice, _answer, _frames = spoken_sample
+    respond = engine.run_reply_engine
+    observed = []
+
+    def record_timeouts(db, cfg, tts, query, dialogue, **options):
+        observed.append(tuple(getattr(cfg, stage, None) for stage in stages))
+        return respond(db, cfg, tts, query, dialogue, **options)
+
+    monkeypatch.setattr(engine, 'run_reply_engine', record_timeouts)
+    benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+
+    assert observed
+    assert set(observed) == {tuple(settings[stage] for stage in stages)}
+
+
 def test_silent_playback_fails_without_recording_a_latency(benchmark, spoken_sample, monkeypatch, tmp_path):
     voice, _answer, frames = spoken_sample
     frames.fill(0)
