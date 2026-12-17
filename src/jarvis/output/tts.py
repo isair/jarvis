@@ -905,6 +905,13 @@ class PiperTTS(_QueuedSpeech):
         self._audio_stream = None
         self._audio_lock = threading.Lock()
 
+    @property
+    def speech_language(self) -> Optional[str]:
+        """Return the phonemiser locale of the loaded voice."""
+        voice = self._voice if self._initialized else None
+        locale = getattr(voice.config, 'espeak_voice', None) if voice is not None else None
+        return locale if isinstance(locale, str) else None
+
     def _ensure_initialized(self) -> bool:
         """Initialize Piper voice model. Returns True if successful.
 

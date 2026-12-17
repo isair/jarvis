@@ -247,7 +247,7 @@ pwsh -ExecutionPolicy Bypass -File scripts\run_windows.ps1
 bash scripts/run_linux.sh
 ```
 
-Running from source also enables Chatterbox TTS. Piper works in both packaged and source installations.
+Piper works in both packaged and source installations. Spoken replies follow the loaded Piper voice’s language when recognised. Chatterbox is available from source and speaks English.
 
 </details>
 

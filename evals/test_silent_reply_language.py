@@ -58,3 +58,30 @@ def test_language_judge_accepts_matching_and_rejects_other_languages(expected, r
         'A reply predominantly in another language fails. Only judge the reply language.',
         f'Reply: {reply}',
     ) == ('PASS' if correct else 'FAIL')
+
+
+@pytest.mark.parametrize('voice_locale,target', [('cs', 'Czech'), ('es-419', 'Spanish')])
+def test_non_english_piper_voice_preserves_the_answer_in_its_language(
+    monkeypatch, record_property, voice_locale, target,
+):
+    cfg = replace(isolated_voice_settings(), tts_engine='piper', tts_enabled=True,
+                  planner_enabled=False, llm_chat_timeout_sec=60, location_enabled=False, mcps={})
+    monkeypatch.setattr(engine, 'select_tools', lambda *args, **kwargs: ['stop'])
+    spoken = []
+    speaker = SimpleNamespace(enabled=True, speech_language=voice_locale, speak=spoken.append)
+    query = 'The report is titled "North Star" and contains 42 samples. State its title and count in one English sentence.'
+    db = Database(':memory:')
+    try:
+        reply = engine.run_reply_engine(db, cfg, speaker, query, DialogueMemory(), quiet=True)
+        record_property('reply', reply)
+        assert reply and spoken == [reply]
+        assert_not_fallback_reply(reply, 'Piper spoken reply')
+        assert 'North Star' in reply and '42' in reply
+        assert judge_pass_fail(
+            f'The reply must be written in {target} and state that the report called North Star has 42 samples. '
+            'Fail if the sentence is English or changes the title, the number or what was counted. '
+            'A title in English is valid.',
+            f'Reply: {reply}',
+        ) == 'PASS'
+    finally:
+        db.close()

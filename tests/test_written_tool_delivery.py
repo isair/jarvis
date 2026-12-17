@@ -84,7 +84,7 @@ def test_written_rendering_keeps_literal_markers_distinct_from_request_data(monk
 @pytest.mark.parametrize('spoken,with_tool', [(False, False), (True, False), (True, True)])
 def test_ineligible_reply_does_not_enter_written_delivery(monkeypatch, mock_config, db, dialogue_memory, spoken, with_tool):
     monkeypatch.setattr(engine, 'render_written_reply', delivery.render_written_reply)
-    monkeypatch.setattr(engine, 'render_english_speech', lambda cfg, text: text)
+    monkeypatch.setattr(engine, 'render_spoken_reply', lambda cfg, text, **kwargs: text)
     monkeypatch.setattr(delivery, 'get_llm_backend', lambda cfg: pytest.fail('Unexpected written rendering'))
     mock_config.planner_enabled = False
     monkeypatch.setattr(engine, 'select_tools', lambda **kw: ['timer', 'stop'] if with_tool else ['stop'])

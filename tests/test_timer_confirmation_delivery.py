@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 @pytest.mark.parametrize('spoken', [False, True])
 def test_recorded_creation_corrects_false_expiry_before_publication(monkeypatch, mock_config, db, dialogue_memory, spoken):
     monkeypatch.setattr(engine, 'render_written_reply', delivery.render_written_reply)
-    monkeypatch.setattr(engine, 'render_english_speech', delivery.render_english_speech)
+    monkeypatch.setattr(engine, 'render_spoken_reply', delivery.render_spoken_reply)
     monkeypatch.setattr(engine, 'timer_reply_source', timer_delivery.timer_reply_source)
     mock_config.planner_enabled = False
     monkeypatch.setattr(engine, 'select_tools', lambda **kw: ['timer', 'stop'])
@@ -60,7 +60,7 @@ def test_unavailable_rendering_keeps_a_truthful_creation_acknowledgement(monkeyp
     draft = 'Your tea timer is up.'
     deadline = time.monotonic() + mock_config.llm_chat_timeout_sec
     source = timer_delivery.timer_reply_source(mock_config, 'Start a tea timer.', draft, facts['created_timers'], deadline)
-    result = (delivery.render_english_speech(mock_config, source, protect_numbers=True, deadline=deadline) if spoken else
+    result = (delivery.render_spoken_reply(mock_config, source, language='English', protect_numbers=True, deadline=deadline) if spoken else
               delivery.render_written_reply(mock_config, 'Start a tea timer.', source, protect_numbers=True, deadline=deadline))
     assert 'Started 1 timer' in result
     assert '5 minutes' in result and 'Tea' in result
