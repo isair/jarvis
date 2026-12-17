@@ -74,7 +74,12 @@ def _wait_for_discovery(
         try:
             result = future.result(timeout=interval)
         except concurrent.futures.TimeoutError:
-            if future.done() or remaining <= _DISCOVERY_STOP_POLL_SEC:
+            if stop_requested():
+                break
+            # The future can finish between an expired poll and this check.
+            if future.done():
+                return future.result()
+            if remaining <= _DISCOVERY_STOP_POLL_SEC:
                 raise
             continue
         if not stop_requested():

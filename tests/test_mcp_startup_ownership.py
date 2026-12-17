@@ -24,6 +24,7 @@ def startup_runtime(monkeypatch):
     session_closed = defaultdict(threading.Event)
     identities = itertools.count()
     threads = []
+    setup_errors = []
 
     class Connection:
         def __init__(self, name):
@@ -61,6 +62,8 @@ def startup_runtime(monkeypatch):
                 entered.set()
                 while not release.is_set():
                     await asyncio.sleep(0.005)
+                if setup_errors:
+                    raise setup_errors[0]
 
         async def list_tools(self):
             return self.stream.name, self.stream.identity
@@ -91,7 +94,7 @@ def startup_runtime(monkeypatch):
         release=release, entered=entered, opened=opened,
         cleanup_entered=cleanup_entered, cleanup_release=cleanup_release,
         connection_closed=connection_closed, session_closed=session_closed,
-        background=background,
+        background=background, setup_errors=setup_errors,
     )
     try:
         yield runtime, state
@@ -173,6 +176,44 @@ def test_failed_startup_releases_its_connection_before_returning(startup_runtime
     assert state.entered.is_set()
     assert state.session_closed['slow'].is_set(), 'Failed startup left an unowned session'
     assert state.connection_closed['slow'].is_set(), 'Failed startup left an unowned connection'
+
+
+@pytest.mark.parametrize('terminal_error', [False, True])
+def test_discovery_reads_the_result_when_a_poll_expires_as_setup_finishes(
+        startup_runtime, monkeypatch, terminal_error):
+    runtime, state = startup_runtime
+    if terminal_error:
+        state.setup_errors.append(TimeoutError('Owned server handshake failed'))
+    real_start = mcp_runtime._ServerWorker.start
+
+    def start(worker, *, stop_requested):
+        ready = worker._ready
+        real_result = ready.result
+
+        def finish_after_poll_timeout(timeout=None):
+            try:
+                return real_result(timeout=timeout)
+            except TimeoutError:
+                if timeout is None or ready.done():
+                    raise
+                assert state.entered.is_set()
+                state.release.set()
+                if terminal_error:
+                    with pytest.raises(TimeoutError, match='Owned server handshake failed'):
+                        real_result(timeout=1)
+                else:
+                    assert real_result(timeout=1) is True
+                raise
+
+        monkeypatch.setattr(ready, 'result', finish_after_poll_timeout)
+        return real_start(worker, stop_requested=stop_requested)
+
+    monkeypatch.setattr(mcp_runtime._ServerWorker, 'start', start)
+    if terminal_error:
+        with pytest.raises(TimeoutError, match='Owned server handshake failed'):
+            runtime.list_tools('slow', _cfg('slow'), stop_requested=lambda: False)
+    else:
+        assert runtime.list_tools('slow', _cfg('slow'), stop_requested=lambda: False) == ('slow', 0)
 
 
 def test_late_failure_does_not_discard_a_replacement_sessions_state(startup_runtime, monkeypatch):
