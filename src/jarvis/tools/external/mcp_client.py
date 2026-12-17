@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from typing import Any, Dict, Optional, List
+from typing import Any, Callable, Dict, Optional, List
 from contextlib import asynccontextmanager
 
 from jarvis.debug import debug_log
@@ -233,7 +233,9 @@ class MCPClient:
             return _result_to_dict(res)
 
     # Convenience sync wrappers
-    def list_tools(self, server_name: str) -> List[Dict[str, Any]]:
+    def list_tools(
+        self, server_name: str, *, stop_requested: Callable[[], bool] | None = None,
+    ) -> List[Dict[str, Any]]:
         """Discover tools from the named server.
 
         Routes through the persistent MCP runtime so the same stdio
@@ -245,7 +247,7 @@ class MCPClient:
 
         runtime = get_runtime()
         try:
-            res = runtime.list_tools(server_name, cfg)
+            res = runtime.list_tools(server_name, cfg, stop_requested=stop_requested)
         except _WorkerDeadError as e:
             raise MCPServerSessionError(str(e)) from e
 

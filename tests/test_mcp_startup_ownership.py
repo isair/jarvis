@@ -149,10 +149,10 @@ def test_shutdown_before_start_prevents_a_late_connection(startup_runtime, monke
     runtime, state = startup_runtime
     admitted = threading.Event()
     start = mcp_runtime._ServerWorker.start
-    def paused_start(worker):
+    def paused_start(worker, *, stop_requested):
         admitted.set()
         assert state.release.wait(3)
-        return start(worker)
+        return start(worker, stop_requested=stop_requested)
     monkeypatch.setattr(mcp_runtime._ServerWorker, 'start', paused_start)
     caller_done, result = state.background(lambda: runtime.list_tools('slow', _cfg('slow')))
     assert admitted.wait(1)
@@ -192,7 +192,7 @@ def test_late_failure_does_not_discard_a_replacement_sessions_state(startup_runt
         def stopped(self):
             return not self.alive
 
-        def start(self):
+        def start(self, *, stop_requested):
             pass
 
         def shutdown(self):

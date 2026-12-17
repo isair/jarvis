@@ -88,6 +88,9 @@ characters, so a large server failure cannot flood the activity log. A failed
 server does not remove tools discovered from healthy servers. Global client
 construction failures use the same diagnostic policy. Shutdown signals such as
 KeyboardInterrupt, SystemExit and cancellation propagate through discovery.
+Stopping the daemon during startup interrupts pending server initialisation or
+tool listing and ends discovery before starting the next server. The daemon
+closes the persistent runtime before exiting startup.
 
 ## Configuration
 

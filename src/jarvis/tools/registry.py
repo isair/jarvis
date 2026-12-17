@@ -1,6 +1,7 @@
 from __future__ import annotations
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, Tuple, List
+from typing import Optional, Callable, Dict, Any, Tuple, List
 import threading
 import json
 import sys
@@ -62,7 +63,10 @@ _mcp_tools_cache_lock = threading.Lock()
 _mcp_config_cache: Dict[str, Any] = {}
 
 
-def initialize_mcp_tools(mcps_config: Dict[str, Any], verbose: bool = True) -> Tuple[Dict[str, "ToolSpec"], Dict[str, str]]:
+def initialize_mcp_tools(
+    mcps_config: Dict[str, Any], verbose: bool = True,
+    *, stop_requested: Callable[[], bool] | None = None,
+) -> Tuple[Dict[str, "ToolSpec"], Dict[str, str]]:
     """
     Initialize MCP tools cache at startup.
 
@@ -76,8 +80,8 @@ def initialize_mcp_tools(mcps_config: Dict[str, Any], verbose: bool = True) -> T
     global _mcp_tools_cache, _mcp_config_cache
 
     with _mcp_tools_cache_lock:
+        _mcp_tools_cache, errors = discover_mcp_tools(mcps_config, stop_requested=stop_requested)
         _mcp_config_cache = mcps_config or {}
-        _mcp_tools_cache, errors = discover_mcp_tools(mcps_config)
 
         if verbose and _mcp_tools_cache:
             debug_log(f"MCP tools cache initialized with {len(_mcp_tools_cache)} tools", "mcp")
@@ -150,7 +154,9 @@ def _mcp_error_detail(error: Exception) -> str:
     return '; '.join(details) or type(error).__name__
 
 
-def discover_mcp_tools(mcps_config: Dict[str, Any]) -> Tuple[Dict[str, ToolSpec], Dict[str, str]]:
+def discover_mcp_tools(
+    mcps_config: Dict[str, Any], *, stop_requested: Callable[[], bool] | None = None,
+) -> Tuple[Dict[str, ToolSpec], Dict[str, str]]:
     """Discover all tools from configured MCP servers and create ToolSpec entries for them.
 
     Returns:
@@ -166,7 +172,9 @@ def discover_mcp_tools(mcps_config: Dict[str, Any]) -> Tuple[Dict[str, ToolSpec]
 
         for server_name in mcps_config.keys():
             try:
-                tools = client.list_tools(server_name)
+                if stop_requested is not None and stop_requested():
+                    raise CancelledError
+                tools = client.list_tools(server_name, stop_requested=stop_requested)
                 for tool_info in tools:
                     tool_name = tool_info.get("name")
                     if not tool_name:
@@ -184,6 +192,8 @@ def discover_mcp_tools(mcps_config: Dict[str, Any]) -> Tuple[Dict[str, ToolSpec]
                         inputSchema=input_schema
                     )
 
+            except CancelledError:
+                raise
             except Exception as e:
                 detail = _mcp_error_detail(e)
                 debug_log(f"Failed to discover tools from MCP server '{server_name}': {detail}", "mcp")
@@ -192,6 +202,8 @@ def discover_mcp_tools(mcps_config: Dict[str, Any]) -> Tuple[Dict[str, ToolSpec]
 
         return discovered_tools, errors
 
+    except CancelledError:
+        raise
     except Exception as e:
         detail = _mcp_error_detail(e)
         debug_log(f"Failed to discover MCP tools: {detail}", "mcp")
