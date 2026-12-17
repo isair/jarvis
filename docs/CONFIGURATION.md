@@ -290,6 +290,11 @@ See [full MCP setup guide](#mcp-integrations) below.
 
 > **Session persistence:** each MCP server is launched once and its stdio session is kept open across tool calls. Stateful servers (e.g. browser automation, where the server owns a long-running Chrome process) work correctly. If you have a server you'd rather not keep resident, set `"idle_timeout_sec": 300` on its config entry and Jarvis will free it after that long without activity. If a server's tools legitimately run long (e.g. delegating a task to an external CLI agent), set `"timeout_sec": 600` to raise its 120-second default call timeout.
 
+If Logs reports a missing MCP command, check which executable the server uses.
+For `npx` or `npx.cmd`, check that Node.js and npx are installed. For any
+server, set `command` to the installed executable's absolute path or include
+its directory in that server's `env.PATH`. Restart Jarvis to retry discovery.
+
 <details>
 <summary><strong>Home Assistant</strong> - Smart home voice control</summary>
 
