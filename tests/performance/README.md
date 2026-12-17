@@ -50,8 +50,8 @@ Reports are git-ignored.
 
 ## Spoken reply latency
 
-Set `JARVIS_PERF_PIPER_MODEL_PATH` to a local Piper `.onnx` voice with its
-companion `.onnx.json`, and run the optional spoken benchmark.
+Set `JARVIS_PERF_PIPER_MODEL_PATH` to a local English eSpeak Piper `.onnx`
+voice with its companion `.onnx.json`, and run the optional spoken benchmark.
 
 ```bash
 JARVIS_PERF_MODEL=gemma4:e2b JARVIS_PERF_PIPER_MODEL_PATH=/path/to/voice.onnx \
@@ -62,8 +62,9 @@ The timer starts immediately before sending accepted text through the spoken
 reply pipeline. It stops when the virtual output receives its first non-silent
 Piper buffer. It includes reply generation, spoken formatting, synthesis and
 queueing. The benchmark starts the voice engine upfront. Model-server cold
-loads may still affect the first reply. Synthetic English queries use only
-local time and stop tools and start each sample with an empty conversation.
+loads may still affect the first reply. Synthetic English queries start each
+sample with an empty conversation. Tool discovery is limited to the local
+stop control, and location and external tools are disabled.
 This is a playback-buffer measurement.
 It excludes microphone capture, transcription and physical output latency.
 

@@ -162,11 +162,14 @@ def spoken_sample(benchmark, tmp_path, monkeypatch):
 
     from jarvis.output.tts import PiperTTS
     from jarvis.reply import engine
+    from jarvis.tools import registry
 
     voice = tmp_path / 'private-fixture-directory' / 'test-voice.onnx'
     voice.parent.mkdir()
     voice.touch()
-    voice.with_suffix('.onnx.json').write_text('{}')
+    voice.with_suffix('.onnx.json').write_text(json.dumps({
+        'phoneme_type': 'espeak', 'espeak': {'voice': 'en-gb'},
+    }))
     answer = 'private benchmark fixture answer'
     frames = np.ones(50, dtype=np.int16)
 
@@ -180,7 +183,9 @@ def spoken_sample(benchmark, tmp_path, monkeypatch):
     def respond(db, cfg, tts, query, dialogue, *, language, quiet, spoken_output):
         assert spoken_output and quiet
         assert language == 'en'
-        assert set(engine.available_builtin_tools(cfg)) == {'getTime', 'stop'}
+        visible = {'stop', 'toolSearchTool'}
+        assert (cfg.location_enabled, set(engine.available_builtin_tools(cfg)),
+                set(registry.available_builtin_tools(cfg))) == (False, visible, visible)
         assert cfg.llm_provider == 'ollama'
         assert cfg.llm_base_url == benchmark.OLLAMA_URL
         assert cfg.llm_chat_model == benchmark.PERF_MODEL
@@ -235,3 +240,60 @@ def test_empty_spoken_reply_is_retained_as_a_failed_sample(benchmark, spoken_sam
     payload = json.loads(next(benchmark.PERF_REPORT_DIR.glob('spoken-*.json')).read_text())
     assert payload['status'] == 'failed'
     assert payload['first_audio']['samples'] == [{'outcome': 'empty_reply', 'first_audio_sec': None}]
+
+
+def test_spoken_benchmark_rejects_a_voice_that_needs_auxiliary_downloads(
+    benchmark, spoken_sample, monkeypatch, tmp_path,
+):
+    from jarvis.output.tts import PiperTTS
+
+    voice, _answer, _frames = spoken_sample
+    voice.with_suffix('.onnx.json').write_text(json.dumps({
+        'phoneme_type': 'pinyin', 'espeak': {'voice': 'en-gb'},
+    }))
+
+    def unexpected_start(*args, **kwargs):
+        pytest.fail('An unsupported phonemiser must not reach Piper')
+
+    monkeypatch.setattr(PiperTTS, 'start', unexpected_start)
+    with pytest.raises(ValueError, match='English eSpeak'):
+        benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+
+
+def test_spoken_timing_includes_the_reply_and_stops_at_the_first_non_silent_buffer(
+    benchmark, spoken_sample, monkeypatch, tmp_path,
+):
+    from jarvis.reply import engine
+
+    voice, _answer, frames = spoken_sample
+    frames.resize(4096, refcheck=False)
+    frames.fill(0)
+    frames[2048:3072] = 1
+    clock = 100.0
+    deliveries = []
+    respond = engine.run_reply_engine
+    observe = benchmark._SpokenTimings.observe_audio
+
+    def reply(*args, **kwargs):
+        nonlocal clock
+        deliveries.append((clock, []))
+        clock += 2.0
+        return respond(*args, **kwargs)
+
+    def deliver(timings, buffer):
+        nonlocal clock
+        clock += 0.5
+        deliveries[-1][1].append((clock, bool(buffer.any())))
+        observe(timings, buffer)
+
+    monkeypatch.setattr(benchmark, 'perf_counter', lambda: clock)
+    monkeypatch.setattr(engine, 'run_reply_engine', reply)
+    monkeypatch.setattr(benchmark._SpokenTimings, 'observe_audio', deliver)
+    benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+
+    payload = json.loads(next(benchmark.PERF_REPORT_DIR.glob('spoken-*.json')).read_text())
+    samples = payload['first_audio']['samples']
+    for sample, (accepted, buffers) in zip(samples, deliveries, strict=True):
+        first_audible = next(at for at, audible in buffers if audible)
+        assert accepted < buffers[0][0] < first_audible < buffers[-1][0]
+        assert sample['first_audio_sec'] == first_audible - accepted

@@ -265,14 +265,26 @@ def performance_voice_path():
     if not configured:
         pytest.skip("🔊 Set JARVIS_PERF_PIPER_MODEL_PATH to benchmark spoken replies")
     voice = Path(configured).expanduser()
-    if not voice.is_file() or not voice.with_suffix(".onnx.json").is_file():
+    if not voice.is_file() or not Path(f"{voice}.json").is_file():
         pytest.skip("🔊 The benchmark needs a local Piper voice and its companion JSON")
     return voice
 
 
+def _validate_benchmark_voice(voice: Path) -> None:
+    """Require the local eSpeak path for the English benchmark prompts."""
+    try:
+        config = json.loads(Path(f"{voice}.json").read_text())
+        phonemiser = config.get("phoneme_type", "espeak")
+        language = config["espeak"]["voice"].lower().split("-", 1)[0]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        raise ValueError("🔊 A valid English eSpeak Piper voice is required") from None
+    if phonemiser != "espeak" or language != "en":
+        raise ValueError("🔊 A valid English eSpeak Piper voice is required")
+
+
 @dataclass
 class _SpokenSample:
-    started_at: float = field(default_factory=perf_counter)
+    started_at: float
     first_audio_sec: float | None = None
     outcome: str = "reply_failed"
 
@@ -344,24 +356,33 @@ def test_spoken_pipeline_timings(performance_voice_path, monkeypatch, tmp_path):
     from jarvis import activity
     from jarvis.memory.conversation import DialogueMemory
     from jarvis.memory.db import Database
-    from jarvis.output.tts import PiperTTS
+    from jarvis.output import tts
     from jarvis.reply import engine
+    from jarvis.tools import registry
 
     timings = _SpokenTimings(performance_voice_path.stem)
     _install_virtual_piper_output(monkeypatch, timings)
     monkeypatch.setattr(activity, "_get_jarvis_state_file", lambda: str(tmp_path / "spoken-activity"))
     monkeypatch.setattr(activity, "_jarvis_state_instance", None)
 
-    # Synthetic requests exercise local routing without access to user files or services.
-    local_tools = {name: engine.BUILTIN_TOOLS[name] for name in ("getTime", "stop")}
-    monkeypatch.setattr(engine, "available_builtin_tools", lambda config: local_tools)
+    # Initial routing, tool discovery and execution share the benchmark catalogue.
+    local_tools = {name: registry.BUILTIN_TOOLS[name] for name in ("stop", "toolSearchTool")}
+    monkeypatch.setattr(registry, "BUILTIN_TOOLS", local_tools)
+    monkeypatch.setattr(engine, "BUILTIN_TOOLS", local_tools)
+
+    def missing_voice(*args, **kwargs):
+        raise FileNotFoundError("The benchmark requires its local Piper voice")
+
+    monkeypatch.setattr(tts, "_download_piper_voice", missing_voice)
     cfg = _make_cfg()
     cfg.mcps = {}
     cfg.skills_enabled = False
-    speech = PiperTTS(model_path=str(performance_voice_path))
-    queries = PIPELINE_QUERIES
+    cfg.location_enabled = False
+    speech = tts.PiperTTS(model_path=str(performance_voice_path))
+    queries = ("hello", "what's 2 plus 3?", "name the first three planets from the Sun")
     title = f"Spoken reply timings: {len(queries)} queries × {PERF_RUNS} runs on {PERF_MODEL}"
     with _record_benchmark("spoken", title, first_audio=timings) as rec:
+        _validate_benchmark_voice(performance_voice_path)
         try:
             speech.start()
             assert speech.enabled, "🔊 Piper could not load the configured benchmark voice"
@@ -387,7 +408,7 @@ def _measure_spoken_reply(request_reply, speech, timings: _SpokenTimings):
         terminal.append(outcome)
         finished.set()
 
-    sample = _SpokenSample()
+    sample = _SpokenSample(started_at=perf_counter())
     timings.samples.append(sample)
     reply = request_reply()
     if not isinstance(reply, str) or not reply.strip():
