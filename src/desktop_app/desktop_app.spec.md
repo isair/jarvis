@@ -123,7 +123,13 @@ The central controller that manages:
   assistant power action reads Turn On while stopped and Turn Off while running.
 - **Window management** (log viewer, memory viewer, face window)
 - **Update checking** on startup and on-demand
-- **Runtime diagnostics** (`🩺 Runtime Status`): shows whether the assistant is listening, the daemon mode/PID, whether Low Power Mode is active, whether Ollama is needed/running, whether Jarvis owns the current Ollama runtime, active chat/embedding models, and configured MCP server count. The dialog is informational and never starts or stops services.
+- **Runtime diagnostics** (`🩺 Runtime Status`): shows the current assistant
+  state and daemon mode/PID, Low Power Mode, Ollama availability and ownership,
+  active chat/embedding models, and configured MCP server count. The assistant
+  state reflects confirmed voice pauses, pending changes and unconfirmed voice
+  state. The dialog refreshes the assistant state when it opens after the
+  background checks finish. The dialog is informational and never starts or
+  stops services.
 
 ### Windows
 

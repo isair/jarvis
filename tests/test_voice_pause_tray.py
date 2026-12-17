@@ -151,3 +151,55 @@ def test_voice_acknowledgements_stay_out_of_activity_log():
     from desktop_app.app import _should_emit_as_log
     assert not _should_emit_as_log(daemon.VOICE_STATUS_IPC_PREFIX + '{}')
     assert _should_emit_as_log('🎤 Voice listening resumed.')
+
+
+@pytest.fixture
+def offline_runtime_status(pause_tray, monkeypatch, mock_config, tmp_path):
+    from desktop_app import setup_wizard
+    from jarvis import config
+
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(tmp_path / "runtime-status.json"))
+    monkeypatch.setattr(config, "load_settings", lambda: mock_config)
+    monkeypatch.setattr(setup_wizard, "check_ollama_server", lambda: (False, None))
+    pause_tray._ollama_runtime_ownership = None
+    pause_tray.daemon_process.pid = 123
+    return pause_tray
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("pending", "Voice change pending"),
+    ("paused", "Voice paused"),
+    ("timeout", "Voice state unknown"),
+])
+def test_runtime_status_reports_voice_pause_state(offline_runtime_status, change, expected):
+    tray = offline_runtime_status
+    tray.voice_pause_action.trigger()
+    if change == "paused":
+        acknowledge(tray, request_from(tray), True)
+    elif change == "timeout":
+        tray._voice_pause_timed_out()
+
+    snapshot = tray.collect_runtime_status()
+    assert snapshot.daemon_state == expected
+    assert snapshot.daemon_pid == 123
+
+
+def test_runtime_dialog_refreshes_its_assistant_state_after_collection(offline_runtime_status, monkeypatch):
+    from dataclasses import replace
+    from desktop_app import app as app_mod
+
+    tray = offline_runtime_status
+    tray.voice_pause_action.trigger()
+    acknowledge(tray, request_from(tray), True)
+    paused_snapshot = replace(tray.collect_runtime_status(), daemon_state="Voice paused")
+    tray.daemon_process = SimpleNamespace(pid=456, stdin=io.StringIO())
+    tray._sync_voice_pause_controls()
+
+    shown = []
+    monkeypatch.setattr(
+        app_mod, "RuntimeStatusDialog",
+        lambda snapshot: SimpleNamespace(exec=lambda: shown.append(snapshot)),
+    )
+    tray._show_runtime_status_dialog(paused_snapshot)
+    assert shown[0].daemon_state == "Listening"
+    assert shown[0].daemon_pid == 456

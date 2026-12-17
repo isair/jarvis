@@ -35,7 +35,7 @@ import traceback
 import atexit
 import webbrowser
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
@@ -137,6 +137,26 @@ def _background_tasks_enabled() -> bool:
         return False
 
 
+def _runtime_daemon_details(
+    *,
+    is_listening: bool,
+    is_bundled: bool,
+    daemon_process,
+    daemon_thread,
+    running_state: str = "Listening",
+) -> tuple[str, str, Optional[int]]:
+    """Describe the current assistant lifecycle and daemon identity."""
+    pid = None
+    if is_listening:
+        if daemon_process is not None:
+            pid = getattr(daemon_process, "pid", None)
+        elif is_bundled and daemon_thread is not None:
+            pid = os.getpid()
+    state = running_state if is_listening else "Stopped"
+    mode = "bundled" if is_bundled else "subprocess"
+    return state, mode, pid
+
+
 def _collect_runtime_status_snapshot(
     *,
     is_listening: bool,
@@ -167,13 +187,6 @@ def _collect_runtime_status_snapshot(
         debug_log(f"runtime status Ollama check failed: {exc}", "desktop")
         ollama_running, ollama_version = False, None
 
-    daemon_pid = None
-    if is_listening:
-        if daemon_process is not None:
-            daemon_pid = getattr(daemon_process, "pid", None)
-        elif is_bundled and daemon_thread is not None:
-            daemon_pid = os.getpid()
-
     ownership = ollama_runtime_ownership or OllamaRuntimeOwnership()
     if ownership.started_by_jarvis and not ownership.stopped:
         ollama_owner = "Jarvis"
@@ -199,9 +212,15 @@ def _collect_runtime_status_snapshot(
         mcps = getattr(cfg, "mcps", {}) or {}
         mcp_count = len(mcps) if isinstance(mcps, dict) else 0
 
+    daemon_state, daemon_mode, daemon_pid = _runtime_daemon_details(
+        is_listening=is_listening,
+        is_bundled=is_bundled,
+        daemon_process=daemon_process,
+        daemon_thread=daemon_thread,
+    )
     return RuntimeStatusSnapshot(
-        daemon_state="Listening" if is_listening else "Stopped",
-        daemon_mode="bundled" if is_bundled else "subprocess",
+        daemon_state=daemon_state,
+        daemon_mode=daemon_mode,
         daemon_pid=daemon_pid,
         ollama_needed=ollama_needed,
         ollama_running=ollama_running,
@@ -2149,13 +2168,41 @@ class JarvisSystemTray:
 
     def collect_runtime_status(self) -> RuntimeStatusSnapshot:
         """Collect current runtime state for the tray diagnostics dialog."""
-        return _collect_runtime_status_snapshot(
+        snapshot = _collect_runtime_status_snapshot(
             is_listening=self.is_listening,
             is_bundled=self.is_bundled,
             daemon_process=self.daemon_process,
             daemon_thread=self.daemon_thread,
             ollama_runtime_ownership=self._ollama_runtime_ownership,
         )
+        return self._refresh_runtime_assistant_state(snapshot)
+
+    def _refresh_runtime_assistant_state(self, snapshot: RuntimeStatusSnapshot) -> RuntimeStatusSnapshot:
+        """Use the active daemon and its current voice pause acknowledgement."""
+        bundled = self.is_bundled
+        process = self.daemon_process
+        worker = self.daemon_thread
+        owner = worker if bundled else process
+        owns_voice_status = owner is not None and owner is self._voice_pause_owner
+        if self._daemon_stop_expected:
+            running_state = "Stopping"
+        elif owns_voice_status and self._voice_pause_request_id is not None:
+            running_state = "Voice change pending"
+        elif not owns_voice_status or self._voice_pause_state is None:
+            running_state = "Voice state unknown"
+        elif self._voice_pause_state:
+            running_state = "Voice paused"
+        else:
+            running_state = "Listening"
+
+        state, mode, pid = _runtime_daemon_details(
+            is_listening=self.is_listening,
+            is_bundled=bundled,
+            daemon_process=process,
+            daemon_thread=worker,
+            running_state=running_state,
+        )
+        return replace(snapshot, daemon_state=state, daemon_mode=mode, daemon_pid=pid)
 
     def show_runtime_status(self) -> None:
         """Show a compact diagnostic summary of Jarvis' active runtime.
@@ -2183,7 +2230,7 @@ class JarvisSystemTray:
 
     def _show_runtime_status_dialog(self, snapshot) -> None:
         """Render the collected snapshot. Runs on the Qt main thread."""
-        RuntimeStatusDialog(snapshot).exec()
+        RuntimeStatusDialog(self._refresh_runtime_assistant_state(snapshot)).exec()
 
     def check_for_updates(self, show_no_update_dialog: bool = False) -> None:
         """Check for available updates.
