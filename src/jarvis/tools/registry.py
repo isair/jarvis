@@ -59,6 +59,7 @@ def available_builtin_tools(cfg):
 # Global MCP tools cache
 _mcp_tools_cache: Dict[str, "ToolSpec"] = {}
 _mcp_tools_cache_lock = threading.Lock()
+_mcp_discovery_lock = threading.Lock()
 _mcp_config_cache: Dict[str, Any] = {}
 
 
@@ -75,14 +76,21 @@ def initialize_mcp_tools(mcps_config: Dict[str, Any], verbose: bool = True) -> T
     """
     global _mcp_tools_cache, _mcp_config_cache
 
-    with _mcp_tools_cache_lock:
-        _mcp_config_cache = mcps_config or {}
-        _mcp_tools_cache, errors = discover_mcp_tools(mcps_config)
+    config = mcps_config or {}
+    with _mcp_discovery_lock:
+        with _mcp_tools_cache_lock:
+            _mcp_config_cache = {}
+            _mcp_tools_cache = {}
 
-        if verbose and _mcp_tools_cache:
-            debug_log(f"MCP tools cache initialized with {len(_mcp_tools_cache)} tools", "mcp")
+        tools, errors = discover_mcp_tools(config)
+        with _mcp_tools_cache_lock:
+            _mcp_config_cache = config
+            _mcp_tools_cache = tools
 
-        return _mcp_tools_cache.copy(), errors
+        if verbose and tools:
+            debug_log(f"MCP tools cache initialized with {len(tools)} tools", "mcp")
+
+        return tools.copy(), errors
 
 
 def get_cached_mcp_tools() -> Dict[str, "ToolSpec"]:
@@ -100,21 +108,25 @@ def refresh_mcp_tools(verbose: bool = True) -> Tuple[Dict[str, "ToolSpec"], Dict
     """
     global _mcp_tools_cache
 
-    with _mcp_tools_cache_lock:
-        if not _mcp_config_cache:
+    with _mcp_discovery_lock:
+        with _mcp_tools_cache_lock:
+            config = _mcp_config_cache
+        if not config:
             debug_log("No MCP config cached, skipping refresh", "mcp")
             return {}, {}
 
         if verbose:
             print("🔄 Refreshing MCP tools...", flush=True)
 
-        _mcp_tools_cache, errors = discover_mcp_tools(_mcp_config_cache)
+        tools, errors = discover_mcp_tools(config)
+        with _mcp_tools_cache_lock:
+            _mcp_tools_cache = tools
 
         if verbose:
-            print(f"  ✅ Found {len(_mcp_tools_cache)} MCP tools", flush=True)
+            print(f"  ✅ Found {len(tools)} MCP tools", flush=True)
 
-        debug_log(f"MCP tools cache refreshed with {len(_mcp_tools_cache)} tools", "mcp")
-        return _mcp_tools_cache.copy(), errors
+        debug_log(f"MCP tools cache refreshed with {len(tools)} tools", "mcp")
+        return tools.copy(), errors
 
 
 def is_mcp_cache_initialized() -> bool:
