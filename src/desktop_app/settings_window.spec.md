@@ -61,8 +61,8 @@ preserves it; choosing an alternative or resetting to defaults replaces it.
 Packaged desktop builds show Chatterbox as unavailable in the speech engine
 dropdown. A saved Chatterbox selection remains visible and is preserved when
 editing other settings, including its stored spelling. The speech engine
-dropdown matches values case-insensitively. Piper remains selectable in the
-packaged app.
+dropdown matches values case-insensitively. Reset to Defaults selects Piper
+and clears any saved case variant when changes are saved.
 Whisper choices come from the shared `whisper_models.py` catalogue, including
 `large-v3-turbo` and English-only variants. Settings and the setup wizard offer
 the same catalogue entries; non-Turbo `large-v3` is excluded from both lists.

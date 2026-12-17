@@ -36,6 +36,9 @@ from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
 from desktop_app.whisper_models import settings_model_choices
 
 
+_SAVED_CHOICE_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
 # ---------------------------------------------------------------------------
 # Config field metadata
 # ---------------------------------------------------------------------------
@@ -608,15 +611,16 @@ class SettingsWindow(QDialog):
             cur_str = str(current) if current is not None else ""
             selected_choice = cur_str.lower() if fm.case_insensitive_choices else cur_str
             for val, display in choices:
-                # Retain the stored spelling for case-insensitive selections.
-                w.addItem(display, cur_str if val == selected_choice else val)
+                w.addItem(display, val)
                 if val in fm.disabled_choices:
                     w.model().item(w.count() - 1).setEnabled(False)
-            idx = w.findData(cur_str)
+            idx = w.findData(selected_choice)
             if idx < 0:
                 w.addItem(cur_str, cur_str)
                 idx = w.count() - 1
                 debug_log(f"preserving unlisted selection for {fm.key}", "settings")
+            elif cur_str != selected_choice:
+                w.setItemData(idx, cur_str, _SAVED_CHOICE_ROLE)
             w.setCurrentIndex(idx)
             w.setToolTip(fm.description)
             return w
@@ -918,7 +922,9 @@ class SettingsWindow(QDialog):
             return round(w.value(), 3)
 
         if fm.field_type in ("choice", "device"):
-            val = w.currentData()
+            val = w.currentData(_SAVED_CHOICE_ROLE)
+            if val is None:
+                val = w.currentData()
             # For sample_rate, convert back to int
             if fm.key == "sample_rate":
                 try:
@@ -1032,6 +1038,9 @@ class SettingsWindow(QDialog):
             cur_str = str(value) if value not in (None, "") else ""
             idx = w.findData(cur_str)
             if idx >= 0:
+                if fm.case_insensitive_choices:
+                    for row in range(w.count()):
+                        w.setItemData(row, None, _SAVED_CHOICE_ROLE)
                 w.setCurrentIndex(idx)
 
         elif fm.field_type == "list":

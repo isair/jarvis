@@ -588,7 +588,7 @@ def test_input_labels_remain_available_without_numpy(tmp_path, monkeypatch, cons
 
 
 @pytest.mark.parametrize("bundled", [False, True])
-@pytest.mark.parametrize("saved_engine", ["piper", "chatterbox", "ChAtTeRbOx"])
+@pytest.mark.parametrize("saved_engine", ["piper", "chatterbox", "PiPeR", "ChAtTeRbOx"])
 def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
     settings_config_path, monkeypatch, bundled, saved_engine,
 ):
@@ -602,8 +602,7 @@ def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
     path.write_text(json.dumps({"tts_engine": saved_engine, "tts_chatterbox_cfg_weight": 0.75}))
     window = sw.SettingsWindow()
     engines = window._widgets["tts_engine"]
-    source_value = saved_engine if saved_engine.lower() == "chatterbox" else "chatterbox"
-    source_engine = engines.findData(source_value)
+    source_engine = engines.findData("chatterbox")
     assert source_engine >= 0
     matching_source_choices = sum(
         engines.itemData(i).lower() == "chatterbox" for i in range(engines.count())
@@ -611,7 +610,7 @@ def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
     assert matching_source_choices == 1
     enabled = bool(engines.model().item(source_engine).flags() & Qt.ItemFlag.ItemIsEnabled)
     assert enabled is not bundled
-    assert engines.currentData() == saved_engine
+    assert engines.currentData() == saved_engine.lower()
     assert ("requires source" in engines.itemText(source_engine).lower()) == bundled
 
     enabled = not get_default_config()["tts_enabled"]
@@ -628,3 +627,26 @@ def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
         engines.setCurrentIndex(engines.findData("piper"))
         window._on_save()
         assert "tts_engine" not in json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_reset_replaces_a_saved_case_variant_of_piper(settings_config_path, monkeypatch, bundled):
+    import sys
+    from desktop_app import settings_window as sw
+
+    monkeypatch.setattr(sys, "frozen", bundled, raising=False)
+    monkeypatch.setattr(sw, "FIELD_METADATA", sw._build_field_metadata())
+    monkeypatch.setattr(sw.QMessageBox, "question", lambda *args: sw.QMessageBox.StandardButton.Yes)
+    path = settings_config_path
+    path.write_text(json.dumps({"tts_engine": "PiPeR"}))
+    window = sw.SettingsWindow()
+    engines = window._widgets["tts_engine"]
+    assert engines.currentData().lower() == "piper"
+    if not bundled:
+        engines.setCurrentIndex(engines.findData("chatterbox"))
+
+    window._on_reset()
+    assert engines.currentData() == "piper"
+    assert json.loads(path.read_text())["tts_engine"] == "PiPeR"
+    window._on_save()
+    assert "tts_engine" not in json.loads(path.read_text())
