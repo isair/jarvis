@@ -30,6 +30,7 @@ Tested local servers (all run on your own machine):
 | LocalAI | `http://localhost:8080/v1` | Feature support depends on the backend model. |
 | vLLM | `http://localhost:8000/v1` | Tool calling depends on the model. |
 | oMLX (Apple Silicon) | varies | No embeddings endpoint, so memory uses keyword search unless you route embeddings to Ollama (below). |
+| Rapid-MLX (Apple Silicon) | `http://localhost:8000/v1` | Chat and tool calling. No embeddings endpoint, so memory uses keyword search unless you route embeddings to Ollama (below). It uses the same port as vLLM, so the vLLM preset and auto-detection find it. Rapid-MLX sends anonymous usage stats by default; start it with `rapid-mlx --no-telemetry serve <model> --port 8000` to turn them off. |
 
 For experimental Bonsai 2 chat with separate fast and embedding models, see the [local serving guide](BONSAI.md).
 
