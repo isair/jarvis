@@ -175,10 +175,10 @@ class TimeTool(Tool):
                     reply_text=f"Current time in {display}: {time_str}",
                 )
 
-            # No location — the user's own local time. Prefer the GeoIP zone
-            # when available; format_time_context falls back to the OS zone.
+            # Prefer the GeoIP zone when enabled and available. The formatter
+            # uses the system timezone when no GeoIP zone is supplied.
             tz_name: Optional[str] = None
-            if context.cfg is not None:
+            if context.cfg is not None and getattr(context.cfg, "location_enabled", True):
                 try:
                     _, tz_name = get_location_context_with_timezone(
                         config_ip=getattr(context.cfg, "location_ip_address", None),
@@ -193,6 +193,8 @@ class TimeTool(Tool):
                 except Exception as e:
                     debug_log(f"getTime: local tz lookup failed: {e}", "tools")
                     tz_name = None
+            else:
+                debug_log("getTime: using the system timezone without GeoIP", "tools")
             time_str = format_time_context(tz_name)
             context.user_print(f"✅ Current time: {time_str}")
             return ToolExecutionResult(
