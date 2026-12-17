@@ -203,13 +203,16 @@ def test_shutdown_during_whisper_backoff_prevents_retry(
     listener, module = listener_for_loading(monkeypatch)
     listener.cfg.whisper_backend = backend
     monkeypatch.setattr(module, 'sys', SimpleNamespace(platform='linux'))
-    retry_announced = Event()
+    waiting, finished_wait = Event(), Event()
+    wait = listener._stop_event.wait
     attempts = []
 
-    def observe_output(message, *args, **kwargs):
-        if 'retrying in ' in message:
-            retry_announced.set()
-        print(message, *args, **kwargs)
+    def observe_backoff(seconds):
+        waiting.set()
+        try:
+            return wait(seconds)
+        finally:
+            finished_wait.set()
 
     def prepare(name):
         attempts.append(name)
@@ -218,7 +221,7 @@ def test_shutdown_during_whisper_backoff_prevents_retry(
         detail = 'HTTP 429' if category == 'rate_limit' else 'incomplete cache'
         raise model_download.ModelDownloadError(category, detail)
 
-    monkeypatch.setattr(module, 'print', observe_output, raising=False)
+    monkeypatch.setattr(listener._stop_event, 'wait', observe_backoff)
     if backend == 'mlx':
         monkeypatch.setattr(module, 'MLX_WHISPER_AVAILABLE', True)
         monkeypatch.setattr(model_download, 'prepare_mlx_model', prepare)
@@ -227,7 +230,8 @@ def test_shutdown_during_whisper_backoff_prevents_retry(
 
     listener.start()
     try:
-        assert retry_announced.wait(3), 'The owned download did not enter backoff'
+        assert waiting.wait(3), 'The owned download did not enter backoff'
+        assert not finished_wait.is_set()
         listener.stop()
         listener.join(1)
         assert not listener.is_alive(), 'Shutdown waited through the download backoff'
