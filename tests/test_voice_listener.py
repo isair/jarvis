@@ -959,27 +959,12 @@ class TestCrossPlatformAudioHealthWarning:
                             listener._audio_q.get = fake_get
                             listener._callback_count = 0
 
-                            # time.time() is called for the LLM-warmup baseline,
-                            # then for _audio_start_time (both baselines), then in
-                            # the loop for the health check (needs to be 6s later)
-                            _base = time.time()
-                            time_calls = [0]
-
-                            def advancing_time():
-                                time_calls[0] += 1
-                                # First two calls set baselines (LLM warmup + audio start)
-                                if time_calls[0] <= 2:
-                                    return _base
-                                return _base + 6
-
                             with patch("jarvis.listening.listener.time") as mock_time:
-                                mock_time.time.side_effect = advancing_time
-                                mock_time.monotonic.side_effect = [0, 6, 6, 6]
+                                # Warmup and audio start share the initial clock time.
+                                mock_time.monotonic.side_effect = [0, 0, 6, 6, 6]
                                 mock_time.sleep = time.sleep
 
-                                # No LLM warmup threads: keeps time.time() call
-                                # counting deterministic (the warmup join would
-                                # consume mock values racy in a full-suite run).
+                                # No model probes consume the capture clock values.
                                 with patch(
                                     "jarvis.listening.listener.VoiceListener._start_llm_warmup",
                                     return_value=[],

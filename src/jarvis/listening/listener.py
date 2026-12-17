@@ -1942,8 +1942,8 @@ class VoiceListener(threading.Thread):
         # warmup output (Whisper + LLMs) is indented under this header to
         # visually group the phase.
         print("  🔥 Warming up models...", flush=True)
-        self._llm_warmup_started_at = time.time()
-        self._llm_warmup_threads = self._start_llm_warmup()
+        warmup_deadline = time.monotonic() + 60.0
+        warmup_threads = self._start_llm_warmup()
 
         # Determine and initialise Whisper backend
         self._whisper_backend = self._determine_whisper_backend()
@@ -2209,18 +2209,19 @@ class VoiceListener(threading.Thread):
                 except Exception as e:
                     debug_log(f"faster-whisper warmup failed: {e}", "voice")
 
-        # Wait for LLM probes before announcing "Listening!". A single
-        # 60s budget is shared across
-        # all warmup threads so a slow/down Ollama can't block us from
-        # listening — we'll just pay the cold-load cost on demand.
-        warmup_threads = getattr(self, "_llm_warmup_threads", [])
-        if warmup_threads:
-            budget = 60.0
-            deadline = getattr(self, "_llm_warmup_started_at", time.time()) + budget
-            for t in warmup_threads:
-                remaining = max(0.0, deadline - time.time())
-                t.join(timeout=remaining)
+        # Share one startup deadline and check for stop between bounded joins.
+        for probe in warmup_threads:
+            while not self._should_stop and probe.is_alive():
+                remaining = warmup_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                probe.join(timeout=min(remaining, 0.1))
 
+        if self._should_stop:
+            debug_log("listener stopped before reporting model warmup probes", "voice")
+            return
+
+        if warmup_threads:
             still_warming = any(t.is_alive() for t in warmup_threads)
             self._report_llm_warmup()
 

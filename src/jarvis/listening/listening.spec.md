@@ -525,6 +525,11 @@ Whisper model loading handles transient download failures automatically:
 
 ### Download and loading visibility
 
+The listener waits for model warmup probes against one 60-second monotonic
+startup deadline. Stopping during the wait releases the listener without
+waiting for in-flight probe requests, publishing their results or starting
+audio capture.
+
 LLM startup messages report warmup probe results, not role readiness. Chat, judge and router roles sharing one model share one reported probe; the configured intent deadline is displayed separately, with an explicit notice that the full intent request was not tested. Embeddings always use their own embedding-endpoint probe, even when configured with the same model name. Failure directs users to model availability/settings rather than promising success on first use.
 
 MLX Whisper prepares files through Hugging Face's snapshot cache before loading the model. The desktop displays the Hub's native per-file byte progress rather than an outer file-count bar. Existing caching, authentication, offline cache fallback and transfer resume remain owned by the Hub. The resulting local path is used for both warmup and subsequent transcription so the in-memory MLX model is reused.

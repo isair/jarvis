@@ -1,6 +1,6 @@
 """Listener exit releases audible feedback and scheduled engagement."""
 import sys
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -47,3 +47,74 @@ def test_listener_exit_closes_thinking_stream_and_cancels_follow_up(monkeypatch,
         assert not instance.state_manager.was_speech_during_hot_window(0)
     finally:
         instance.stop()
+
+
+@pytest.mark.parametrize('stop_during_probe', [True, False])
+def test_listener_exit_while_startup_waits_for_model_probe(
+        monkeypatch, mock_config, capsys, stop_during_probe):
+    waiting, release_probe, capture_attempted = Event(), Event(), Event()
+    monkeypatch.setattr(voice, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(voice, 'sd', SimpleNamespace(
+        query_devices=lambda *args: [{'name': 'Owned input', 'max_input_channels': 1}],
+    ))
+    monkeypatch.setattr(voice, 'resolve_input_device', lambda *args: {'device': 0})
+    monkeypatch.setattr(voice, 'create_intent_judge', lambda cfg: None)
+    monkeypatch.setattr(voice, 'FASTER_WHISPER_AVAILABLE', True)
+    monkeypatch.setattr(voice, '_load_faster_whisper_model', lambda *args, **kwargs: object())
+    mock_config.voice_device = None
+    mock_config.whisper_backend = 'faster-whisper'
+    mock_config.whisper_device = 'cpu'
+    instance = voice.VoiceListener(None, mock_config, None, None)
+    monkeypatch.setattr(instance, '_decode_faster_whisper', lambda audio: None)
+
+    def probe():
+        if release_probe.wait(10):
+            instance._llm_warmup_results['chat'] = ('fixture-model', True)
+
+    worker = Thread(target=probe, daemon=True)
+    join_worker = worker.join
+
+    def observe_probe_wait(timeout=None):
+        waiting.set()
+        join_worker(timeout)
+
+    monkeypatch.setattr(worker, 'join', observe_probe_wait)
+
+    def start_model_probes():
+        instance._llm_warmup_results = {}
+        worker.start()
+        return [worker]
+
+    def try_capture(*args, **kwargs):
+        capture_attempted.set()
+        raise RuntimeError('Owned startup fixture ends before opening an input stream')
+
+    monkeypatch.setattr(instance, '_start_llm_warmup', start_model_probes)
+    monkeypatch.setattr(voice, 'open_input_stream', try_capture)
+    instance.start()
+    try:
+        assert waiting.wait(3), 'Listener did not wait for the owned model probe'
+        assert not capture_attempted.is_set()
+        if stop_during_probe:
+            instance.stop()
+        else:
+            release_probe.set()
+        instance.join(2)
+
+        assert not instance.is_alive(), 'Listener shutdown waited for the model probe'
+        output = capsys.readouterr().out
+        if stop_during_probe:
+            assert worker.is_alive(), 'The owned model probe must still be in flight'
+            assert not capture_attempted.is_set()
+            assert 'warmup probe' not in output
+        else:
+            assert capture_attempted.is_set()
+            assert "Model 'fixture-model': warmup probe passed" in output
+    finally:
+        release_probe.set()
+        instance.stop()
+        instance.join(3)
+        if worker.ident is not None:
+            join_worker(3)
+        assert not instance.is_alive()
+        assert not worker.is_alive()
