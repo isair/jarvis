@@ -1932,6 +1932,9 @@ class VoiceListener(threading.Thread):
                 debug_log(f"microphone permission check error: {e}", "voice")
                 print(f"  ⚠️  Microphone check error: {e}", flush=True)
 
+        if self._should_stop:
+            return
+
         # Kick off LLM warmups in parallel with Whisper load so the first
         # user engagement doesn't pay cold-load cost on either model. All
         # warmup output (Whisper + LLMs) is indented under this header to
@@ -2318,6 +2321,10 @@ class VoiceListener(threading.Thread):
 
             self._start_transcription_worker()
             if self._should_stop:
+                return
+            if not stream.active:
+                debug_log("microphone stream became inactive before listening readiness", "voice")
+                print("  ❌ Failed to start recording: Input stream became inactive", flush=True)
                 return
 
             # Show ready message only after stream is confirmed active

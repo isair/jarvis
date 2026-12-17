@@ -111,7 +111,7 @@ def listener_for_loading(monkeypatch):
 
 
 @pytest.mark.parametrize("transition", [
-    "model-load", "stream-open", "stream-start", "permission-error", "inactive-input",
+    "model-load", "stream-open", "stream-start", "permission-error", "inactive-input", "worker-handoff",
 ])
 def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, transition):
     from types import SimpleNamespace
@@ -163,6 +163,9 @@ def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, tran
     if transition == "inactive-input":
         # Bound the scenario even if the listener incorrectly enters capture.
         monkeypatch.setattr(listener, "_start_transcription_worker", listener.stop)
+    elif transition == "worker-handoff":
+        monkeypatch.setattr(listener, "_start_transcription_worker", lambda: setattr(opened[0], "active", False))
+        monkeypatch.setattr(listener, "_start_audio_worker", lambda frame_ms: listener.stop())
     listener.run()
 
     output = capsys.readouterr().out
@@ -172,11 +175,33 @@ def test_interrupted_startup_never_announces_listening(monkeypatch, capsys, tran
     else:
         stream, = opened
         assert stream.closed and not stream.active
-        assert stream.started is (transition == "stream-start")
+        assert stream.started is (transition in {"stream-start", "worker-handoff"})
         if transition == "permission-error":
             assert "Microphone access denied" in output
-        elif transition == "inactive-input":
-            assert "Input stream remained inactive" in output
+        elif transition in {"inactive-input", "worker-handoff"}:
+            assert "Failed to start recording" in output
+
+
+def test_stop_during_windows_permission_probe_skips_voice_warmup(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    listener, module = listener_for_loading(monkeypatch)
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    closed = []
+
+    def open_input(audio, rate, frame_ms, device, *, callback=None, serialise=True):
+        assert callback is None and not serialise, "Continuous input opened after shutdown"
+        return SimpleNamespace(start=listener.stop, stop=lambda: None, close=lambda: closed.append(True)), rate, 1
+
+    def unexpected_warmup():
+        pytest.fail("Voice warmup started after the listener stopped")
+
+    monkeypatch.setattr(module, "open_input_stream", open_input)
+    monkeypatch.setattr(listener, "_start_llm_warmup", unexpected_warmup)
+    listener.run()
+
+    assert closed == [True]
+    assert "Listening!" not in capsys.readouterr().out
 
 
 def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, capsys):
