@@ -59,12 +59,8 @@ def check_ffmpeg_installed() -> Tuple[bool, Optional[str]]:
 
 
 def check_mlx_whisper_installed() -> bool:
-    """Check if mlx-whisper is installed."""
-    try:
-        import mlx_whisper
-        return True
-    except Exception:
-        return False
+    """Check whether this process can use MLX Whisper."""
+    return whisper_capabilities.load_mlx_whisper() is not None
 
 
 @dataclass

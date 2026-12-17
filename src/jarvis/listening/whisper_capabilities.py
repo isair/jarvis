@@ -1,6 +1,38 @@
 """Whisper engine capabilities shared by runtime and desktop configuration."""
 
+from threading import Lock
+from types import ModuleType
+
+from ..debug import debug_log
+
+
 TURBO_MIN_FASTER_WHISPER_VERSION = "1.1.0"
+_mlx_import_lock = Lock()
+_mlx_backend: ModuleType | None = None
+_mlx_import_failed = False
+
+
+def load_mlx_whisper() -> ModuleType | None:
+    """Share the optional native backend and avoid repeating failed initialisation."""
+    global _mlx_backend, _mlx_import_failed
+    with _mlx_import_lock:
+        if _mlx_backend is not None or _mlx_import_failed:
+            return _mlx_backend
+
+        try:
+            import mlx_whisper
+        except Exception as error:
+            if isinstance(error, ModuleNotFoundError) and error.name == "mlx_whisper":
+                # Setup can install a missing package in the current process.
+                return None
+            # Native initialisation can leave registrations behind on failure.
+            _mlx_import_failed = True
+            debug_log(f"MLX Whisper unavailable for this process ({type(error).__name__})", "voice")
+            return None
+
+        _mlx_backend = mlx_whisper
+        debug_log("MLX Whisper loaded", "voice")
+        return _mlx_backend
 
 
 def is_faster_whisper_turbo_supported() -> bool:

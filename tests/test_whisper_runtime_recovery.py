@@ -11,7 +11,7 @@ pytestmark = pytest.mark.unit
 
 
 def listener_with_model(monkeypatch, device, transcribe):
-    monkeypatch.setattr('jarvis.listening.listener.MLX_WHISPER_AVAILABLE', False)
+    monkeypatch.setattr('jarvis.listening.whisper_capabilities.load_mlx_whisper', lambda: None)
     cfg = SimpleNamespace(sample_rate=16000, vad_enabled=False, echo_tolerance=0.3,
                           echo_energy_threshold=2.0, hot_window_seconds=3.0,
                           tune_enabled=False, whisper_model='small',

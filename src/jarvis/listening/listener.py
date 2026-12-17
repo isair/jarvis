@@ -125,8 +125,7 @@ except Exception as e:
     debug_log(f"optional VAD import unavailable ({type(e).__name__}): {e}", "voice")
     print("  ⚠️ Advanced speech detection unavailable; using audio-level detection.", flush=True)
 
-# Whisper backend imports - try MLX first on Apple Silicon, fall back to faster-whisper
-MLX_WHISPER_AVAILABLE = False
+# Optional faster-whisper dependency
 FASTER_WHISPER_AVAILABLE = False
 
 def _is_apple_silicon() -> bool:
@@ -299,16 +298,6 @@ def _print_cuda_unavailable_hint(missing_libs: list[str]) -> None:
         flush=True,
     )
 
-
-try:
-    if _is_apple_silicon():
-        import mlx_whisper
-        MLX_WHISPER_AVAILABLE = True
-        debug_log("mlx-whisper loaded successfully", "voice")
-except Exception as _mlx_err:
-    mlx_whisper = None
-    if _is_apple_silicon():
-        debug_log(f"mlx-whisper unavailable, falling back to faster-whisper: {_mlx_err}", "voice")
 
 try:
     from faster_whisper import WhisperModel
@@ -1604,19 +1593,14 @@ class VoiceListener(threading.Thread):
         """Determine which Whisper backend to use based on config and availability."""
         backend_pref = getattr(self.cfg, "whisper_backend", "auto")
 
-        if backend_pref == "mlx":
-            if MLX_WHISPER_AVAILABLE:
-                return "mlx"
-            debug_log("MLX Whisper requested but not available, falling back to faster-whisper", "voice")
-            return "faster-whisper"
-
         if backend_pref == "faster-whisper":
             return "faster-whisper"
 
-        # Auto mode: prefer MLX on Apple Silicon
-        if MLX_WHISPER_AVAILABLE and _is_apple_silicon():
+        if _is_apple_silicon() and whisper_capabilities.load_mlx_whisper() is not None:
             return "mlx"
 
+        if backend_pref == "mlx":
+            debug_log("MLX Whisper requested but unavailable, using faster-whisper", "voice")
         return "faster-whisper"
 
     def _apply_whisper_load_success(
@@ -1964,7 +1948,8 @@ class VoiceListener(threading.Thread):
                 model_name = "medium"
 
         if self._whisper_backend == "mlx":
-            if not MLX_WHISPER_AVAILABLE:
+            mlx_whisper = whisper_capabilities.load_mlx_whisper()
+            if mlx_whisper is None:
                 debug_log("MLX Whisper not available", "voice")
                 print("  ❌ MLX Whisper not available. Install with: pip install mlx-whisper", flush=True)
                 return
@@ -2677,7 +2662,9 @@ class VoiceListener(threading.Thread):
         low_confidence_events = []
         try:
             if self._whisper_backend == "mlx":
-                # MLX Whisper transcription
+                mlx_whisper = whisper_capabilities.load_mlx_whisper()
+                if mlx_whisper is None:
+                    return "", None, ()
                 with self.transcribe_lock:
                     result = mlx_whisper.transcribe(
                         audio,
