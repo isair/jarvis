@@ -290,7 +290,8 @@ After TTS finishes, allow wake-word-free follow-up.
 scheduled window. Cancelled or superseded callbacks cannot clear a newer
 pending activation, open a cancelled window or expire a replacement window.
 State changes, timer replacement and shutdown are serialised under one
-reentrant lock. Expiry uses the remaining duration from activation, including
+reentrant lock. The face state is published with each timer transition.
+Expiry uses the remaining duration from activation, including
 notification time. Shutdown rejects further activation/reset scheduling and
 hot-window admission; manual expiry also cancels pending activation.
 

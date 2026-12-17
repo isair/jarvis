@@ -322,27 +322,25 @@ class StateManager:
                         return
                     self._hot_window_expiry_timer = None
                     self._hot_window_generation += 1
+                    expired_generation = self._hot_window_generation
                     self._state = ListeningState.WAKE_WORD
                     self._hot_window_span_end = time.time()
+                    expiry_time = self._hot_window_span_end
+                    started_at = self._hot_window_start_time
+                    try:
+                        from jarvis.activity import get_jarvis_state, JarvisState
+                        get_jarvis_state().set_state(JarvisState.IDLE)
+                    except Exception as exc:
+                        debug_log(f"hot window expiry activity unavailable: {type(exc).__name__}", "state")
 
-                expiry_time = self._hot_window_span_end
-                duration = expiry_time - self._hot_window_start_time if self._hot_window_start_time > 0 else 0
+                duration = expiry_time - started_at if started_at > 0 else 0
                 expiry_time_str = datetime.fromtimestamp(expiry_time).strftime('%H:%M:%S.%f')[:-3]
                 debug_log(f"hot window expired (timer) at {expiry_time_str} after {duration:.2f}s", "state")
 
-                # Set face state to IDLE
-                try:
-                    from jarvis.activity import get_jarvis_state, JarvisState
-                    face_state_manager = get_jarvis_state()
-                    face_state_manager.set_state(JarvisState.IDLE)
-                    debug_log("face state set to IDLE (hot window timer expiry)", "state")
-                except ImportError:
-                    # Desktop app not available (headless mode)
-                    pass
-                except Exception as e:
-                    debug_log(f"failed to set face state to IDLE: {e}", "state")
-
-                # Always show user-facing output
+                with self._state_lock:
+                    if (self._should_stop or expired_generation != self._hot_window_generation
+                            or self._state != ListeningState.WAKE_WORD):
+                        return
                 try:
                     print("💤 Returning to wake word mode\n", flush=True)
                 except Exception:
@@ -394,24 +392,22 @@ class StateManager:
                         return
                     self._state = ListeningState.HOT_WINDOW
                     self._hot_window_start_time = time.time()
+                    activation_time = self._hot_window_start_time
                     self._hot_window_span_end = 0.0
                     generation = self._hot_window_generation
+                    try:
+                        from jarvis.activity import get_jarvis_state, JarvisState
+                        get_jarvis_state().set_state(JarvisState.LISTENING)
+                    except Exception as exc:
+                        debug_log(f"hot window activation activity unavailable: {type(exc).__name__}", "state")
 
-                activation_time_str = datetime.fromtimestamp(self._hot_window_start_time).strftime('%H:%M:%S.%f')[:-3]
+                activation_time_str = datetime.fromtimestamp(activation_time).strftime('%H:%M:%S.%f')[:-3]
                 debug_log(f"hot window activated at {activation_time_str} for {self.hot_window_seconds}s (after {self.echo_tolerance}s echo delay)", "state")
 
-                # Set face state to LISTENING
-                try:
-                    from jarvis.activity import get_jarvis_state, JarvisState
-                    face_state_manager = get_jarvis_state()
-                    face_state_manager.set_state(JarvisState.LISTENING)
-                    debug_log("face state set to LISTENING (hot window activated)", "state")
-                except ImportError:
-                    pass
-                except Exception as e:
-                    debug_log(f"failed to set face state to LISTENING: {e}", "state")
-
-                # Always show user-facing output
+                with self._state_lock:
+                    if (self._should_stop or generation != self._hot_window_generation
+                            or self._state != ListeningState.HOT_WINDOW):
+                        return
                 try:
                     print(f"👂 Listening for follow-up ({int(self.hot_window_seconds)}s)...", flush=True)
                 except Exception as e:

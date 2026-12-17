@@ -1,8 +1,10 @@
 """Superseded timer callbacks cannot change the current listening window."""
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
+from jarvis import activity
 from jarvis.listening import state_manager
 
 pytestmark = pytest.mark.unit
@@ -32,7 +34,6 @@ class ManualTimer:
 
 @pytest.fixture
 def window(monkeypatch, tmp_path):
-    from jarvis import activity
     monkeypatch.setattr(activity, "_get_jarvis_state_file", lambda: str(tmp_path / "face_state"))
     monkeypatch.setattr(activity, "_jarvis_state_instance", None)
     timers = []
@@ -169,31 +170,71 @@ def test_running_old_activation_cannot_replace_current_window(window):
     assert manager.is_hot_window_active()
 
 
-def test_delayed_activation_cannot_replace_expiry_installed_by_reset(window, monkeypatch):
-    manager, timers = window
-    manager.schedule_hot_window_activation()
-    activation = timers[-1]
+@contextmanager
+def pause_at_timer_log(monkeypatch, timer, prefix):
     entered = threading.Event()
     resume = threading.Event()
 
     def log(message, *args):
-        if message.startswith('hot window activated at'):
+        if message.startswith(prefix):
             entered.set()
             assert resume.wait(5.0)
 
     monkeypatch.setattr(state_manager, 'debug_log', log)
-    worker = threading.Thread(target=activation.elapse, daemon=True)
+    worker = threading.Thread(target=timer.elapse, daemon=True)
     worker.start()
     try:
         assert entered.wait(5.0)
-        manager.reset_hot_window_expiry()
-        current_expiry = timers[-1]
+        yield
     finally:
         resume.set()
         worker.join(5.0)
-    assert not worker.is_alive(), '⏱️ Delayed activation must finish without deadlock'
+        assert not worker.is_alive(), 'Timer callback did not finish'
+
+
+def test_delayed_activation_cannot_replace_expiry_installed_by_reset(window, monkeypatch):
+    manager, timers = window
+    face = activity.get_jarvis_state()
+    face.set_state(activity.JarvisState.IDLE)
+
+    manager.schedule_hot_window_activation()
+    with pause_at_timer_log(monkeypatch, timers[-1], 'hot window activated at'):
+        manager.reset_hot_window_expiry()
+        current_expiry = timers[-1]
+        assert face.state is activity.JarvisState.LISTENING
+
     current_expiry.elapse()
     assert manager.get_state() == state_manager.ListeningState.WAKE_WORD
+
+
+def test_delayed_activation_cannot_publish_listening_after_manual_expiry(window, monkeypatch, capsys):
+    manager, timers = window
+    face = activity.get_jarvis_state()
+    face.set_state(activity.JarvisState.IDLE)
+
+    manager.schedule_hot_window_activation()
+    with pause_at_timer_log(monkeypatch, timers[-1], 'hot window activated at'):
+        manager.expire_hot_window()
+
+    assert manager.get_state() == state_manager.ListeningState.WAKE_WORD
+    assert face.state is activity.JarvisState.IDLE
+    assert 'Listening for follow-up' not in capsys.readouterr().out
+
+
+def test_delayed_expiry_cannot_publish_idle_over_a_new_follow_up(window, monkeypatch, capsys):
+    manager, timers = window
+    face = activity.get_jarvis_state()
+
+    manager.schedule_hot_window_activation()
+    timers[-1].elapse()
+    with pause_at_timer_log(monkeypatch, timers[-1], 'hot window expired (timer)'):
+        manager.schedule_hot_window_activation()
+        timers[-1].elapse()
+        assert face.state is activity.JarvisState.LISTENING
+
+    assert manager.is_hot_window_active()
+    assert face.state is activity.JarvisState.LISTENING
+    assert 'Returning to wake word mode' not in capsys.readouterr().out
 
 
 def test_slow_activation_notification_keeps_configured_deadline(window, monkeypatch):
