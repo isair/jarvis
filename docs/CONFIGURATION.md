@@ -439,4 +439,4 @@ absent, copy it from the [example configuration](../examples/config.json)
 before appending your alias. Restart Jarvis and try the complete request again.
 For speech in another language, select a multilingual Whisper model in
 **Settings → Speech Recognition → Model Size** if you are using a model whose
-name ends in `.en`.
+name is labelled **(English)** in Settings or ends in `.en` in the config file.
