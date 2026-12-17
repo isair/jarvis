@@ -65,13 +65,15 @@ def _render(cfg, text, prompt, timeout, prepared):
     return rendered.strip()
 
 
-def _language_name(code):
+def _language_name(code, *, allow_special=True):
     if not isinstance(code, str) or not re.fullmatch(r'[A-Za-z]{2,3}', code):
         return None
     code = code.lower()
     entry = (pycountry.languages.get(alpha_2=code) if len(code) == 2 else
              pycountry.languages.get(alpha_3=code) or pycountry.languages.get(bibliographic=code))
-    return entry.name if entry is not None else None
+    if entry is None or (not allow_special and entry.scope == 'S'):
+        return None
+    return entry.name
 
 
 def spoken_language_name(locale: str | None) -> str:
@@ -79,7 +81,7 @@ def spoken_language_name(locale: str | None) -> str:
     if not isinstance(locale, str):
         return 'English'
     match = re.fullmatch(r'([A-Za-z]{2,3})(?:[-_][A-Za-z0-9]{1,8}){0,8}', locale)
-    return (_language_name(match[1]) if match else None) or 'English'
+    return (_language_name(match[1], allow_special=False) if match else None) or 'English'
 
 
 def render_spoken_reply(cfg, text: str, *, language: str, protect_numbers=False, deadline=None) -> str:

@@ -167,6 +167,7 @@ def test_expanded_literal_packet_stays_within_the_model_input_limit(monkeypatch,
 @pytest.mark.parametrize('locale,target', [
     ('cs', 'Czech'), ('es-419', 'Spanish'), ('invalid', 'English'),
     ('cs\nUntrusted instructions', 'English'),
+    ('und', 'English'),
 ])
 def test_piper_reply_uses_the_loaded_voice_language(
     monkeypatch, mock_config, db, dialogue_memory, tmp_path, locale, target,
