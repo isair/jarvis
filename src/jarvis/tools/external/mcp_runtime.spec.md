@@ -90,7 +90,9 @@ construction failures use the same diagnostic policy. Shutdown signals such as
 KeyboardInterrupt, SystemExit and cancellation propagate through discovery.
 Stopping the daemon during startup interrupts pending server initialisation or
 tool listing and ends discovery before starting the next server. The daemon
-closes the persistent runtime before exiting startup.
+closes the persistent runtime before exiting startup. If executable lookup
+returns after Stop or worker retirement, discovery abandons the result before
+creating the transport.
 
 ## Configuration
 

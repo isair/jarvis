@@ -419,7 +419,7 @@ class _ServerWorker:
             if not self.alive:
                 raise _WorkerDeadError(f"MCP server '{self._server_name}' stopped before startup")
             self._queue = asyncio.Queue()
-            self._task = asyncio.ensure_future(self._run())
+            self._task = asyncio.ensure_future(self._run(stop_requested))
 
         with self._lifecycle_lock:
             if not self.alive:
@@ -434,10 +434,13 @@ class _ServerWorker:
         _wait_for_discovery(future, 5, stop_requested)
         _wait_for_discovery(self._ready, _SETUP_TIMEOUT_SEC, stop_requested)
 
-    async def _run(self) -> None:
+    async def _run(self, stop_requested: Callable[[], bool] | None) -> None:
+        def startup_cancelled() -> bool:
+            return not self.alive or (stop_requested is not None and stop_requested())
+
         try:
             client = MCPClient({self._server_name: self.config})
-            connection = client._connect_stdio(self.config)
+            connection = client._connect_stdio(self.config, stop_requested=startup_cancelled)
             # Resolve ClientSession through ``mcp_client`` so tests that
             # monkey-patch ``mcp_client.ClientSession`` reach this path.
             client_session_cls = _mcp_client_module.ClientSession

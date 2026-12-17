@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from concurrent.futures import CancelledError
 from typing import Any, Callable, Dict, Optional, List
 from contextlib import asynccontextmanager
 
@@ -141,7 +142,9 @@ class MCPClient:
     def __init__(self, mcps_config: Dict[str, Any]) -> None:
         self.server_configs: Dict[str, Dict[str, Any]] = mcps_config or {}
 
-    def _connect_stdio(self, server_cfg: Dict[str, Any]):
+    def _connect_stdio(
+        self, server_cfg: Dict[str, Any], *, stop_requested: Callable[[], bool] | None = None,
+    ):
         """Build an async context manager for the stdio transport.
 
         Returns an ``_StdioConnection`` that owns both the stdio_client
@@ -159,6 +162,9 @@ class MCPClient:
         if "PATH" in user_env:
             debug_log("Resolving MCP command with the server's PATH override", "mcp")
         command = _resolve_command(command, current_path)
+        if stop_requested is not None and stop_requested():
+            debug_log("MCP transport startup cancelled after command lookup", "mcp")
+            raise CancelledError
         # Expand user (~) in args for filesystem paths
         raw_args = server_cfg.get("args") or []
         args = [os.path.expanduser(str(a)) if isinstance(a, str) else a for a in raw_args]

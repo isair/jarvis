@@ -2,7 +2,9 @@
 import asyncio
 import concurrent.futures
 import itertools
+import sys
 import threading
+import time
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -11,6 +13,66 @@ import pytest
 from jarvis.tools.external import mcp_client, mcp_runtime
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
+
+
+@pytest.mark.parametrize('worker_retired', [False, True])
+def test_stop_during_command_lookup_prevents_transport_start(monkeypatch, worker_retired):
+    resolving, release, stop = (threading.Event() for _ in range(3))
+    caller_waiting, release_caller = (threading.Event() for _ in range(2))
+    transport_started = threading.Event()
+    discovery_thread = None
+
+    def resolve(*args):
+        resolving.set()
+        assert release.wait(5), 'Owned command lookup was not released'
+        return sys.executable
+
+    def start_transport(*args, **kwargs):
+        transport_started.set()
+        raise RuntimeError('Owned transport start sentinel')
+
+    def stop_requested():
+        if not worker_retired and stop.is_set() and threading.current_thread() is discovery_thread:
+            caller_waiting.set()
+            assert release_caller.wait(5), 'Owned cancellation caller was not released'
+        return stop.is_set()
+
+    monkeypatch.setattr(mcp_client, '_resolve_command', resolve)
+    monkeypatch.setattr(mcp_client, 'stdio_client', start_transport)
+    runtime = mcp_runtime._PersistentMCPRuntime()
+    monkeypatch.setattr(mcp_runtime, 'get_runtime', lambda: runtime)
+    client = mcp_client.MCPClient({'owned': {'command': 'owned-command'}})
+
+    def discover():
+        nonlocal discovery_thread
+        discovery_thread = threading.current_thread()
+        return client.list_tools('owned', stop_requested=stop_requested)
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            discovery = executor.submit(discover)
+            try:
+                assert resolving.wait(3), 'Owned discovery did not reach command lookup'
+                with runtime._workers_lock:
+                    worker = runtime._workers['owned']
+                stop.set()
+                if worker_retired:
+                    deadline = time.monotonic() + 3
+                    while worker.alive and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert not worker.alive, 'Stop did not retire the owned worker'
+                else:
+                    assert caller_waiting.wait(3)
+                    release.set()
+                    assert not concurrent.futures.wait([worker._ready], timeout=3).not_done
+            finally:
+                release.set()
+                release_caller.set()
+            with pytest.raises(concurrent.futures.CancelledError):
+                discovery.result(timeout=5)
+        assert not transport_started.is_set()
+    finally:
+        runtime.shutdown()
 
 
 @pytest.fixture
@@ -68,7 +130,8 @@ def startup_runtime(monkeypatch):
         async def list_tools(self):
             return self.stream.name, self.stream.identity
 
-    monkeypatch.setattr(mcp_client.MCPClient, '_connect_stdio', lambda self, cfg: Connection(cfg['command']))
+    monkeypatch.setattr(mcp_client.MCPClient, '_connect_stdio',
+                        lambda self, cfg, **kwargs: Connection(cfg['command']))
     monkeypatch.setattr(mcp_client, 'ClientSession', Session)
     monkeypatch.setattr(mcp_runtime, '_SHUTDOWN_GRACE_SEC', 0.01)
     monkeypatch.setattr(mcp_runtime, '_SHUTDOWN_CLEANUP_SEC', 0.5)
