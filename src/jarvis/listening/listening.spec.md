@@ -92,9 +92,10 @@ do not block frame consumption. The listener thread owns the PortAudio stream.
 Completed utterances are enqueued for a single FIFO Whisper worker.
 Transcription results return to the listener loop in order, where transcript
 storage and intent processing remain serialised. Both transcription queues are
-bounded. A full job backlog reports an explicit warning rather than blocking
-microphone-frame consumption or silently losing an utterance. A full result
-queue applies cancellable backpressure to Whisper without dropping results.
+bounded. A full job backlog counts skipped utterances. The listener loop emits
+the warning outside the capture lock so console output cannot stall frame
+processing. A full result queue applies cancellable backpressure to Whisper
+without dropping results.
 Capture pause reasons are independent: ending dictation cannot clear a user
 pause, and user resume cannot clear an active dictation pause. Every reason
 transition immediately clears audio and advances the capture generation,

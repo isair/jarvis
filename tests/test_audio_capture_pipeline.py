@@ -337,6 +337,64 @@ def test_utterance_finalisation_queues_transcription_without_blocking():
     assert job.energy == 0.1
 
 
+def test_transcription_backlog_notice_keeps_capture_and_pause_responsive(monkeypatch):
+    import builtins
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from dataclasses import replace
+    import threading
+    from unittest.mock import MagicMock
+    from jarvis.config import load_settings
+
+    cfg = replace(load_settings(), voice_debug=False, vad_enabled=False,
+                  whisper_min_audio_duration=0)
+    monkeypatch.setattr(capture, 'create_intent_judge', lambda _cfg: None)
+    obj = VoiceListener(MagicMock(), cfg, None, None)
+    obj._transcription_jobs_q = queue.Queue(maxsize=1)
+    obj._transcription_jobs_q.put_nowait("already queued")
+    notice_started = threading.Event()
+    release_notice = threading.Event()
+    notices = []
+
+    def slow_console(*args, **kwargs):
+        if not args or "Whisper is behind" not in str(args[0]):
+            return builtins.print(*args, **kwargs)
+        notices.append(str(args[0]))
+        notice_started.set()
+        assert release_notice.wait(timeout=4), "the owned console was never released"
+
+    def finish_utterances():
+        for _ in range(2):
+            with obj._audio_state_lock:
+                obj._utterance_frames = [np.full(obj._samplerate // 2, .1, dtype=np.float32)]
+                obj._finalize_utterance()
+
+    monkeypatch.setattr(capture, 'print', slow_console, raising=False)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        capture_work = pool.submit(finish_utterances)
+        try:
+            try:
+                capture_work.result(timeout=1)
+            except TimeoutError:
+                pytest.fail("a full Whisper queue blocked frame processing on the console")
+            assert not notices
+
+            owner_work = pool.submit(obj._report_transcription_backlog)
+            assert notice_started.wait(1), "the listener did not report skipped speech"
+            pause = pool.submit(obj.set_capture_paused, 'dictation', True)
+            pause.result(timeout=1)
+            assert obj.is_capture_paused('dictation')
+        finally:
+            release_notice.set()
+
+        owner_work.result(timeout=2)
+
+    obj._report_transcription_backlog()
+    assert len(notices) == 1
+    assert "Utterances skipped (2)" in notices[0]
+    assert obj._transcription_jobs_q.get_nowait() == "already queued"
+
+
 def test_transcription_worker_preserves_utterance_order():
     import threading
 

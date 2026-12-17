@@ -471,6 +471,7 @@ class VoiceListener(threading.Thread):
         self._audio_q: queue.Queue = queue.Queue(maxsize=64)
         self._transcription_jobs_q: queue.Queue = queue.Queue(maxsize=8)
         self._transcription_results_q: queue.Queue = queue.Queue(maxsize=8)
+        self._unreported_transcription_drops = 0
         self._transcription_worker_thread: Optional[threading.Thread] = None
         self._audio_worker_thread: Optional[threading.Thread] = None
         self._audio_state_lock = threading.RLock()
@@ -1470,6 +1471,16 @@ class VoiceListener(threading.Thread):
                 except queue.Full:
                     continue
 
+    def _report_transcription_backlog(self) -> None:
+        """Report skipped speech from the listener without holding the capture lock."""
+        with self._audio_state_lock:
+            dropped = self._unreported_transcription_drops
+            self._unreported_transcription_drops = 0
+        if not dropped:
+            return
+        debug_log(f"transcription backlog full; skipped utterances ({dropped})", "voice")
+        print(f"  ⚠️  Whisper is behind. Utterances skipped ({dropped}).", flush=True)
+
     def _report_transcription_performance(self, audio_seconds: float, decode_seconds: float) -> None:
         """Warn once when several usable speech samples decode slower than real time."""
         if self._slow_transcription_warned:
@@ -2370,6 +2381,7 @@ class VoiceListener(threading.Thread):
 
             self._start_audio_worker(frame_ms)
             while not self._should_stop:
+                self._report_transcription_backlog()
                 self.apply_capture_pause_reset()
                 if self.capture_paused:
                     while True:
@@ -2623,9 +2635,8 @@ class VoiceListener(threading.Thread):
         try:
             self._transcription_jobs_q.put_nowait(job)
         except queue.Full:
-            debug_log("transcription backlog full; utterance discarded", "voice")
-            print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)
-            self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
+            with self._audio_state_lock:
+                self._unreported_transcription_drops += 1
 
     def _decode_faster_whisper(self, audio):
         """Decode under the shared lock, recovering once from a CUDA runtime error."""
