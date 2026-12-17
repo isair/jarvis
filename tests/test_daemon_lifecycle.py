@@ -1,10 +1,11 @@
 """Desktop daemon ownership during shutdown and queued completion."""
 import time
-from threading import Thread
+from threading import Event, Thread
 from unittest.mock import MagicMock
 
 import pytest
 from desktop_app import app as app_mod
+from jarvis.daemon import request_stop as request_core_stop
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_network")]
 
@@ -146,3 +147,56 @@ def test_queued_qthread_completion_preserves_live_replacement(tray, monkeypatch,
     assert tray.daemon_thread is None
     assert not tray.is_listening
     tray._set_chat_daemon_status.assert_called_with("crashed")
+
+
+def test_stop_before_bundled_daemon_initialises_does_not_start_it(tray, qapp, monkeypatch, tmp_path):
+    from jarvis import daemon
+
+    startup_attempted = Event()
+
+    class DeferredDaemon(app_mod.DaemonThread):
+        def __init__(self, signals):
+            super().__init__(signals)
+            self.enter_daemon = Event()
+
+        def run(self):
+            if self.enter_daemon.wait(5):
+                super().run()
+
+        def wait(self, timeout):
+            # Release the worker only after the tray has requested Stop.
+            self.enter_daemon.set()
+            return super().wait(min(timeout, 5000))
+
+    def observe_startup():
+        startup_attempted.set()
+        raise RuntimeError("Owned startup sentinel")
+
+    monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "owned.lock"))
+    monkeypatch.setattr(daemon, "load_settings", observe_startup)
+    monkeypatch.setattr(daemon, "request_stop", request_core_stop)
+    monkeypatch.setattr(daemon, "_global_stop_requested", False)
+    monkeypatch.setattr(app_mod, "DaemonThread", DeferredDaemon)
+    monkeypatch.setattr(app_mod.QTimer, "singleShot", lambda *args: None)
+    tray.daemon_thread = None
+    tray.is_listening = False
+
+    tray.start_daemon()
+    first = tray.daemon_thread
+    try:
+        tray.stop_daemon(show_diary_dialog=False)
+        assert not startup_attempted.is_set(), "The stopped worker read settings and began initialising"
+        assert first.isFinished()
+        assert tray.daemon_thread is None
+
+        tray.start_daemon()
+        replacement = tray.daemon_thread
+        assert replacement is not first
+        assert replacement.wait(5000)
+        assert startup_attempted.is_set(), "The replacement inherited the first worker's Stop"
+    finally:
+        current = tray.daemon_thread
+        if current is not None:
+            assert current.wait(5000)
+        assert first.wait(5000)
+        qapp.processEvents()

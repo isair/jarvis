@@ -327,6 +327,8 @@ it must run on the main thread.
 Starting is blocked while an owned thread or subprocess is alive, or while
 Stop is processing Qt events. The core daemon also holds a per-user OS lock
 across initialisation and cleanup (see `src/jarvis/daemon_lock.spec.md`).
+Each bundled worker owns a shutdown signal before it starts. The daemon skips
+initialisation when that worker has already been asked to stop.
 
 A bundled shutdown that exhausts its wait retains the worker handle and
 blocks replacement until that worker finishes. Its completion callback is

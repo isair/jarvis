@@ -1736,6 +1736,11 @@ class DaemonThread(KeepAliveWorker):
     def __init__(self, log_signals):
         super().__init__()
         self.log_signals = log_signals
+        self._stop_event = threading.Event()
+
+    def request_stop(self) -> None:
+        """Signal shutdown for this worker, including before its entry point."""
+        self._stop_event.set()
 
     def run(self):
         """Run the daemon in this QThread."""
@@ -1756,7 +1761,7 @@ class DaemonThread(KeepAliveWorker):
                 self.log_signals.new_log.emit("📋 Initializing daemon components...\n")
 
                 # Run daemon - this should run the main loop
-                daemon_main()
+                daemon_main(stop_event=self._stop_event)
 
                 from jarvis.daemon import is_stop_requested
                 if is_stop_requested():
@@ -2921,8 +2926,6 @@ class JarvisSystemTray:
             self._daemon_stop_expected = True
             self._set_chat_daemon_status("stopping")
             if self.is_bundled and worker:
-                # When running in a QThread, use the stop flag for graceful shutdown
-                # This ensures the daemon's finally block runs (for diary update)
                 self.log_signals.new_log.emit("⏸️ Stopping Jarvis daemon...\n")
 
                 # Show diary update dialog for bundled app
@@ -2945,7 +2948,7 @@ class JarvisSystemTray:
                         diary_dialog.signals.completed.emit(success)
 
                     # Set callbacks in daemon before requesting stop
-                    from jarvis.daemon import set_diary_update_callbacks, request_stop
+                    from jarvis.daemon import set_diary_update_callbacks
                     set_diary_update_callbacks(
                         on_token=on_token,
                         on_status=on_status,
@@ -2959,8 +2962,7 @@ class JarvisSystemTray:
                     diary_dialog.activateWindow()
                     self.app.processEvents()
 
-                    # Request graceful stop
-                    request_stop()
+                    worker.request_stop()
 
                     # Process events while waiting for thread to finish
                     # Note: We avoid QThread.terminate() as it can corrupt state
@@ -2992,8 +2994,7 @@ class JarvisSystemTray:
                 else:
                     # No dialog - simple wait
                     # Note: We avoid QThread.terminate() as it can corrupt state
-                    from jarvis.daemon import request_stop
-                    request_stop()
+                    worker.request_stop()
 
                     if not worker.wait(shutdown_wait_timeout_sec * 1000):
                         self.log_signals.new_log.emit("⚠️ Daemon taking longer than expected...\n")
