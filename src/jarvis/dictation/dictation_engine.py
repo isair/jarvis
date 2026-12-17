@@ -920,18 +920,19 @@ class DictationEngine:
         ).start()
 
     def _abandon_session(self, token: int) -> bool:
-        """Roll back a failed session if *token* is still current.
+        """Clear a failed session's gesture while *token* is still current.
 
-        Returns True when this worker owned the active session (so the
-        caller should fire the end callback); False when a newer press has
-        superseded it and no state may be touched.
+        Return True when this worker also ends active capture and owns the
+        end callback.
         """
         with self._lock:
-            if self._session != token or not self._recording:
+            if self._session != token:
+                return False
+            self._last_hotkey_release_time = None
+            if not self._recording:
                 return False
             self._recording = False
             self._hands_free = False
-            self._last_hotkey_release_time = None
             return True
 
     def _notify_session(self, token: int, phase: str) -> None:

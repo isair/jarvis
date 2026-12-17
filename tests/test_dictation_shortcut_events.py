@@ -325,6 +325,47 @@ def test_capture_failure_between_taps_clears_the_pending_gesture(
     assert not engine.is_recording
 
 
+@pytest.mark.parametrize('phase', ['device_selection', 'stream_open', 'stream_start'])
+def test_capture_startup_failure_after_release_invalidates_the_first_tap(
+        timed_shortcut, monkeypatch, phase):
+    from unittest.mock import Mock
+    from jarvis.dictation import dictation_engine
+
+    engine, keyboard, clock, tap = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+
+    def release_and_fail(*args, **kwargs):
+        clock['steady'] += 0.05
+        listener.on_release(trigger)
+        assert not engine.is_recording
+        raise OSError('Owned input stopped during capture startup')
+
+    with monkeypatch.context() as effects:
+        if phase == 'device_selection':
+            effects.setattr(dictation_engine, 'resolve_input_device', release_and_fail)
+        elif phase == 'stream_open':
+            effects.setattr(dictation_engine, 'open_input_stream', release_and_fail)
+        else:
+            stream = Mock()
+            stream.start.side_effect = release_and_fail
+            effects.setattr(dictation_engine, 'open_input_stream',
+                            lambda *a, **kw: (stream, engine._target_sample_rate, 1))
+        listener.on_press(trigger)
+        engine._begin_recording(engine._session)
+
+    clock['steady'] += 0.05
+    tap()
+    assert not engine.is_recording
+    clock['steady'] += 0.05
+    tap()
+    assert engine.is_recording
+    listener.on_press(trigger)
+    assert not engine.is_recording
+
+
 def test_restarting_engine_does_not_retain_held_keys(shortcut_factory, listener_factory):
     engine, keyboard = shortcut_factory('ctrl+shift+d')
     listener = listener_factory(engine)

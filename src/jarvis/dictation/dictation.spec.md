@@ -69,8 +69,9 @@ input has been accepted and is being processed.
 
 Tap windows and recording elapsed times use a monotonic clock. The tap duration
 is measured between the hotkey press and release, independently of when the
-capture worker starts. Failed capture startup clears any pending tap and ends
-the hands-free gesture.
+capture worker starts. A current session's startup failure clears pending tap
+history even after the hotkey is released. It also ends an active hands-free
+gesture.
 System-clock adjustments do not enter or cancel hands-free mode. Saved history
 timestamps remain wall-clock dates.
 
