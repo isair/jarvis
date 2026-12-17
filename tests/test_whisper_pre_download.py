@@ -267,6 +267,30 @@ def test_partial_cache_fallback_remains_retryable(tmp_path, monkeypatch):
     assert str(partial) not in detail
 
 
+def test_unreadable_snapshot_does_not_report_missing_vocabulary(tmp_path, monkeypatch):
+    import errno
+    import faster_whisper.utils
+
+    snapshot = complete_model(tmp_path / 'private-cache')
+
+    def deny_snapshot_scan(scan):
+        def scan_directory(path='.'):
+            if not isinstance(path, int) and os.fsdecode(path) == str(snapshot):
+                raise PermissionError(errno.EACCES, 'Synthetic scan denial', str(snapshot))
+            return scan(path)
+
+        return scan_directory
+
+    monkeypatch.setattr(os, 'scandir', deny_snapshot_scan(os.scandir))
+    monkeypatch.setattr(os, 'listdir', deny_snapshot_scan(os.listdir))
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', lambda name: str(snapshot))
+    connection = MagicMock()
+    model_download._download_worker(connection, 'small')
+    status, category, detail = connection.send.call_args.args[0]
+    assert (status, category) == ('error', 'incomplete_download')
+    assert detail == 'required model files could not be checked'
+
+
 @pytest.mark.parametrize('cached', [True, False])
 @pytest.mark.parametrize('failure', ['rate_limit', 'network'])
 def test_download_failure_uses_complete_cache_or_preserves_cause(tmp_path, monkeypatch, cached, failure):

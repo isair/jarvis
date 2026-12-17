@@ -40,7 +40,8 @@ def _faster_whisper_file_error(path: str) -> str | None:
 
     try:
         missing = [name for name in required if not has_contents(root / name)]
-        if not any(has_contents(file) for file in root.glob('vocabulary.*')):
+        # Unlike glob, directory iteration propagates a failed scan.
+        if not any(file.match('vocabulary.*') and has_contents(file) for file in root.iterdir()):
             missing.append('vocabulary.*')
     except OSError:
         return 'required model files could not be checked'
