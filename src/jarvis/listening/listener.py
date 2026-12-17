@@ -1910,10 +1910,16 @@ class VoiceListener(threading.Thread):
                     print("     This may indicate Windows is blocking microphone access.", flush=True)
                     print("     Continuing anyway — voice input may not work.", flush=True)
                 elif mic_error[0] is not None:
-                    e = mic_error[0]
-                    error_str = str(e).lower()
-                    print(f"  ❌ Microphone permission check failed: {e}", flush=True)
-                    if "unapproved" in error_str or "denied" in error_str or "access" in error_str or "-9999" in str(e):
+                    error = mic_error[0]
+                    message = str(error).casefold()
+                    access_denied = isinstance(error, PermissionError) or any(
+                        detail in message for detail in (
+                            "access denied", "access is denied", "permission denied", "unapproved",
+                        )
+                    )
+                    debug_log(f"microphone startup failed (access denied: {access_denied})", "voice")
+                    print(f"  ❌ Microphone startup check failed: {error}", flush=True)
+                    if access_denied:
                         print("", flush=True)
                         print("  ┌─────────────────────────────────────────────────────────┐", flush=True)
                         print("  │  🔒 MICROPHONE ACCESS BLOCKED BY WINDOWS               │", flush=True)
@@ -1928,6 +1934,12 @@ class VoiceListener(threading.Thread):
                         print("  │  Then restart Jarvis.                                  │", flush=True)
                         print("  └─────────────────────────────────────────────────────────┘", flush=True)
                         print("", flush=True)
+                    else:
+                        print(
+                            "     💡 Test the selected microphone in Windows Sound settings, "
+                            "or choose an available input in Jarvis Settings and restart Jarvis.",
+                            flush=True,
+                        )
                     return
                 elif mic_ok.is_set():
                     print("  ✅ Microphone stream startup OK (signal levels checked after capture starts)", flush=True)

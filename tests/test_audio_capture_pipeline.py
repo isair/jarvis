@@ -765,6 +765,55 @@ def test_listener_reports_missing_default_before_loading_whisper(monkeypatch, ca
     obj.run()
     assert 'default microphone' in capsys.readouterr().out
 
+
+@pytest.mark.parametrize(
+    'error, expected_hint, irrelevant_hint',
+    [
+        (
+            RuntimeError('Unanticipated host error [PaErrorCode -9999]: Invalid parameter [MME error 11]'),
+            'Windows Sound settings',
+            'Privacy & security',
+        ),
+        (
+            RuntimeError('Unable to access selected device [PaErrorCode -9996]'),
+            'Windows Sound settings',
+            'Privacy & security',
+        ),
+        (
+            RuntimeError('Device access denied'),
+            'Privacy & security',
+            'Windows Sound settings',
+        ),
+        (
+            PermissionError('Windows refused microphone use'),
+            'Privacy & security',
+            'Windows Sound settings',
+        ),
+    ],
+    ids=['host-error', 'invalid-device', 'explicit-denial', 'permission-error'],
+)
+def test_windows_microphone_startup_reports_relevant_recovery(monkeypatch, capsys, error, expected_hint, irrelevant_hint):
+    obj = listener()
+    obj.cfg.voice_device = 'Synthetic microphone'
+    obj._start_llm_warmup = lambda: pytest.fail('Microphone startup failure should stop voice initialisation')
+
+    def open_stream(**kwargs):
+        raise error
+
+    monkeypatch.setattr(capture, 'sys', SimpleNamespace(platform='win32'))
+    monkeypatch.setattr(capture, 'sd', SimpleNamespace(
+        query_devices=lambda: [{'name': 'Synthetic microphone', 'max_input_channels': 1}],
+        InputStream=open_stream,
+    ))
+
+    obj.run()
+
+    output = capsys.readouterr().out
+    assert str(error) in output
+    assert expected_hint in output
+    assert irrelevant_hint not in output
+
+
 @pytest.fixture(autouse=True)
 def cached_whisper_files(monkeypatch):
     """Model-loading tests use synthetic local files and never access the Hub."""

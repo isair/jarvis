@@ -39,7 +39,10 @@ point users to PipeWire/PulseAudio recording-source routing.
 The startup log identifies the resolved input name, host API and index, followed
 by the accepted capture sample rate and channel count, including mono at the
 configured rate. Successful Windows probing reports stream startup, not measured
-speech or signal quality.
+speech or signal quality. A failed Windows probe displays the reported error.
+Explicit access denials direct users to microphone privacy settings. Other
+startup errors direct users to Windows Sound settings or input selection in
+Jarvis Settings.
 
 Five-second health windows accumulate sample-weighted RMS and peak levels for
 input channels and the actual mono downmix. These reductions run on the audio
