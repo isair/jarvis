@@ -486,6 +486,12 @@ class SpeechRequest:
             _call_speech_callback(callback, arguments, label)
 
 
+def _report_speech_delivery_error(backend: str, phase: str, error: Exception) -> None:
+    message = f'{backend} {phase} failed ({type(error).__name__})'
+    print(f'  ⚠️ {message}', flush=True)
+    debug_log(message, 'tts')
+
+
 class _QueuedSpeech:
     """Own worker admission and request release independently of synthesis."""
 
@@ -672,7 +678,7 @@ class _QueuedSpeech:
                         outcome = 'interrupted'
             except Exception as exc:
                 outcome = 'failed'
-                debug_log(f'Speech worker failed: {exc}', 'tts')
+                debug_log(f'Speech worker failed ({type(exc).__name__})', 'tts')
             finally:
                 try:
                     request._finish(outcome)
@@ -777,8 +783,8 @@ class ChatterboxTTS(_QueuedSpeech):
             if self._stop.is_set() or request.abandoned:
                 return False
             self._should_interrupt.clear()
-        
 
+        phase = 'synthesis'
         try:
             # Check if model is available
             if not self._ensure_model():
@@ -810,6 +816,7 @@ class ChatterboxTTS(_QueuedSpeech):
             if request.duration_callback is not None:
                 _call_speech_callback(request.duration_callback, (exact_duration,), 'duration')
 
+            phase = 'playback'
             # Save to temporary file
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
                 tmp_path = tmp_file.name
@@ -837,17 +844,20 @@ class ChatterboxTTS(_QueuedSpeech):
                     pygame.time.wait(100)  # Check every 100ms
 
             finally:
-                # Cleanup
-                pygame.mixer.quit()
                 try:
-                    os.unlink(tmp_path)
-                except Exception:
-                    pass
+                    pygame.mixer.quit()
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as error:
+                        debug_log(f'Chatterbox temporary audio cleanup failed ({type(error).__name__})', 'tts')
 
             return True
 
-        except Exception as e:
-            warnings.warn(f"Chatterbox TTS error: {e}")
+        except Exception as error:
+            _report_speech_delivery_error('Chatterbox', phase, error)
         finally:
             self._is_speaking.clear()
             
@@ -1010,6 +1020,7 @@ class PiperTTS(_QueuedSpeech):
             self._should_interrupt.clear()
 
 
+        phase = 'synthesis'
         try:
             # Initialize on first use
             if not self._ensure_initialized():
@@ -1068,6 +1079,7 @@ class PiperTTS(_QueuedSpeech):
             if request.duration_callback is not None:
                 _call_speech_callback(request.duration_callback, (exact_duration,), 'duration')
 
+            phase = 'playback'
             # Play audio with streaming for interruption support
             play_position = [0]
             blocksize = 1024  # Small blocks for responsive interruption
@@ -1140,9 +1152,8 @@ class PiperTTS(_QueuedSpeech):
             debug_log(f"Piper playback ended: successful={successful}, actual={actual_duration:.2f}s (audio={exact_duration:.2f}s)", "tts")
             return successful
 
-        except Exception as e:
-            debug_log(f"Piper TTS error: {e}", "tts")
-            print(f"  ⚠️ Piper TTS error: {e}", flush=True)
+        except Exception as error:
+            _report_speech_delivery_error('Piper', phase, error)
         finally:
             self._is_speaking.clear()
         return False
