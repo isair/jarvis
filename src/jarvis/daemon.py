@@ -947,6 +947,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
             debug_log(f"MCP discovery failed: {e}", "mcp")
             print(f"  ⚠️ MCP discovery failed: {e}", flush=True)
     else:
+        initialize_mcp_tools(mcps, verbose=False)
         print("📡 No MCP servers configured", flush=True)
 
     # Initialize dialogue memory with timeout
