@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 from unittest.mock import patch
 
 import pytest
+from llm_response_helpers import assistant_response
 
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -87,11 +88,8 @@ class ToolCallCapture:
 
 
 def _mock_llm_response(content: str, tool_calls=None):
-    """Build a minimal mock Ollama response dict."""
-    message = {"content": content, "role": "assistant"}
-    if tool_calls:
-        message["tool_calls"] = tool_calls
-    return {"message": message}
+    """Build a canonical mock chat response."""
+    return assistant_response(content, tool_calls=tool_calls)
 
 
 def _tool_call(name: str, args: Dict[str, Any]):
@@ -210,7 +208,7 @@ class TestGreetingNoTools:
             call_count += 1
             if call_count == 1:
                 # First turn: thinking only, no content, no tool call
-                return {"message": {"content": "", "role": "assistant", "thinking": "Let me think about this..."}}
+                return assistant_response('', thinking='Let me think about this...')
             # Second turn: actual response
             return _mock_llm_response("The answer is 42.")
 

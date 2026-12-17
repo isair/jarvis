@@ -19,7 +19,7 @@ from ..tools.registry import run_tool_with_retries, generate_tools_description, 
 from ..tools.builtin.stop import STOP_SIGNAL
 from ..debug import debug_log
 from ..llm import (
-    extract_text_from_response,
+    ChatResponse,
     get_embedding_backend,
     get_llm_backend,
     resolve_model,
@@ -1902,12 +1902,12 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         except Exception as exc:  # noqa: BLE001
             debug_log(f"tool-carryover record failed: {exc}", "reply")
 
-    def _extract_structured_tool_calls(resp: dict):
+    def _extract_structured_tool_calls(resp: ChatResponse):
         try:
-            if isinstance(resp, dict) and isinstance(resp.get("message"), dict):
-                msg = resp["message"]
-                native_calls = msg.get("tool_calls")
-                if isinstance(native_calls, list) and native_calls:
+            if isinstance(resp, ChatResponse):
+                msg = resp.message
+                native_calls = msg.tool_calls
+                if native_calls:
                     requests, retained = [], []
                     used_ids = {
                         call.get("id")
@@ -1916,13 +1916,12 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                         if isinstance(call, dict) and isinstance(call.get("id"), str)
                     }
                     for call in native_calls:
-                        function = call.get("function") if isinstance(call, dict) else None
-                        name = function.get("name") if isinstance(function, dict) else None
+                        name = call.name
                         if not isinstance(name, str) or not name.strip():
                             debug_log("Malformed native tool request has no function name; request omitted", "planning")
                             continue
                         name = name.strip()
-                        raw_args = function.get("arguments", {})
+                        raw_args = call.arguments
                         args = _decode_tool_arguments(raw_args)
                         # Some servers wrap the function inside its arguments.
                         nested = args.get("tool") if isinstance(args, dict) else None
@@ -1932,7 +1931,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                                 name = nested_name.strip()
                                 raw_args = nested.get("args", {})
                                 args = _decode_tool_arguments(raw_args)
-                        call_id = call.get("id")
+                        call_id = call.call_id
                         if not isinstance(call_id, str) or not call_id.strip() or call_id in used_ids:
                             call_id = f"call_{uuid.uuid4().hex}"
                         used_ids.add(call_id)
@@ -1948,7 +1947,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 # `tool_calls: [...]` literal, `toolName: key: value`, or
                 # `toolName(...)`). Delegate to the module-level helper so the
                 # logic is unit-testable and shared across future callers.
-                content_field = msg.get("content", "") or ""
+                content_field = msg.content or ""
                 known_names = known_tool_names
                 name, args, tool_call_id = _extract_text_tool_call(content_field, known_names)
                 if name:
@@ -2405,22 +2404,23 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         if not llm_resp:
             debug_log("  ❌ LLM returned no response", "planning")
             break
+        if not isinstance(llm_resp, ChatResponse):
+            debug_log("LLM returned a response outside the chat contract", "planning")
+            break
+        if llm_resp.incomplete:
+            debug_log("LLM returned an incomplete chat response; ignoring its partial content and tool requests", "planning")
+            break
 
-        # Debug: log raw LLM response structure
+        # Debug: log the canonical response without relying on provider fields.
         if getattr(cfg, 'voice_debug', False):
-            debug_log(f"  🔍 Raw LLM response keys: {list(llm_resp.keys()) if isinstance(llm_resp, dict) else type(llm_resp)}", "planning")
-            if isinstance(llm_resp, dict) and "message" in llm_resp:
-                debug_log(f"  🔍 Message field: {llm_resp['message']}", "planning")
+            debug_log(f"  🔍 LLM response: {llm_resp.to_dict()}", "planning")
 
-        content = extract_text_from_response(llm_resp) or ""
+        msg = llm_resp.message
+        content = msg.content or ""
         content = content.strip() if isinstance(content, str) else ""
 
         # Check if there's a thinking field when content is empty
-        thinking = ""
-        if isinstance(llm_resp, dict) and "message" in llm_resp:
-            msg = llm_resp["message"]
-            if isinstance(msg, dict) and "thinking" in msg:
-                thinking = msg.get("thinking", "")
+        thinking = msg.thinking or ""
 
         # Debug: log what we got from the LLM
         if content:
@@ -2438,12 +2438,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         # Keep the assistant's content and the identity of its recognised request.
         assistant_msg = {"role": "assistant", "content": content}
 
-        # Preserve all fields from the LLM response
-        if isinstance(llm_resp, dict) and "message" in llm_resp:
-            msg = llm_resp["message"]
-            if isinstance(msg, dict):
-                if "thinking" in msg and msg["thinking"]:
-                    assistant_msg["thinking"] = msg["thinking"]
+        if msg.thinking:
+            assistant_msg["thinking"] = msg.thinking
         if retained_calls:
             assistant_msg["tool_calls"] = retained_calls
         if text_tool_request:
@@ -2458,12 +2454,11 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 debug_log("  🧠 Thinking step (no action needed)", "planning")
                 continue
 
-            empty_message = llm_resp.get("message") if isinstance(llm_resp, dict) else None
+            empty_message = llm_resp.message
             recoverable_empty = (
-                isinstance(empty_message, dict)
-                and isinstance(empty_message.get("content"), str)
-                and empty_message.get("role", "assistant") == "assistant"
-                and not empty_message.get("tool_calls")
+                isinstance(empty_message.content, str)
+                and empty_message.role == "assistant"
+                and not empty_message.tool_calls
             )
             if recoverable_empty and not empty_response_retry_used and turn < max_turns:
                 empty_response_retry_used = True

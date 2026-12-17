@@ -6,6 +6,7 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from llm_response_helpers import assistant_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 
@@ -18,7 +19,7 @@ def reply_harness(monkeypatch, mock_config, db, dialogue_memory):
     mock_config.memory_digest_enabled = False
     mock_config.tool_result_digest_enabled = False
     mock_config.tts_engine = 'none'
-    chat = Mock(return_value={'message': {'content': 'Ready.'}})
+    chat = Mock(return_value=assistant_response('Ready.'))
     monkeypatch.setattr(engine, 'chat_with_messages', chat)
     monkeypatch.setattr(engine, 'plan_query', lambda *args, **kwargs: [])
     monkeypatch.setattr(engine, 'extract_search_params_for_memory', lambda *args, **kwargs: {})

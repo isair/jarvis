@@ -4,6 +4,7 @@ from threading import Event
 import pytest
 from jarvis.reply import engine
 from jarvis.memory import conversation
+from llm_response_helpers import assistant_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 
@@ -61,7 +62,7 @@ def test_preparation_stops_after_the_inflight_stage(monkeypatch, mock_config, db
     monkeypatch.setattr(engine, 'extract_search_params_for_memory', lambda *a, **kw: stage('keywords', {'keywords': ['orchids'], 'questions': ['Which flowers does the user grow?']}))
     monkeypatch.setattr(conversation, 'search_conversation_memory_by_keywords', lambda *a, **kw: stage('diary', ['The user grows orchids.']))
     monkeypatch.setattr(engine, 'digest_memory_for_query', lambda *a, **kw: stage('digest', 'The user grows orchids.'))
-    monkeypatch.setattr(engine, 'chat_with_messages', lambda *a, **kw: stage('reply', {'message': {'content': 'Ready.'}}))
+    monkeypatch.setattr(engine, 'chat_with_messages', lambda *a, **kw: stage('reply', assistant_response('Ready.')))
     result = engine.run_reply_engine(db, mock_config, None, 'Find the preferences I told you about before and summarise them.', dialogue_memory, cancel_event=cancelled)
     if stop_during is None:
         assert result == 'Ready.'

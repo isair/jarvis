@@ -23,7 +23,9 @@ response shapes).
 from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional
 
-from .backend import LLMBackend, ToolsNotSupportedError
+from .backend import (
+    ChatMessage, ChatResponse, ChatToolCall, LLMBackend, ToolsNotSupportedError,
+)
 from .ollama import OllamaBackend, check_version, extract_text_from_response
 from .openai_compatible import OpenAICompatibleBackend, ServerCapabilities
 from .factory import get_embedding_backend, get_llm_backend
@@ -31,6 +33,9 @@ from .tiers import Tier, resolve_model
 
 __all__ = [
     "LLMBackend",
+    "ChatMessage",
+    "ChatResponse",
+    "ChatToolCall",
     "OllamaBackend",
     "OpenAICompatibleBackend",
     "ServerCapabilities",

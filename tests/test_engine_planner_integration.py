@@ -16,6 +16,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -26,7 +27,7 @@ def _make_tool_name_msg(name: str) -> dict:
 
 
 def _assistant_content(text: str):
-    return {"message": {"role": "assistant", "content": text}}
+    return assistant_response(text)
 
 
 def test_plan_injects_action_plan_block_into_system_message(
@@ -241,14 +242,11 @@ def test_resolver_failure_on_tool_step_falls_back_to_chat(
         assert "ACTION PLAN for this query" not in system
         # The reply model receives pending work, then chooses its own tool.
         if chat_call_count[0] == 1:
-            return {
-                "message": {
-                    "role": "assistant",
-                    "content": "tool_calls: [{\"id\": \"c1\", \"type\": \"function\", "
-                               "\"function\": {\"name\": \"webSearch\", "
-                               "\"arguments\": \"{\\\"search_query\\\": \\\"foo\\\"}\"}}]",
-                }
-            }
+            return _assistant_content(
+                'tool_calls: [{"id": "c1", "type": "function", '
+                '"function": {"name": "webSearch", '
+                '"arguments": "{\\"search_query\\": \\"foo\\"}"}}]'
+            )
         return _assistant_content("Here is what I found.")
 
     invoked_tools: list[str] = []
@@ -571,7 +569,7 @@ def test_planner_skipped_when_router_returns_no_tools_and_query_is_short(
         return ["Reply to the user."]
 
     def fake_chat(*args, **kwargs):
-        return {"message": {"role": "assistant", "content": "Hi there!"}}
+        return assistant_response("Hi there!")
 
     # The extractor should NOT be called — the reply-only plan skips
     # memory enrichment.
@@ -621,7 +619,7 @@ def test_planner_runs_when_router_returns_real_tools(
         return ["getWeather location='London'", "Reply to the user."]
 
     def fake_chat(*args, **kwargs):
-        return {"message": {"role": "assistant", "content": "It's sunny!"}}
+        return assistant_response("It's sunny!")
 
     with patch.object(engine_mod, "chat_with_messages", side_effect=fake_chat), \
          patch.object(engine_mod, "select_tools",
@@ -664,7 +662,7 @@ def test_planner_runs_when_query_is_long_even_without_tools(
                 "Reply to the user."]
 
     def fake_chat(*args, **kwargs):
-        return {"message": {"role": "assistant", "content": "You like pizza."}}
+        return assistant_response("You like pizza.")
 
     with patch.object(engine_mod, "chat_with_messages", side_effect=fake_chat), \
          patch.object(engine_mod, "select_tools", return_value=["stop"]), \
@@ -707,7 +705,7 @@ def test_planner_not_skipped_on_router_fallback_to_all_tools(
         return ["Reply to the user."]
 
     def fake_chat(*args, **kwargs):
-        return {"message": {"role": "assistant", "content": "Hi!"}}
+        return assistant_response("Hi!")
 
     with patch.object(engine_mod, "chat_with_messages", side_effect=fake_chat), \
          patch.object(engine_mod, "select_tools",

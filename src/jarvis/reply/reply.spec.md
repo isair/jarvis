@@ -6,7 +6,7 @@ This specification documents only the reply flow that begins when a valid user q
 - Components:
   - Reply Engine (`src/jarvis/reply/engine.py`): Orchestrates conversation-memory enrichment, tool-use protocol, messages loop, output, and memory update.
   - System Prompt (`src/jarvis/system_prompt.py`): Provides a unified `SYSTEM_PROMPT` with adaptive guidance for all topics. Declares the assistant's persona — a British butler named Jarvis with dry wit and light, good-natured sarcasm — with explicit behavioural rules (answer-first/quip-second, at most one quip, skip the quip for serious topics, no butler clichés, sarcasm never aimed at the user). The rules are phrased concretely rather than as tone adjectives so small models can follow them. Persona behaviour is not currently covered by an eval; add one if the tone regresses or the rules evolve.
-  - LLM Gateway (`src/jarvis/llm/`): pluggable backend abstraction (`LLMBackend` ABC + `OllamaBackend` impl, factory at `get_llm_backend(settings)`). The reply engine uses the function-style helper `chat_with_messages` (sends the messages array and returns raw JSON) and `extract_text_from_response` (normalises content across providers); both dispatch to the same backend. See `src/jarvis/llm/llm.spec.md`.
+  - LLM Gateway (`src/jarvis/llm/`): provider-agnostic backend abstraction (`LLMBackend` ABC + Ollama and OpenAI-compatible adapters, factory at `get_llm_backend(settings)`). The reply engine calls `chat_with_messages` and consumes the canonical `ChatResponse`, `ChatMessage` and `ChatToolCall` contract. Provider wire dictionaries are translated inside the adapters. See `src/jarvis/llm/llm.spec.md`.
   - Conversation Memory (`src/jarvis/memory/conversation.py`): Supplies recent dialogue messages and keyword/time-bounded recall.
   - Enrichment LLM (`src/jarvis/reply/enrichment.py`): Extracts search params (keywords and optional time bounds) from the current query to drive conversation recall.
 
@@ -91,17 +91,18 @@ retain their own deadlines.
 6. Agentic Messages Loop with Dynamic Context
    - For each turn of the loop (max `agentic_max_turns` turns, default 8):
      - Update first system message with fresh time/location context
-     - Send messages to LLM — try native tool calling first (Ollama `tools` API parameter)
+     - Send messages to LLM through `chat_with_messages`; provider adapters return a `ChatResponse` containing the canonical assistant message, tool requests, finish reason and completeness status.
      - If the model returns HTTP 400 (native tools API not supported), automatically fall back
        to text-based tool calling for the rest of the session:
        - Rebuild system message to inject tool descriptions and markdown fence instructions
        - Re-send without the `tools` parameter
-       - Parse responses for `` ```tool_call ``` `` fences instead of `tool_calls` field
-     - Parse response using standard OpenAI-compatible message format:
-       - `tool_calls` field (native path): Execute recognisable requests serially in their listed order, then continue the loop. Every retained request has a unique identifier and a matching success or failure result before another model request. Missing or repeated identifiers are normalised in both request and result history. Malformed arguments and unavailable tools receive failed outcomes without execution; unnamed entries are omitted with a diagnostic. Discovery can expose tools to the next model turn, not grant permission to other requests already queued in the same batch. Cancellation and `stop` prevent later actions. Each request consumes a slot in `agentic_max_turns`; a batch larger than the remaining budget receives explicit failed outcomes without performing its actions. A valid `stop` request still dismisses the reply, including within an oversized batch.
-       - `` ```tool_call ``` `` fence (text path): Execute tools and continue loop
-       - `thinking` field: Internal reasoning (not shown to user), continue loop
-       - `content` field: Natural language response to user
+       - Parse text tool-call formats from `ChatMessage.content`
+     - Process the canonical response:
+       - `ChatMessage.tool_calls` (native path): Execute recognisable requests serially in their listed order, then continue the loop. Every retained request has a unique identifier and a matching success or failure result before another model request. Missing or repeated identifiers are normalised in both request and result history. Malformed arguments and unavailable tools receive failed outcomes without execution; unnamed entries are omitted with a diagnostic. Discovery can expose tools to the next model turn, not grant permission to other requests already queued in the same batch. Cancellation and `stop` prevent later actions. Each request consumes a slot in `agentic_max_turns`; a batch larger than the remaining budget receives explicit failed outcomes without performing its actions. A valid `stop` request still dismisses the reply, including within an oversized batch.
+       - Text tool-call formats in `ChatMessage.content`: Execute recognised requests and continue the loop
+       - `ChatMessage.thinking`: Internal reasoning (not shown to user), continue loop
+       - `ChatMessage.content`: Natural language response to user
+       - If `ChatResponse.incomplete` is true, discard its partial content and tool requests and stop the loop without performing those actions.
    - Note: System messages are NOT added after the conversation starts, as this breaks native tool calling in models like Llama 3.2
 
    Malformed-response guard (all models):
@@ -143,12 +144,13 @@ retain their own deadlines.
    - Max-turn digest: when the loop exhausts `agentic_max_turns` without ever producing a content turn (e.g. a pure tool-call loop), the engine calls `digest_loop_for_max_turns` in `enrichment.py`. This runs a single cheap LLM pass over the loop's accumulated activity (tool calls, tool result excerpts, any prose) and produces a short reply that begins with a caveat sentence noting the request was not fully completed. The caveat and the summary are generated in the same language as the user's request, not hardcoded English. A 1024-token generation budget covers reasoning and the final partial reply; the configured digest timeout and 800-character reply cap (plus a truncation ellipsis) bound the call and its result. On digest failure the engine falls back to the last candidate reply (if any) or a generic error message.
 
 7. Tool and Planning Protocol
-   - The LLM responds using standard OpenAI-compatible message format:
-     - **Tool calls**: Use `tool_calls` field to request data or actions
-     - **Internal reasoning**: Use `thinking` field for step-by-step reasoning (not shown to user)
-     - **Final responses**: Use `content` field for natural language answers
-     - **Clarifying questions**: Use `content` field when user intent is unclear
-   - Each response is appended to messages (preserving `thinking` and `tool_calls` fields) and the loop continues until:
+   - The LLM adapter returns the provider-neutral `ChatResponse` contract:
+     - `ChatMessage.tool_calls` contains `ChatToolCall` values with call ID, name and original argument value
+     - `ChatMessage.thinking` carries internal reasoning, which is not shown to the user
+     - `ChatMessage.content` carries natural-language output or a supported text-tool request
+     - `ChatResponse.incomplete` marks unfinished or length-limited output; the engine does not execute its partial tool requests or deliver its partial content
+   - Conversation history remains serialisable role-based messages at the adapter boundary; provider wire formats do not enter reply orchestration.
+   - Each response is processed and appended to messages (preserving `thinking` and recognised `tool_calls` fields) and the loop continues until:
      - LLM provides natural language content
      - Maximum turn limit (8) is reached
      - LLM returns empty response with no tool calls for multiple turns

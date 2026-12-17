@@ -20,6 +20,7 @@ import pytest
 
 from jarvis.memory.conversation import DialogueMemory
 from jarvis.reply.engine import run_reply_engine
+from llm_response_helpers import assistant_response
 
 
 def _mock_cfg():
@@ -59,20 +60,18 @@ def _mock_cfg():
 @patch("jarvis.reply.engine.select_tools", return_value=[])
 @patch("jarvis.reply.engine.plan_query", return_value=[])
 @patch("jarvis.reply.engine.extract_search_params_for_memory", return_value={})
-@patch("jarvis.reply.engine.extract_text_from_response")
 @patch("jarvis.reply.engine.chat_with_messages")
 def test_warm_profile_cached_across_turns(
-    mock_chat, mock_extract, _mock_extractor, _mock_plan,
+    mock_chat, _mock_extractor, _mock_plan,
     _mock_select, _mock_graph, mock_build, _mock_fmt,
 ):
     """Warm profile is query-agnostic; second turn must reuse the cached
     block instead of re-traversing the graph store.
     """
     mock_chat.side_effect = [
-        {"message": {"content": "a"}},
-        {"message": {"content": "b"}},
+        assistant_response("a"),
+        assistant_response("b"),
     ]
-    mock_extract.side_effect = ["a", "b"]
 
     db = Mock()
     cfg = _mock_cfg()
@@ -98,20 +97,16 @@ def test_warm_profile_cached_across_turns(
 @patch("jarvis.reply.engine.extract_search_params_for_memory",
        return_value={"keywords": ["bieber"], "questions": []})
 @patch("jarvis.memory.conversation.search_conversation_memory_by_keywords", return_value=[])
-@patch("jarvis.reply.engine.extract_text_from_response")
 @patch("jarvis.reply.engine.chat_with_messages")
 def test_planner_search_memory_overrides_recall_gate(
-    mock_chat, mock_extract, _mock_search, mock_extractor,
+    mock_chat, _mock_search, mock_extractor,
     _mock_plan, _mock_select, _mock_graph, _mock_warm, _mock_fmt,
 ):
     """C1 fix: when the planner emits `searchMemory`, the recall gate must
     NOT short-circuit memory enrichment even though the hot window contains
     a fresh tool result that overlaps the query.
     """
-    mock_chat.side_effect = [
-        {"message": {"content": "Canadian singer."}},
-    ]
-    mock_extract.side_effect = ["Canadian singer."]
+    mock_chat.side_effect = [assistant_response("Canadian singer.")]
 
     db = Mock()
     cfg = _mock_cfg()
@@ -141,10 +136,9 @@ def test_planner_search_memory_overrides_recall_gate(
 @patch("jarvis.reply.engine.select_tools", return_value=[])
 @patch("jarvis.reply.engine.plan_query", return_value=[])
 @patch("jarvis.reply.engine.extract_search_params_for_memory", return_value={})
-@patch("jarvis.reply.engine.extract_text_from_response")
 @patch("jarvis.reply.engine.chat_with_messages")
 def test_new_conversation_clears_cache_and_carryover(
-    mock_chat, mock_extract, _mock_extractor, _mock_plan, mock_select,
+    mock_chat, _mock_extractor, _mock_plan, mock_select,
     _mock_graph, _mock_warm, _mock_fmt,
 ):
     """When the previous conversation has lapsed past the inactivity
@@ -152,10 +146,7 @@ def test_new_conversation_clears_cache_and_carryover(
     leftover tool carryover before running the new turn. Otherwise stale
     state from a previous session would leak into a fresh one.
     """
-    mock_chat.side_effect = [
-        {"message": {"content": "fresh"}},
-    ]
-    mock_extract.side_effect = ["fresh"]
+    mock_chat.side_effect = [assistant_response("fresh")]
 
     db = Mock()
     cfg = _mock_cfg()

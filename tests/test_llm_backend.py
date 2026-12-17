@@ -122,16 +122,48 @@ class TestOllamaBackendStreaming:
 
 class TestOllamaBackendChat:
     @patch("jarvis.llm.http.post")
-    def test_returns_raw_response_dict(self, mock_post):
-        from jarvis.llm import OllamaBackend
+    def test_returns_provider_neutral_chat_response(self, mock_post):
+        from jarvis.llm import ChatResponse, OllamaBackend
 
-        payload = {"message": {"content": "answer", "tool_calls": [{"function": {"name": "x"}}]}}
+        payload = {
+            "message": {
+                "role": "assistant",
+                "content": "answer",
+                "thinking": "reasoning",
+                "tool_calls": [{
+                    "id": "call-1",
+                    "function": {
+                        "name": "lookup",
+                        "arguments": {"query": "local models"},
+                    },
+                }],
+            }
+        }
         mock_post.return_value = _make_response(json_data=payload)
         backend = OllamaBackend("http://localhost:11434")
 
         result = backend.chat("gpt-oss:20b", [{"role": "user", "content": "hi"}])
 
-        assert result == payload
+        assert isinstance(result, ChatResponse)
+        assert result.message.role == "assistant"
+        assert result.message.content == "answer"
+        assert result.message.thinking == "reasoning"
+        assert result.message.tool_calls[0].call_id == "call-1"
+        assert result.message.tool_calls[0].name == "lookup"
+        assert result.message.tool_calls[0].arguments == {"query": "local models"}
+        assert result.message.to_history_message() == {
+            "role": "assistant",
+            "content": "answer",
+            "thinking": "reasoning",
+            "tool_calls": [{
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "arguments": {"query": "local models"},
+                },
+            }],
+        }
 
     @patch("jarvis.llm.http.post")
     def test_raises_tools_not_supported_on_http_400_with_tools(self, mock_post):
@@ -742,8 +774,8 @@ class TestFunctionStyleEntryPoints:
         assert call_llm_direct("http://localhost:11434", "gemma4:e2b", "sys", "u") == "hello"
 
     @patch("jarvis.llm.http.post")
-    def test_chat_with_messages_returns_dict(self, mock_post):
-        from jarvis.llm import chat_with_messages
+    def test_chat_with_messages_returns_provider_neutral_response(self, mock_post):
+        from jarvis.llm import ChatResponse, chat_with_messages
 
         mock_post.return_value = _make_response(json_data={"message": {"content": "ok"}})
 
@@ -751,8 +783,18 @@ class TestFunctionStyleEntryPoints:
             "http://localhost:11434", "gemma4:e2b", [{"role": "user", "content": "hi"}]
         )
 
-        assert isinstance(result, dict)
-        assert result["message"]["content"] == "ok"
+        assert isinstance(result, ChatResponse)
+        assert result.message.content == "ok"
+
+    def test_chat_response_preserves_incomplete_generation(self):
+        from jarvis.llm.backend import ChatResponse
+
+        response = ChatResponse.from_normalised_data({
+            "done": False,
+            "message": {"content": "partial"},
+        })
+
+        assert response.incomplete is True
 
     @patch("jarvis.llm.http.post")
     def test_call_llm_streaming_invokes_callback(self, mock_post):

@@ -6,6 +6,7 @@ import pytest
 
 from jarvis.listening.intent_judge import IntentJudge
 from jarvis.listening.transcript_buffer import TranscriptSegment
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -102,7 +103,7 @@ def test_reply_context_reaches_router_planner_and_each_reply_turn(mock_config, d
     def chat(*args, **kwargs):
         messages = kwargs.get('messages') or args[2]
         reply_inputs.append(messages[0]['content'])
-        return {'message': {'role': 'assistant', 'content': 'The lantern costs £12.'}}
+        return assistant_response('The lantern costs £12.')
 
     with patch.object(engine, 'select_tools', side_effect=router), patch.object(engine, 'plan_query', side_effect=planner), patch.object(engine, 'chat_with_messages', side_effect=chat):
         engine.run_reply_engine(db, mock_config, None, 'Price?', dialogue_memory, quiet=True, speech_context=context)
@@ -120,7 +121,7 @@ def test_identical_followups_with_different_context_do_not_reuse_routing(mock_co
 
     def chat(**kwargs):
         names = [entry['function']['name'] for entry in kwargs['tools']]
-        return {'message': {'role': 'assistant', 'content': 'Weather' if 'getWeather' in names else 'Search'}}
+        return assistant_response('Weather' if 'getWeather' in names else 'Search')
 
     with patch.object(engine, 'select_tools', side_effect=router), patch.object(engine, 'plan_query', return_value=['Reply to the user.']), patch.object(engine, 'chat_with_messages', side_effect=chat):
         replies = []
@@ -139,7 +140,7 @@ def test_ambient_context_does_not_persist_into_a_text_reply(mock_config, db, dia
 
     def chat(**kwargs):
         systems.append(kwargs['messages'][0]['content'])
-        return {'message': {'role': 'assistant', 'content': 'Hello.'}}
+        return assistant_response('Hello.')
 
     with patch.object(engine, 'select_tools', return_value=['stop']), patch.object(engine, 'chat_with_messages', side_effect=chat):
         engine.run_reply_engine(db, mock_config, None, 'Hello', dialogue_memory, quiet=True, speech_context=context)
@@ -265,7 +266,7 @@ def test_different_voice_snapshots_preserve_static_guidance_prefix(mock_config, 
     systems = []
     def chat(**kwargs):
         systems.append(kwargs['messages'][0]['content'])
-        return {'message': {'role': 'assistant', 'content': 'Hello.'}}
+        return assistant_response('Hello.')
     with patch.object(engine, 'select_tools', return_value=['stop']), \
          patch.object(engine, 'plan_query', return_value=['Reply to the user.']), \
          patch.object(engine, 'chat_with_messages', side_effect=chat):
@@ -293,7 +294,7 @@ def test_salvaged_speech_is_dispatched_and_recorded_without_echo(mock_config, db
     systems = []
     def chat(**kwargs):
         systems.append(kwargs['messages'][0]['content'])
-        return {'message': {'role': 'assistant', 'content': 'Understood.'}}
+        return assistant_response('Understood.')
     try:
         with patch.object(engine, 'select_tools', return_value=['stop']), \
              patch.object(engine, 'plan_query', return_value=['Reply to the user.']), \
@@ -324,14 +325,17 @@ def test_judge_reference_keeps_current_speech_separate_from_state_and_tts():
 def test_listener_mode_selects_only_its_applicable_classification_rules():
     from unittest.mock import Mock
     backend = Mock()
-    backend.chat.return_value = {'message': {'content': '{"directed":true,"stop":false,"confidence":"high"}'}}
+    backend.chat.return_value = assistant_response(
+        '{"directed":true,"stop":false,"confidence":"high"}'
+    )
     judge = IntentJudge()
-    prompts = []
+    prompts, judgments = [], []
     with patch('jarvis.listening.intent_judge.get_llm_backend', return_value=backend):
         for hot in (False, True):
-            judge.judge([TranscriptSegment('Jarvis hello', 1, 2)],
-                        in_hot_window=hot, current_text='Jarvis hello')
+            judgments.append(judge.judge([TranscriptSegment('Jarvis hello', 1, 2)],
+                                         in_hot_window=hot, current_text='Jarvis hello'))
             prompts.append(backend.chat.call_args.args[1][0]['content'])
+    assert all(judgment and judgment.directed for judgment in judgments)
     assert 'WAKE WORD MODE' in prompts[0]
     assert 'HOT WINDOW MODE' not in prompts[0]
     assert 'HOT WINDOW MODE' in prompts[1]

@@ -5,6 +5,7 @@ import pytest
 
 from jarvis.memory.graph import GraphMemoryStore
 from jarvis.reply import engine
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -23,7 +24,7 @@ def reply_context(monkeypatch, tmp_path, mock_config, db, dialogue_memory):
     def chat(cfg, messages, **kwargs):
         system = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
         value = next((marker for marker in ('Beta', 'Alpha') if f'Cache-visible fact: {marker}' in system), 'Absent')
-        return {'message': {'content': f'Supplied memory: {value}'}}
+        return assistant_response(f'Supplied memory: {value}')
 
     monkeypatch.setattr(engine, 'chat_with_messages', chat)
     store = GraphMemoryStore(mock_config.db_path)

@@ -16,6 +16,9 @@ from jarvis.llm import (
     OllamaBackend,               # implementation: Ollama
     OpenAICompatibleBackend,     # implementation: OpenAI-compatible servers
     ToolsNotSupportedError,
+    ChatToolCall,                 # canonical tool request
+    ChatMessage,                  # canonical assistant message
+    ChatResponse,                 # canonical chat result
     get_llm_backend,             # factory: settings → chat backend
     get_embedding_backend,       # factory: settings → embedding backend
     check_version,               # verify a URL points to a live Ollama server
@@ -37,18 +40,22 @@ Two interchangeable styles dispatch to the same backend:
 |--------|---------|----------|
 | `direct(model, system, user, *, timeout_sec, thinking, num_ctx, temperature, max_tokens)` | `Optional[str]` | Single-shot system+user. Returns assistant text, or `None` on timeout / error / empty content / explicitly incomplete generation. `max_tokens` caps generation length — essential for small reasoning models on classification tasks. |
 | `streaming(model, system, user, *, on_token, timeout_sec, thinking)` | `Optional[str]` | Streams tokens via `on_token`; returns the concatenated full text or `None` if no content was produced. |
-| `chat(model, messages, *, timeout_sec, extra_options, tools, thinking)` | `Optional[Dict]` | Arbitrary messages array. Returns the raw response dict so callers (today: the reply engine) can inspect `content` and `tool_calls`. Raises `ToolsNotSupportedError` when the model rejects native tools. Re-raises `requests.ConnectionError` so callers can distinguish "server unreachable" from a transient HTTP failure. |
+| `chat(model, messages, *, timeout_sec, extra_options, tools, thinking)` | `Optional[ChatResponse]` | Arbitrary messages array. Returns the canonical assistant message, tool calls, completion reason and completeness status. Raises `ToolsNotSupportedError` when the model rejects native tools. Re-raises `requests.ConnectionError` so callers can distinguish "server unreachable" from a transient HTTP failure. |
 | `embed(text, model, *, timeout_sec)` | `Optional[List[float]]` | Vector embedding. Returns `None` on error or when the runtime does not expose embeddings. |
 | `list_models(*, timeout_sec)` | `List[str]` | Names of models the runtime has available. Returns `[]` on error. |
 | `warm_up(model, *, timeout_sec, keep_alive)` | `bool` | Pre-load probe before the first real request. The `LLMBackend` default returns `True` (no-op for runtimes without a useful probe). `OllamaBackend` verifies the server is Ollama via `GET /api/version`, then issues a minimal `/api/chat` completion with the caller-provided `keep_alive` duration (default `"30m"`, `"1m"` in low-power mode) to page the model into resident memory **and** trigger full inference-pipeline initialisation (JIT compilation, KV-cache allocation) — the chat-endpoint warmup prevents the timeout that an empty `/api/generate` ping would mask on the first real call. `OpenAICompatibleBackend` first runs a fast reachability check (`GET /models`, 25 % of budget, max 5 s), then sends a single-token chat completion (`max_tokens=1`) to force the runtime to load the model into memory. |
 
 `direct()` and `streaming()` are convenience methods over `chat()`: they construct the `[system, user]` messages array internally so callers running classification-shaped passes (planner, intent judge, enrichment extractor) do not have to. `chat()` is the low-level primitive for arbitrary message arrays — multi-turn dialogue, native tool calls, and anything that needs custom roles.
 
-A direct answer is unusable when the server explicitly reports a generation limit (`done_reason: length` or the selected choice's `finish_reason: length`) or an unfinished result (`done: false`). Both backends return `None` so callers apply their existing fallback without accepting a partial rewrite, plan or classification. Complete answers and responses without completion metadata retain their normal handling. Raw `chat()` responses and streaming tokens retain their provider metadata and delivery contracts.
+A direct answer is unusable when the server explicitly reports a generation limit (`done_reason: length` or the selected choice's `finish_reason: length`) or an unfinished result (`done: false`). Both backends return `None` from direct calls so callers apply their existing fallback without accepting a partial rewrite, plan or classification. Complete answers and responses without completion metadata retain their normal handling. For `chat()`, each adapter translates its provider response into `ChatResponse`; an explicitly incomplete response remains marked `incomplete` so the reply engine can reject partial content and tool requests. Streaming tokens retain their provider-independent delivery contract.
+
+### Canonical chat conversation contract
+
+`ChatResponse` wraps one `ChatMessage`, an optional provider-neutral `finish_reason`, and an `incomplete` flag. `ChatMessage` carries role, content, tool calls, thinking and reasoning metadata. Each `ChatToolCall` carries the original call ID, name and arguments. Argument values are retained as received, including malformed or non-object values, so the reply engine can reject unsafe execution without silently substituting defaults. `ChatResponse.to_dict()` is for diagnostic/history serialization only; orchestration consumes the typed contract.
 
 ### Tool calling
 
-The `tools` parameter accepts the OpenAI-compatible JSON-schema format produced by `jarvis.tools.registry.generate_tools_json_schema()`. Ollama 0.4+ adopts that exact format, so no translation layer is needed for the Ollama backend; the OpenAI-compatible backend translates inside its `chat()` method so the reply engine sees a single shape.
+The `tools` parameter accepts the OpenAI-compatible JSON-schema format produced by `jarvis.tools.registry.generate_tools_json_schema()`. Ollama 0.4+ adopts that format. Each backend translates its provider response into the canonical `ChatResponse`, including tool-call IDs, names and argument values, so the reply engine does not inspect provider wire dictionaries.
 
 When a model rejects the `tools` parameter (Ollama returns HTTP 400 in that case), the backend raises `ToolsNotSupportedError`. The reply engine catches it and falls back to text-based tool calling for the rest of the session.
 
@@ -133,10 +140,10 @@ The migration in `_migrate_config` runs once when `_config_version < 2`:
 
 - Endpoints: `POST /chat/completions`, `POST /embeddings`, `GET /models`.
 - Streaming: Server-Sent Events. Lines start with `data:` and an empty payload terminator is `data: [DONE]`. Comment lines (`: ping`) and malformed payloads are skipped.
-- Tool calls: native `tools` parameter; OpenAI returns `tool_calls[*].function.arguments` as a JSON-encoded string. The backend decodes them to a dict so the reply engine sees a single shape.
+- Tool calls: native `tools` parameter; the adapter preserves argument values in `ChatToolCall.arguments` without requiring the reply engine to parse provider JSON strings.
 - Failed-call history: non-string argument values, including null, arrays and numbers, are JSON-encoded on outbound assistant tool-call rows. Invalid argument values remain visible to the reply model through a valid provider wire shape; the reply engine rejects their execution.
 - Request preparation copies messages, tool-call rows and function dictionaries before encoding arguments. Caller-owned history and decoded responses retain their original values on successful calls and transport failures.
-- Response normalisation: `_normalise_response` lifts `choices[0].message` to top-level `message` so callers do not branch on provider. Servers that already return Ollama-shaped responses pass through unchanged.
+- Response normalisation: `_normalise_response` maps `choices[0].message` and provider metadata into the common shape consumed by `ChatResponse`; callers receive typed `ChatMessage` and `ChatToolCall` values, not provider dictionaries. Servers that already return Ollama-shaped responses use the same canonical contract.
 - `extra_options` lifts sampling fields (`temperature`, `max_tokens`, `top_p`, `stop`, …) to the payload root and silently drops Ollama-only knobs (`keep_alive`, `num_ctx`, `num_predict`, `think`) that have no equivalent in the OpenAI shape.
 - `warm_up(model)` is a two-phase probe: it first issues ``GET /models`` as a fast reachability check (capped at 25 % of the budget, max 5 s), then sends a minimal chat completion (``max_tokens=1``, ``content: "ping"``) to force the runtime to load the model into memory. Without the inference phase, an OpenAI-compatible server may keep the model in a cold state until the first real user request, incurring latency on the first query. The fallback stance remains: a failed warmup is informational and never blocks operation.
 - Authentication: `Authorization: Bearer <api_key>` header sent only when `api_key` is non-empty.

@@ -57,7 +57,7 @@ class TestLlmThinkingPayload:
         if operation == 'chat':
             result = helper('http://127.0.0.1:1', 'synthetic-model',
                             [{'role': 'user', 'content': 'Synthetic question'}], **kwargs)
-            assert result and result['message']['content'] == answer
+            assert result and result.message.content == answer
         else:
             if operation == 'streaming':
                 kwargs['on_token'] = seen.append

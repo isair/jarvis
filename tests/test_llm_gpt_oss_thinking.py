@@ -69,7 +69,7 @@ def test_chat_serialises_thinking_and_delivers_response(thinking, expected):
         )
 
     assert post.call_args.kwargs["json"]["think"] == expected
-    assert result == {"message": {"content": "Answer"}}
+    assert result.message.content == "Answer"
 
 
 @pytest.mark.parametrize(
@@ -89,4 +89,4 @@ def test_chat_normalises_extra_options_think_after_override(model, override, exp
         )
 
     assert post.call_args.kwargs["json"]["think"] == expected
-    assert result == {"message": {"content": "Answer"}}
+    assert result.message.content == "Answer"

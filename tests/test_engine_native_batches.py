@@ -5,16 +5,18 @@ from unittest.mock import patch
 
 import pytest
 
+from jarvis.llm import ChatMessage, ChatResponse, ChatToolCall
+
+
 pytestmark = pytest.mark.unit
 
 
 def _call(city, call_id=None, name="getWeather", arguments=None):
-    request = {"type": "function", "function": {
-        "name": name, "arguments": {"location": city} if arguments is None else arguments,
-    }}
-    if call_id is not None:
-        request["id"] = call_id
-    return request
+    return ChatToolCall(
+        call_id=call_id,
+        name=name,
+        arguments={"location": city} if arguments is None else arguments,
+    )
 
 
 def _run(mock_config, db, dialogue_memory, requests, *, outcome=None, budget=8, cancel=None, allowed=None, followup=None):
@@ -29,10 +31,16 @@ def _run(mock_config, db, dialogue_memory, requests, *, outcome=None, budget=8, 
     def chat(*args, **kwargs):
         histories.append(deepcopy(kwargs.get("messages", args[2] if len(args) > 2 else [])))
         if len(histories) == 1:
-            return {"message": {"role": "assistant", "content": "", "tool_calls": deepcopy(requests)}}
+            return ChatResponse(ChatMessage(tool_calls=tuple(
+                call if isinstance(call, ChatToolCall) else ChatToolCall.from_message(call)
+                for call in requests
+            )))
         if len(histories) == 2 and followup:
-            return {"message": {"role": "assistant", "content": "", "tool_calls": deepcopy(followup)}}
-        return {"message": {"role": "assistant", "content": "Weather checked."}}
+            return ChatResponse(ChatMessage(tool_calls=tuple(
+                call if isinstance(call, ChatToolCall) else ChatToolCall.from_message(call)
+                for call in followup
+            )))
+        return ChatResponse(ChatMessage(content="Weather checked."))
 
     def execute(db, cfg, tool_name, tool_args, **kwargs):
         calls.append((tool_name, deepcopy(tool_args)))

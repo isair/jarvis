@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -204,9 +206,10 @@ def test_both_engine_execution_paths_resolve_missing_context(db, mock_config, di
     def chat(*a, **kw):
         messages = kw.get('messages', [])
         if any('17 degrees' in m.get('content', '') for m in messages):
-            return {'message': {'role': 'assistant', 'content': 'Using your remembered home, London: 17 degrees.'}}
-        return {'message': {'role': 'assistant', 'content': '', 'tool_calls': [
-            {'id': 'weather', 'type': 'function', 'function': {'name': 'getWeather', 'arguments': {}}}]}}
+            return assistant_response('Using your remembered home, London: 17 degrees.')
+        return assistant_response('', tool_calls=(ChatToolCall(
+            call_id='weather', name='getWeather', arguments={},
+        ),))
     monkeypatch.setattr(engine, 'chat_with_messages', chat)
     response = engine.run_reply_engine(db=db, cfg=mock_config, tts=None,
                                        text='weather tomorrow', dialogue_memory=dialogue_memory)

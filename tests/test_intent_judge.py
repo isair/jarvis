@@ -12,6 +12,7 @@ from jarvis.listening.intent_judge import (
     create_intent_judge,
 )
 from jarvis.listening.transcript_buffer import TranscriptSegment
+from llm_response_helpers import assistant_response
 
 
 class TestIntentJudgeConfig:
@@ -246,11 +247,9 @@ class TestIntentJudge:
         """judge() calls API and parses response."""
         judge = IntentJudge()
         backend = MagicMock()
-        backend.chat.return_value = {
-            "message": {
-                "content": '{"directed": true, "query": "what time is it", "stop": false, "confidence": "high", "reasoning": "wake word detected"}'
-            }
-        }
+        backend.chat.return_value = assistant_response(
+            '{"directed": true, "query": "what time is it", "stop": false, "confidence": "high", "reasoning": "wake word detected"}'
+        )
 
         segments = [
             TranscriptSegment("jarvis what time is it", 1000.0, 1002.0),
@@ -276,11 +275,9 @@ class TestIntentJudge:
         cfg = SimpleNamespace(low_power_mode=True)
         judge = IntentJudge(IntentJudgeConfig(cfg=cfg))
         backend = MagicMock()
-        backend.chat.return_value = {
-            "message": {
-                "content": '{"directed": true, "query": "time", "stop": false, "confidence": "high", "reasoning": "ok"}'
-            }
-        }
+        backend.chat.return_value = assistant_response(
+            '{"directed": true, "query": "time", "stop": false, "confidence": "high", "reasoning": "ok"}'
+        )
         segments = [TranscriptSegment("jarvis time", 1000.0, 1001.0)]
 
         with patch("jarvis.listening.intent_judge.get_llm_backend", return_value=backend):
@@ -296,11 +293,9 @@ class TestIntentJudge:
         cfg = SimpleNamespace(low_power_mode=False)
         judge = IntentJudge(IntentJudgeConfig(cfg=cfg))
         backend = MagicMock()
-        backend.chat.return_value = {
-            "message": {
-                "content": '{"directed": true, "query": "time", "stop": false, "confidence": "high", "reasoning": "ok"}'
-            }
-        }
+        backend.chat.return_value = assistant_response(
+            '{"directed": true, "query": "time", "stop": false, "confidence": "high", "reasoning": "ok"}'
+        )
         segments = [TranscriptSegment("jarvis time", 1000.0, 1001.0)]
 
         with patch("jarvis.listening.intent_judge.get_llm_backend", return_value=backend):
@@ -436,7 +431,9 @@ class TestIntentJudge:
         judge._last_failure_reason = "timeout"
 
         backend = MagicMock()
-        backend.chat.return_value = {"message": {"content": '{"directed": false, "query": "", "stop": false, "confidence": "high", "reasoning": "ok"}'}}
+        backend.chat.return_value = assistant_response(
+            '{"directed": false, "query": "", "stop": false, "confidence": "high", "reasoning": "ok"}'
+        )
         segments = [TranscriptSegment("test", 1000.0, 1001.0)]
 
         with patch('jarvis.listening.intent_judge.get_llm_backend', return_value=backend):
@@ -603,11 +600,9 @@ class TestEchoFollowUpPattern:
         """Judge classifies a follow-up alongside retained TTS reference data."""
         judge = IntentJudge()
         backend = MagicMock()
-        backend.chat.return_value = {
-            "message": {
-                "content": '{"directed": true, "query": "that\'s cool tell me more", "stop": false, "confidence": "high", "reasoning": "first part matches TTS (echo), second part is user follow-up"}'
-            }
-        }
+        backend.chat.return_value = assistant_response(
+            '{"directed": true, "query": "that\'s cool tell me more", "stop": false, "confidence": "high", "reasoning": "first part matches TTS (echo), second part is user follow-up"}'
+        )
 
         segments = [
             TranscriptSegment(
@@ -695,7 +690,9 @@ class TestCurrentSegmentMarker:
         """judge() method passes current_text parameter correctly."""
         judge = IntentJudge()
         backend = MagicMock()
-        backend.chat.return_value = {"message": {"content": '{"directed": true, "query": "no thank you", "stop": false, "confidence": "high", "reasoning": "user response"}'}}
+        backend.chat.return_value = assistant_response(
+            '{"directed": true, "query": "no thank you", "stop": false, "confidence": "high", "reasoning": "user response"}'
+        )
 
         segments = [
             TranscriptSegment("old processed query", 1000.0, 1001.0),
@@ -863,18 +860,15 @@ class TestReasoningModelHandling:
             return judge.judge(segments, wake_timestamp=1000.5)
 
     def test_extracts_judgment_from_reasoning_content_when_content_empty(self):
-        """LM Studio reasoning output: ``content`` empty, JSON embedded at
-        the end of ``reasoning_content``."""
-        result = self._run_judge({
-            "message": {
-                "content": "",
-                "reasoning_content": (
-                    "The user said the wake word 'jarvis', so this is directed. "
-                    '{"directed": true, "query": "what time is it", "stop": false, '
-                    '"confidence": "high", "reasoning": "wake word detected"}'
-                ),
-            }
-        })
+        """Reasoning output can provide a complete decision when content is empty."""
+        result = self._run_judge(assistant_response(
+            "",
+            reasoning=(
+                "The user said the wake word 'jarvis', so this is directed. "
+                '{"directed": true, "query": "what time is it", "stop": false, '
+                '"confidence": "high", "reasoning": "wake word detected"}'
+            ),
+        ))
         assert result is not None
         assert result.directed is True
         assert not hasattr(result, "query")
@@ -882,41 +876,30 @@ class TestReasoningModelHandling:
     def test_content_takes_priority_over_reasoning_content(self):
         """When both are present, ``content`` wins — reasoning is only a
         fallback for models that leave ``content`` empty."""
-        result = self._run_judge({
-            "message": {
-                "content": (
-                    '{"directed": false, "query": "", "stop": false, '
-                    '"confidence": "high", "reasoning": "content answer"}'
-                ),
-                "reasoning_content": (
-                    '{"directed": true, "query": "from thinking", "stop": false, '
-                    '"confidence": "high", "reasoning": "thinking"}'
-                ),
-            }
-        })
+        result = self._run_judge(assistant_response(
+            '{"directed": false, "query": "", "stop": false, '
+            '"confidence": "high", "reasoning": "content answer"}',
+            reasoning=(
+                '{"directed": true, "query": "from thinking", "stop": false, '
+                '"confidence": "high", "reasoning": "thinking"}'
+            ),
+        ))
         assert result is not None
         assert result.directed is False
         assert not hasattr(result, "query")
 
-    def test_reasoning_without_json_falls_back_to_top_level_response(self):
-        """Reasoning text with no JSON object: the existing top-level
-        ``response`` fallback still applies."""
-        result = self._run_judge({
-            "message": {"content": "", "reasoning_content": "just thinking aloud"},
-            "response": (
-                '{"directed": true, "query": "what time is it", "stop": false, '
-                '"confidence": "high", "reasoning": "top-level fallback"}'
-            ),
-        })
-        assert result is not None
-        assert result.directed is True
-        assert not hasattr(result, "query")
+    def test_reasoning_without_json_does_not_produce_a_judgment(self):
+        """Reasoning without a complete decision remains unavailable."""
+        result = self._run_judge(assistant_response(
+            "", reasoning="just thinking aloud",
+        ))
+        assert result is None
 
     def test_unparseable_reasoning_returns_none(self):
-        """Reasoning with no usable JSON and no fallback → unparseable."""
-        result = self._run_judge({
-            "message": {"content": "", "reasoning_content": "Hmm, let me think..."},
-        })
+        """Reasoning with no usable JSON remains unparseable."""
+        result = self._run_judge(assistant_response(
+            "", reasoning="Hmm, let me think...",
+        ))
         assert result is None
 
     def test_truncated_content_recovers_json_from_reasoning(self):
@@ -924,22 +907,18 @@ class TestReasoningModelHandling:
         token budget on thinking, cutting the answer off before the closing
         brace), the complete JSON answer at the end of ``reasoning_content``
         must still be recovered."""
-        result = self._run_judge({
-            "message": {
-                "content": (
-                    '```json\n{\n  "directed": true,\n'
-                    '  "query": "No worries, by the way, I said tomorro'
-                ),
-                "reasoning_content": (
-                    "The user is in the hot window, so this is directed. "
-                    "Answer JSON:\n"
-                    '{"directed": true, "query": "No worries, by the way, I said '
-                    'tomorrow what I meant today, because it is after midnight", '
-                    '"stop": false, "confidence": "high", '
-                    '"reasoning": "hot window follow-up"}'
-                ),
-            }
-        })
+        result = self._run_judge(assistant_response(
+            '```json\n{\n  "directed": true,\n'
+            '  "query": "No worries, by the way, I said tomorro',
+            reasoning=(
+                "The user is in the hot window, so this is directed. "
+                "Answer JSON:\n"
+                '{"directed": true, "query": "No worries, by the way, I said '
+                'tomorrow what I meant today, because it is after midnight", '
+                '"stop": false, "confidence": "high", '
+                '"reasoning": "hot window follow-up"}'
+            ),
+        ))
         assert result is not None
         assert result.directed is True
         assert not hasattr(result, "query")
@@ -953,50 +932,38 @@ class TestReasoningModelHandling:
     def test_truncated_content_without_reasoning_returns_none(self):
         """Truncated ``content`` with no reasoning text to recover from is
         still a hard failure (fail-open to the listener's fallback)."""
-        result = self._run_judge({
-            "message": {
-                "content": (
-                    '```json\n{\n  "directed": true,\n'
-                    '  "query": "No worries, by the way, I said tomorro'
-                ),
-            }
-        })
+        result = self._run_judge(assistant_response(
+            '```json\n{\n  "directed": true,\n'
+            '  "query": "No worries, by the way, I said tomorro',
+        ))
         assert result is None
 
     def test_truncated_content_with_unusable_reasoning_returns_none(self):
         """Truncated ``content`` plus reasoning without a complete JSON
         object → unparseable (no partial judgment is fabricated)."""
-        result = self._run_judge({
-            "message": {
-                "content": (
-                    '```json\n{\n  "directed": true,\n'
-                    '  "query": "No worries, by the way, I said tomorro'
-                ),
-                "reasoning_content": "still thinking, no answer yet",
-            }
-        })
+        result = self._run_judge(assistant_response(
+            '```json\n{\n  "directed": true,\n'
+            '  "query": "No worries, by the way, I said tomorro',
+            reasoning="still thinking, no answer yet",
+        ))
         assert result is None
 
     def test_recovery_uses_last_json_object_in_reasoning(self):
         """The reasoning may echo the system prompt's JSON example before
         writing the real answer; the last balanced object is the verdict."""
-        result = self._run_judge({
-            "message": {
-                "content": (
-                    '```json\n{\n  "directed": true,\n'
-                    '  "query": "No worries, by the way, I said tomorro'
-                ),
-                "reasoning_content": (
-                    "Format reminder: "
-                    '{"directed": true, "query": "what time is it", "stop": false, '
-                    '"confidence": "high", "reasoning": "example from prompt"}. '
-                    "Now the actual answer:\n"
-                    '{"directed": true, "query": "No worries, by the way, I said '
-                    'tomorrow what I meant today", "stop": false, '
-                    '"confidence": "high", "reasoning": "hot window follow-up"}'
-                ),
-            }
-        })
+        result = self._run_judge(assistant_response(
+            '```json\n{\n  "directed": true,\n'
+            '  "query": "No worries, by the way, I said tomorro',
+            reasoning=(
+                "Format reminder: "
+                '{"directed": true, "query": "what time is it", "stop": false, '
+                '"confidence": "high", "reasoning": "example from prompt"}. '
+                "Now the actual answer:\n"
+                '{"directed": true, "query": "No worries, by the way, I said '
+                'tomorrow what I meant today", "stop": false, '
+                '"confidence": "high", "reasoning": "hot window follow-up"}'
+            ),
+        ))
         assert result is not None
         assert result.directed is True
         assert not hasattr(result, "query")
@@ -1007,14 +974,10 @@ class TestReasoningModelHandling:
         (no redundant ``num_predict`` — Ollama translates it server-side)."""
         judge = IntentJudge()
         backend = MagicMock()
-        backend.chat.return_value = {
-            "message": {
-                "content": (
-                    '{"directed": false, "query": "", "stop": false, '
-                    '"confidence": "high", "reasoning": "ok"}'
-                )
-            }
-        }
+        backend.chat.return_value = assistant_response(
+            '{"directed": false, "query": "", "stop": false, '
+            '"confidence": "high", "reasoning": "ok"}'
+        )
         segments = [TranscriptSegment("hi", 1000.0, 1001.0)]
         with patch("jarvis.listening.intent_judge.get_llm_backend", return_value=backend):
             judge.judge(segments)

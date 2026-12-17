@@ -5,6 +5,8 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 PLAN = [
@@ -29,7 +31,7 @@ def test_failed_read_does_not_execute_planned_delete(mock_config, db, dialogue_m
     def chat(*args, **kwargs):
         received_results.extend(m['content'] for m in kwargs['messages'] if m.get('tool_name'))
         assert 'ACTION PLAN' not in kwargs['messages'][0]['content']
-        return {'message': {'role': 'assistant', 'content': 'Please check read access. The file was not deleted.'}}
+        return assistant_response('Please check read access. The file was not deleted.')
     with patch.object(engine, 'run_tool_with_retries', side_effect=run_tool), \
             patch.object(engine, 'select_tools', return_value=['localFiles', 'stop']), \
             patch.object(engine, 'plan_query', return_value=PLAN), \
@@ -56,7 +58,7 @@ def test_successful_prerequisite_keeps_direct_plan_execution(mock_config, db, di
             patch.object(engine, 'select_tools', return_value=['localFiles', 'stop']), \
             patch.object(engine, 'plan_query', return_value=PLAN), \
             patch.object(engine, 'extract_search_params_for_memory', return_value={'keywords': []}), \
-            patch.object(engine, 'chat_with_messages', return_value={'message': {'content': 'The report was read and deleted.'}}):
+            patch.object(engine, 'chat_with_messages', return_value=assistant_response('The report was read and deleted.')):
         engine.run_reply_engine(db, mock_config, None, QUERY, dialogue_memory)
     assert operations == ['read', 'delete']
 
@@ -71,8 +73,8 @@ def test_model_can_recover_using_corrected_arguments(mock_config, db, dialogue_m
             return ToolExecutionResult(success=False, reply_text='Use ./report.txt for this fixture.')
         return ToolExecutionResult(success=True, reply_text='Read the report.' if operation == 'read' else 'Deleted the report.')
     responses = iter([
-        {'message': {'content': 'tool_calls: ' + json.dumps([{'function': {'name': 'localFiles', 'arguments': {'operation': 'read', 'path': './report.txt'}}}])}},
-        {'message': {'content': 'The report contents were read.'}},
+        assistant_response('tool_calls: ' + json.dumps([{'function': {'name': 'localFiles', 'arguments': {'operation': 'read', 'path': './report.txt'}}}])),
+        assistant_response('The report contents were read.'),
     ])
     with patch.object(engine, 'run_tool_with_retries', side_effect=run_tool), \
             patch.object(engine, 'select_tools', return_value=['localFiles', 'stop']), \
@@ -90,8 +92,10 @@ def test_model_issued_failure_reassesses_tasks_in_both_protocols(mock_config, db
     mock_config.llm_chat_model = model
     operations = []
     responses = iter([
-        {'message': {'content': '', 'tool_calls': [{'function': {'name': 'localFiles', 'arguments': {'operation': 'read', 'path': 'report.txt'}}}]}},
-        {'message': {'content': 'Read access is unavailable, so the file remains intact.'}},
+        assistant_response('', tool_calls=(ChatToolCall(
+            name='localFiles', arguments={'operation': 'read', 'path': 'report.txt'},
+        ),)),
+        assistant_response('Read access is unavailable, so the file remains intact.'),
     ])
     def run_tool(db, cfg, tool_name, tool_args, **kwargs):
         operations.append(tool_args['operation'])
