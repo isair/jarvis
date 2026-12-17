@@ -2183,6 +2183,11 @@ class JarvisSystemTray:
         process = self.daemon_process
         worker = self.daemon_thread
         owner = worker if bundled else process
+        # Shutdown bookkeeping can retain an owner past its exit.
+        if bundled:
+            owner_alive = worker is not None and not worker.isFinished()
+        else:
+            owner_alive = process is not None and process.poll() is None
         owns_voice_status = owner is not None and owner is self._voice_pause_owner
         if self._daemon_stop_expected:
             running_state = "Stopping"
@@ -2196,7 +2201,7 @@ class JarvisSystemTray:
             running_state = "Listening"
 
         state, mode, pid = _runtime_daemon_details(
-            is_listening=self.is_listening and self._daemon_alive(),
+            is_listening=self.is_listening and owner_alive,
             is_bundled=bundled,
             daemon_process=process,
             daemon_thread=worker,

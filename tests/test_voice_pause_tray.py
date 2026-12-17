@@ -207,8 +207,9 @@ def test_runtime_dialog_refreshes_its_assistant_state_after_collection(offline_r
 
 
 @pytest.mark.parametrize("bundled", [False, True])
+@pytest.mark.parametrize("expected_stop", [False, True], ids=["unexpected-exit", "expected-stop"])
 def test_runtime_dialog_reports_exit_before_the_tray_retires_its_owner(
-    offline_runtime_status, monkeypatch, bundled,
+    offline_runtime_status, monkeypatch, bundled, expected_stop,
 ):
     from desktop_app import app as app_mod
 
@@ -226,6 +227,12 @@ def test_runtime_dialog_reports_exit_before_the_tray_retires_its_owner(
     snapshot = tray.collect_runtime_status()
     assert snapshot.daemon_state == "Voice paused"
     assert snapshot.daemon_pid is not None
+
+    if expected_stop:
+        tray._daemon_stop_expected = True
+        stopping = tray.collect_runtime_status()
+        assert stopping.daemon_state == "Stopping"
+        assert stopping.daemon_pid == snapshot.daemon_pid
 
     if bundled:
         tray.daemon_thread.isFinished.return_value = True
