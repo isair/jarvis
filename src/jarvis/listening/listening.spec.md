@@ -31,6 +31,9 @@ VAD errors emit a single warning and use the configured energy threshold instead
 of silently discarding speech. Capture health is checked every five seconds with
 a monotonic clock. Missing callbacks, silent samples, callback errors, PortAudio
 status flags and dropped queue blocks are reported outside the audio callback.
+Each report uses a snapshot of callback diagnostics. Flags, errors and drops
+that arrive during reporting stay available for the next health window.
+Callback exceptions are reported by type.
 Warnings are transition-based; capture pauses suspend health checks. With
 `voice_debug`, diagnostics include callback/frame counts, speech-frame counts,
 peak level and capture rate, without saving microphone audio. Linux warnings

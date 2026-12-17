@@ -47,6 +47,7 @@ def listener(rate=48000):
     obj._slow_transcription_warned = False
     obj._whisper_model_name = "small"
     obj._callback_count = 0
+    obj._callback_health = capture._AudioCallbackHealth()
     obj._audio_q = queue.Queue(maxsize=2)
     obj._reset_audio_health(now=0)
     return obj
@@ -108,6 +109,46 @@ def test_callback_status_and_queue_overflow_are_visible(capsys):
     assert '1' in output and 'dropped' in output
 
 
+@pytest.mark.parametrize(('event', 'notice'), [
+    ('drop', 'queue full; 1 blocks dropped.'),
+    ('status', 'input overflow; 0 blocks dropped.'),
+    ('error', 'capture callback failed (RuntimeError); 0 blocks dropped.'),
+])
+def test_capture_health_keeps_callbacks_arriving_during_reporting(
+        monkeypatch, event, notice):
+    obj = listener()
+    block = np.ones((960, 1), dtype=np.float32)
+    reports = []
+
+    class BrokenInput:
+        def copy(self):
+            raise RuntimeError('capture buffer failed')
+
+    if event == 'drop':
+        for _ in range(obj._audio_q.maxsize):
+            obj._on_audio(block, len(block), None, None)
+
+    def report_issue():
+        data = BrokenInput() if event == 'error' else block
+        status = 'input overflow' if event == 'status' else None
+        obj._on_audio(data, len(block), None, status)
+
+    def intercept_print(line, **kwargs):
+        if 'Audio capture:' in line:
+            reports.append(line)
+            if len(reports) == 1:
+                report_issue()
+
+    monkeypatch.setattr(capture, 'print', intercept_print, raising=False)
+    report_issue()
+    obj._check_audio_health(now=6)
+    obj._check_audio_health(now=12)
+    obj._check_audio_health(now=18)
+
+    assert len(reports) == 2
+    assert all(line.endswith(notice) for line in reports)
+
+
 def test_dictation_pause_does_not_report_capture_failure(capsys):
     obj = listener()
     obj.set_capture_paused('dictation', True)
@@ -131,10 +172,12 @@ def test_callback_exception_is_not_silenced(capsys):
     obj = listener()
     class BrokenInput:
         def copy(self):
-            raise RuntimeError('capture buffer failed')
+            raise RuntimeError('synthetic private capture value')
     obj._on_audio(BrokenInput(), 960, None, None)
     obj._check_audio_health(now=6)
-    assert 'capture buffer failed' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert 'capture callback failed (RuntimeError)' in output
+    assert 'synthetic private capture value' not in output
 
 
 @pytest.mark.parametrize('rate,channels', [(16000, 2), (48000, 2), (44100, 4), (48000, 1)])

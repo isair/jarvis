@@ -13,7 +13,7 @@ import queue
 import sys
 import platform
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, TYPE_CHECKING, Any, Callable, Literal
 from datetime import datetime
 
@@ -71,6 +71,15 @@ class _CapturedAudio:
     generation: int
     playback: SpeechRequest | None = None
     sequence: int = 0
+
+
+@dataclass(frozen=True)
+class _AudioCallbackHealth:
+    """A snapshot written by the audio callback and observed by health reports."""
+
+    dropped: int = 0
+    status: tuple[int, str] | None = None
+    error: tuple[int, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -479,6 +488,7 @@ class VoiceListener(threading.Thread):
 
         # Audio callback monitoring (for debugging)
         self._callback_count = 0
+        self._callback_health = _AudioCallbackHealth()
         self._last_callback_log_time = 0
         self._pending_audio = None
         self._vad_error_logged = False
@@ -1372,9 +1382,7 @@ class VoiceListener(threading.Thread):
         self._input_level_state = None
         self._audio_frames_seen = 0
         self._speech_frames_seen = 0
-        self._audio_dropped = 0
-        self._callback_status = ''
-        self._audio_callback_error = ''
+        self._reported_callback_health = self._callback_health
         self._audio_health_warning = None
 
     def _check_audio_health(self, now=None):
@@ -1407,10 +1415,18 @@ class VoiceListener(threading.Thread):
             print(f"  🎤 Input signal: callbacks_total={self._callback_count}, {details}", flush=True)
         self._input_level_state = level_state
         self._audio_health_warning = warning
-        if self._callback_status or self._audio_callback_error or self._audio_dropped:
-            print(f"  ⚠️  Audio capture: {self._callback_status or self._audio_callback_error or 'queue full'}; {self._audio_dropped} blocks dropped.", flush=True)
-            self._callback_status = self._audio_callback_error = ''
-            self._audio_dropped = 0
+        current = self._callback_health
+        reported = self._reported_callback_health
+        if current != reported:
+            notices = []
+            if current.status is not None and current.status != reported.status:
+                notices.append(current.status[1])
+            if current.error is not None and current.error != reported.error:
+                notices.append(f"capture callback failed ({current.error[1]})")
+            dropped = current.dropped - reported.dropped
+            self._reported_callback_health = current
+            reason = ' and '.join(notices) or 'queue full'
+            print(f"  ⚠️  Audio capture: {reason}; {dropped} blocks dropped.", flush=True)
         if self.cfg.voice_debug:
             debug_log(
                 f"Audio capture: callbacks={self._callback_count}, frames={self._audio_frames_seen}, "
@@ -1589,16 +1605,16 @@ class VoiceListener(threading.Thread):
             self._callback_count += 1
             sequence = self._callback_count
             if status:
-                self._callback_status = str(status)
+                self._callback_health = replace(self._callback_health, status=(sequence, str(status)))
             if self._should_stop or self.capture_paused:
                 return
             chunk = (indata.copy() if hasattr(indata, "copy") else indata)
             try:
                 self._audio_q.put_nowait(_CapturedAudio(chunk, generation, playback, sequence))
             except queue.Full:
-                self._audio_dropped += 1
+                self._callback_health = replace(self._callback_health, dropped=self._callback_health.dropped + 1)
         except Exception as exc:
-            self._audio_callback_error = str(exc)
+            self._callback_health = replace(self._callback_health, error=(self._callback_count, type(exc).__name__))
 
     def _determine_whisper_backend(self) -> str:
         """Determine which Whisper backend to use based on config and availability."""
