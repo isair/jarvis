@@ -341,3 +341,113 @@ def test_indented_faster_whisper_preparation_shows_unknown_progress(qapp):
         assert window.download_bar.maximum() == 0
     finally:
         window.close()
+
+
+@pytest.mark.usefixtures('no_network')
+@pytest.mark.parametrize('cache_cleared', [False, True])
+def test_recoverable_whisper_cache_failure_keeps_startup_active(qapp, monkeypatch, capsys,
+                                                               tmp_path, cache_cleared):
+    from types import SimpleNamespace
+    from desktop_app.app import LogViewerWindow
+    from jarvis.listening import model_download
+    from test_whisper_pre_download import listener_for_loading
+
+    listener, voice = listener_for_loading(monkeypatch)
+    window = LogViewerWindow()
+    attempts, recovered = [], []
+
+    def prepare(name, **kwargs):
+        attempts.append(name)
+        if len(attempts) == 1:
+            print('  📥 Checking Whisper model files (first run may download a large model)...')
+        elif cache_cleared and len(attempts) == 2:
+            raise model_download.ModelDownloadError('rate_limit', 'Owned retry limit')
+        else:
+            window.append_log(capsys.readouterr().out)
+            recovered.append(window.download_bar.format())
+        return str(tmp_path)
+
+    def construct(*args, **kwargs):
+        if len(attempts) == 1:
+            raise RuntimeError('Unable to open file model.bin')
+        return SimpleNamespace(transcribe=lambda *a, **kw: ([], None))
+
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', prepare)
+    monkeypatch.setattr(voice, 'WhisperModel', construct)
+    monkeypatch.setattr(voice, '_clear_corrupted_whisper_cache', lambda error: cache_cleared)
+
+    def fail_input(*a, **kw):
+        raise OSError('Owned microphone cannot open')
+
+    monkeypatch.setattr(voice, 'open_input_stream', fail_input)
+    try:
+        listener.run()
+        assert recovered and recovered[0] != 'Interrupted'
+    finally:
+        window.close()
+
+
+@pytest.mark.usefixtures('no_network')
+def test_faster_whisper_loading_then_input_failure_ends_progress(qapp, monkeypatch, capsys, tmp_path):
+    from types import SimpleNamespace
+    import faster_whisper.utils
+    from desktop_app.app import LogViewerWindow
+    from jarvis.listening import model_download
+    from test_whisper_pre_download import complete_model, listener_for_loading
+
+    listener, voice = listener_for_loading(monkeypatch)
+    ready = complete_model(tmp_path / 'owned-model')
+    window = LogViewerWindow()
+    loading = []
+
+    def no_cached_model(*a, **kw):
+        raise FileNotFoundError('Owned cache miss')
+
+    def construct(*a, **kw):
+        window.append_log(capsys.readouterr().out)
+        loading.append(window.download_title.text())
+        loading.append(window.download_detail.text())
+        return SimpleNamespace(transcribe=lambda *a, **kw: ([], None))
+
+    def fail_input(*a, **kw):
+        raise OSError('Owned microphone cannot open')
+
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', no_cached_model)
+    monkeypatch.setattr(model_download, '_run_download_worker', lambda *a, **kw: str(ready))
+    monkeypatch.setattr(voice, 'WhisperModel', construct)
+    monkeypatch.setattr(voice, 'open_input_stream', fail_input)
+    try:
+        listener.run()
+        window.append_log(capsys.readouterr().out)
+        assert loading == ['🎤 Preparing speech recognition', 'Model files ready · loading into memory and warming up']
+        assert 'Owned microphone cannot open' in window.log_display.toPlainText()
+        assert window.download_bar.format() == 'Interrupted'
+    finally:
+        window.close()
+
+
+def test_issue_preview_preserves_unknown_interrupted_progress(qapp, monkeypatch):
+    from desktop_app.app import LogViewerWindow
+    from desktop_app.issue_report import IssueReportDialog
+
+    window = LogViewerWindow()
+    reviewed = []
+
+    def inspect_preview(dialog):
+        dialog.problem_input.setPlainText('Owned model loading failed')
+        dialog.review_button.click()
+        dialog.details_button.click()
+        reviewed.append(dialog.technical_preview.toPlainText())
+        dialog.reject()
+
+    monkeypatch.setattr(IssueReportDialog, 'exec', inspect_preview)
+    try:
+        window.append_log('🎤 Loading Whisper into memory and warming up speech recognition...\n')
+        window.append_log('❌ Failed to initialise MLX Whisper: Owned startup failure\n')
+        window._report_issue()
+        assert 'Interrupted · Model files ready' in reviewed[0]
+        snapshot = next(line for line in reviewed[0].splitlines()
+                        if line.startswith('🎤 Preparing speech recognition:'))
+        assert '%' not in snapshot
+    finally:
+        window.close()

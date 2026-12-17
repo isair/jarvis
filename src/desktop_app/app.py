@@ -1335,7 +1335,7 @@ class LogViewerWindow(QMainWindow):
                 self.download_detail.setText(self._progress_detail)
                 self._last_progress_at = time.monotonic()
                 self._progress_timer.start()
-            elif message.startswith('🎤 Loading Whisper into memory'):
+            elif message.startswith('🎤 Loading Whisper '):
                 self._progress_timer.stop()
                 self.download_card.show()
                 self.download_title.setText('🎤 Preparing speech recognition')
@@ -1347,11 +1347,16 @@ class LogViewerWindow(QMainWindow):
                   or line.strip() == '🎙️  Listening! Try:'):
                 self._progress_timer.stop()
                 self.download_card.hide()
-            whisper_load_failed = message.startswith((
+            voice_startup_failed = message.startswith((
                 '❌ Failed to load Whisper model',
                 '❌ Failed to prepare Whisper model:',
+                '❌ Microphone access denied',
+                '❌ Microphone is being used by another application',
+                '❌ Failed to open microphone:',
+                '❌ Failed to start audio recording:',
+                '❌ Failed to start recording:',
             ))
-            if whisper_load_failed or any(detail in line for detail in (
+            if voice_startup_failed or any(detail in line for detail in (
                 'Download failed', 'Download error', 'Failed to initialise MLX Whisper',
                 'Daemon exited unexpectedly', 'Daemon stopped',
             )):
@@ -1424,8 +1429,13 @@ class LogViewerWindow(QMainWindow):
             debug_log(f'Issue report settings unavailable: {type(exc).__name__}', 'desktop')
         log_content = self.log_display.toPlainText()
         if not self.download_card.isHidden():
-            percentage = f"{self.download_bar.value()}% · " if self.download_bar.maximum() else ''
-            log_content += f"\n{self.download_title.text()}: {percentage}{self.download_detail.text()}\n"
+            if self.download_bar.format() == 'Interrupted':
+                status = 'Interrupted · '
+            elif self.download_bar.maximum():
+                status = f"{self.download_bar.value()}% · "
+            else:
+                status = ''
+            log_content += f"\n{self.download_title.text()}: {status}{self.download_detail.text()}\n"
         logs = _truncate_logs_for_report(scrub_secrets(log_content), 5000)
         debug_log('Issue report composer opened for local review', 'desktop')
         dialog = IssueReportDialog(logs, version=version, metadata=metadata, parent=self)

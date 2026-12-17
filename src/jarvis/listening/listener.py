@@ -2117,16 +2117,19 @@ class VoiceListener(threading.Thread):
                             except Exception as retry_e:
                                 last_error = retry_e
                                 debug_log(f"retry after cache clear also failed: {retry_e}", "voice")
-                                print(f"  ❌ Failed to load Whisper model after cache recovery: {retry_e}", flush=True)
+                                terminal = (isinstance(retry_e, ModelDownloadError)
+                                            and retry_e.category not in ('rate_limit', 'incomplete_download'))
+                                status = ("❌ Failed to load Whisper model after cache recovery" if terminal
+                                          else "⚠️ Whisper cache recovery failed, trying another configuration")
+                                print(f"  {status}: {retry_e}", flush=True)
                                 print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
-                                if (isinstance(retry_e, ModelDownloadError)
-                                        and retry_e.category not in ('rate_limit', 'incomplete_download')):
+                                if terminal:
                                     return
                                 debug_log("trying next device/compute fallback config", "voice")
                                 continue
                         else:
                             debug_log("could not clear corrupted cache automatically", "voice")
-                            print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
+                            print(f"  ⚠️ Could not clear the Whisper model cache, trying another configuration: {e}", flush=True)
                             print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
                             continue
                     # Check for rate limiting (HTTP 429) — check string and response status code
