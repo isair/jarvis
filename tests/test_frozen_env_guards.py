@@ -35,8 +35,9 @@ def test_daemon_launch_mode_controls_synthetic_stdin(monkeypatch, tmp_path, plat
     monkeypatch.setattr(daemon, "_install_signal_handlers", lambda: None)
     monkeypatch.setattr(daemon, "_check_and_update_diary", lambda *a, **k: None)
     monkeypatch.setattr("jarvis.tools.external.mcp_runtime.shutdown_runtime", lambda: None)
+    voice_started = []
     monkeypatch.setattr(daemon, "VoiceListener", lambda *a, **k: SimpleNamespace(
-        start=lambda: None, stop=lambda: None, join=lambda **k: None,
+        start=lambda: voice_started.append(True), stop=lambda: None, join=lambda **k: None,
         is_alive=lambda: False,
     ))
     monkeypatch.setattr(daemon, "create_tts_engine", lambda **k: SimpleNamespace(
@@ -59,10 +60,12 @@ def test_daemon_launch_mode_controls_synthetic_stdin(monkeypatch, tmp_path, plat
         monkeypatch.setenv("JARVIS_STDIN_IPC", ipc)
 
     class ControlledThread:
-        def __init__(self, *, target, daemon):
+        def __init__(self, *, target, daemon, args=()):
             self.target = target
+            self.args = args
+
         def start(self):
-            self.target()
+            self.target(*self.args)
 
     owned_threads = SimpleNamespace(**vars(threading))
     owned_threads.Thread = ControlledThread
@@ -74,3 +77,4 @@ def test_daemon_launch_mode_controls_synthetic_stdin(monkeypatch, tmp_path, plat
     daemon._run_daemon()
     expected_consumed = len(control_line) if development_reads and not bundled else 0
     assert stream.tell() == expected_consumed
+    assert bool(voice_started) is (expected_consumed == 0)
