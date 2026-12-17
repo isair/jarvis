@@ -64,7 +64,8 @@ Piper buffer. It includes reply generation, spoken formatting, synthesis and
 queueing. The benchmark starts the voice engine upfront. Model-server cold
 loads may still affect the first reply. Synthetic English queries start each
 sample with an empty conversation. Tool discovery is limited to the local
-stop control, and location and external tools are disabled.
+stop control, and location and external tools are disabled. The spoken
+benchmark selects a temporary home before importing the runtime.
 This is a playback-buffer measurement.
 It excludes microphone capture, transcription and physical output latency.
 

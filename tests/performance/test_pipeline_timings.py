@@ -353,6 +353,11 @@ def _install_virtual_piper_output(monkeypatch, timings: _SpokenTimings) -> None:
 
 def test_spoken_pipeline_timings(performance_voice_path, monkeypatch, tmp_path):
     """Measure dispatch through spoken rendering to Piper's first audible buffer."""
+    home = tmp_path / "benchmark-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
     from jarvis import activity
     from jarvis.memory.conversation import DialogueMemory
     from jarvis.memory.db import Database

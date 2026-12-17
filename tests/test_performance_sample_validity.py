@@ -1,5 +1,6 @@
 """Benchmarks reject unusable samples and retain private failure metadata."""
 
+import builtins
 import importlib
 import json
 
@@ -201,8 +202,27 @@ def spoken_sample(benchmark, tmp_path, monkeypatch):
 
 
 def test_spoken_benchmark_reports_time_to_a_non_silent_buffer(benchmark, spoken_sample, monkeypatch, tmp_path):
+    from pathlib import Path
+
     voice, answer, _frames = spoken_sample
-    benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+    user_home = tmp_path / 'outside-benchmark-home'
+    user_home.mkdir()
+    monkeypatch.setenv('HOME', str(user_home))
+    monkeypatch.setenv('USERPROFILE', str(user_home))
+    load = builtins.__import__
+    seen_runtime_imports = []
+
+    def require_owned_home(name, *args, **kwargs):
+        if name in {'jarvis.reply', 'jarvis.output', 'jarvis.tools'}:
+            seen_runtime_imports.append(name)
+            assert Path.home().is_dir() and Path.home().parent == tmp_path
+            assert Path.home() != user_home
+        return load(name, *args, **kwargs)
+
+    with monkeypatch.context() as runtime:
+        runtime.setattr(builtins, '__import__', require_owned_home)
+        benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+    assert seen_runtime_imports
 
     report = next(benchmark.PERF_REPORT_DIR.glob('spoken-*.json')).read_text()
     payload = json.loads(report)
