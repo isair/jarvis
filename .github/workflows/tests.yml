@@ -59,6 +59,11 @@ jobs:
         run: python tests/fixtures/daemon_lock_probe.py
       - name: Verify shared activity publication
         run: python tests/fixtures/activity_publication_probe.py
+      - name: Verify Whisper worker exit and deadline
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install pytest python-dotenv
+          python -m pytest -q tests/test_whisper_worker_exit.py
 
   piper-download:
     name: Piper downloads (${{ matrix.os }})

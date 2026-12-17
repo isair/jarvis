@@ -1,6 +1,11 @@
 """Prepare local Whisper files before GPU model initialisation."""
 
+import time
+
 from jarvis.debug import debug_log
+
+
+_WORKER_EXIT_GRACE_SEC = 5
 
 
 def prepare_mlx_model(repo: str) -> str:
@@ -138,13 +143,16 @@ def _run_download_worker(model_name: str, timeout_sec: float = 300) -> str:
         process.start()
         started = True
         sender.close()
+        deadline = time.monotonic() + timeout_sec
         if not receiver.poll(timeout_sec):
             raise ModelDownloadError('timeout', 'download exceeded its time limit')
         try:
             result = receiver.recv()
         except EOFError:
             raise ModelDownloadError('worker_exit', 'download process exited without a result') from None
-        process.join(timeout=1)
+        debug_log('Whisper download reported a result, waiting for the worker to exit', 'voice')
+        remaining = max(0, deadline - time.monotonic())
+        process.join(timeout=min(_WORKER_EXIT_GRACE_SEC, remaining))
         if process.is_alive():
             raise ModelDownloadError('worker_exit', 'download process did not stop after its result')
         if process.exitcode != 0:
