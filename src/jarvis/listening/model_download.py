@@ -178,12 +178,17 @@ def _run_download_worker(model_name: str, timeout_sec: float = 300) -> str:
 def prepare_faster_whisper_model(model_name: str) -> str:
     """Return complete local files, isolating every required network download."""
     from pathlib import Path
-    from faster_whisper.utils import download_model
 
-    if Path(model_name).is_dir():
+    path = Path(model_name)
+    if path.is_dir():
         if _complete_faster_whisper_model(model_name):
             return model_name
         raise ModelDownloadError('incomplete', 'local model directory is missing required files')
+    if path.anchor or model_name.startswith(('./', '../', '.\\', '..\\')):
+        raise ModelDownloadError('incomplete', 'configured local model directory is unavailable')
+
+    from faster_whisper.utils import download_model
+
     try:
         path = download_model(model_name, local_files_only=True)
         if _complete_faster_whisper_model(path):

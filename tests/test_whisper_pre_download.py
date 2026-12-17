@@ -176,6 +176,33 @@ def test_local_directory_cannot_trigger_tokeniser_download(tmp_path, monkeypatch
     assert failure.value.category == 'incomplete'
 
 
+@pytest.mark.parametrize("explicit_relative", [False, True], ids=["absolute", "dot-relative"])
+@pytest.mark.parametrize("create_file", [False, True], ids=["missing-directory", "regular-file"])
+def test_unusable_explicit_local_model_path_stays_local(tmp_path, monkeypatch, explicit_relative, create_file):
+    import faster_whisper.utils
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "private-model"
+    if create_file:
+        path.write_bytes(b"owned fixture")
+    model = f"./{path.name}" if explicit_relative else str(path)
+
+    def unexpected_hub_lookup(*args, **kwargs):
+        pytest.fail("An explicit local model path reached the Hub resolver")
+
+    monkeypatch.setattr(faster_whisper.utils, "download_model", unexpected_hub_lookup)
+    monkeypatch.setattr(model_download, "_run_download_worker", unexpected_hub_lookup)
+
+    with pytest.raises(model_download.ModelDownloadError) as failure:
+        model_download.prepare_faster_whisper_model(model)
+
+    assert failure.value.category == "incomplete"
+    assert "local model directory" in str(failure.value)
+    assert str(path) not in str(failure.value)
+    if create_file:
+        assert path.read_bytes() == b"owned fixture"
+
+
 def test_local_directory_is_available_with_no_worker(tmp_path, monkeypatch):
     model = complete_model(tmp_path / 'local')
     def forbidden_worker(*args, **kwargs):
