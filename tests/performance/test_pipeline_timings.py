@@ -33,8 +33,8 @@ import time
 from time import perf_counter
 
 import pytest
-import requests
 
+from jarvis.llm import http
 from jarvis.llm.model_names import missing_ollama_models
 from tests.performance.timing_recorder import TimingRecorder
 
@@ -62,11 +62,11 @@ PIPELINE_QUERIES = [
 
 def _ollama_reachable() -> bool:
     try:
-        resp = requests.get(f"{OLLAMA_URL}/api/tags", timeout=2)
-        if resp.status_code != 200:
-            return False
-        models = [m.get("name", "") for m in resp.json().get("models", [])]
-        return not missing_ollama_models([PERF_MODEL], models)
+        with http.get(f"{OLLAMA_URL}/api/tags", timeout=2, allow_redirects=False) as resp:
+            if resp.status_code != 200:
+                return False
+            models = [m.get("name", "") for m in resp.json().get("models", [])]
+            return not missing_ollama_models([PERF_MODEL], models)
     except Exception:
         return False
 

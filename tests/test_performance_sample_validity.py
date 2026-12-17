@@ -5,6 +5,8 @@ import importlib
 import json
 
 import pytest
+from requests import Response
+from requests.adapters import HTTPAdapter
 
 from jarvis.llm.ollama import OllamaBackend
 
@@ -19,6 +21,38 @@ def benchmark(monkeypatch, tmp_path):
     monkeypatch.setattr(module, 'PERF_MODEL', 'owned-sample-model')
     monkeypatch.setattr(module, 'OLLAMA_URL', 'http://owned.invalid')
     return module
+
+
+@pytest.mark.parametrize('redirect', [False, True])
+def test_local_model_preflight_stays_on_selected_endpoint(benchmark, monkeypatch, tmp_path, redirect):
+    netrc_file = tmp_path / 'netrc'
+    netrc_file.write_text('machine 127.0.0.1 login Synthetic-user password Synthetic-password\n')
+    netrc_file.chmod(0o600)
+    monkeypatch.setenv('NETRC', str(netrc_file))
+    for name in ('HTTP_PROXY', 'http_proxy'):
+        monkeypatch.setenv(name, 'http://proxy.invalid:8989')
+    for name in ('NO_PROXY', 'no_proxy'):
+        monkeypatch.setenv(name, '')
+    monkeypatch.setattr(benchmark, 'OLLAMA_URL', 'http://127.0.0.1:4242')
+    calls = []
+    tags_url = f'{benchmark.OLLAMA_URL}/api/tags'
+
+    def capture(_adapter, prepared, **options):
+        calls.append((prepared.url, prepared.headers.get('Authorization'), options['proxies']))
+        response = Response()
+        response.url = prepared.url
+        response.request = prepared
+        response.status_code = 302 if redirect and prepared.url == tags_url else 200
+        if response.status_code == 302:
+            response.headers['Location'] = '/redirected-tags'
+        response._content = json.dumps({'models': [{'name': benchmark.PERF_MODEL}]}).encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, 'send', capture)
+
+    assert benchmark._ollama_reachable() is not redirect
+    assert calls == [(tags_url, None, {})]
 
 
 @pytest.mark.parametrize('sample', [None, '', '   '])
