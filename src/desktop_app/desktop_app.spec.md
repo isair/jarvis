@@ -457,7 +457,9 @@ errors, completion and deferred installation callbacks. HTTP responses are
 closed on success, failure and cancellation. After successful installer
 handoff, the downloaded archive is removed while the installer retains its
 separate extracted staging. The restart completes; window close and Escape
-cannot cancel it.
+cannot cancel it. The download dialogue shows installer preparation and then
+the pending restart. The platform installer applies the update after the
+current app exits.
 
 ### Update Flow (Windows/Linux)
 

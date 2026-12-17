@@ -133,6 +133,32 @@ def test_deferred_install_does_not_run_after_cancel(tmp_path, monkeypatch, qapp)
     dialog.deleteLater()
 
 
+@pytest.mark.parametrize('stage,heading,message', [
+    ('downloaded', 'Preparing Update', 'Preparing the installer...'),
+    ('handed off', 'Restarting to Update', 'The installer will run after Jarvis closes.'),
+])
+def test_update_dialog_reports_installation_as_pending(tmp_path, qapp, stage, heading, message):
+    pending = []
+    dialog = update_dialog.UpdateProgressDialog(SimpleNamespace(asset_id=1))
+    try:
+        with (
+            patch.object(update_dialog, 'install_update', return_value=True),
+            patch.object(update_dialog, 'save_installed_asset_id'),
+            patch.object(
+                update_dialog.QTimer,
+                'singleShot',
+                side_effect=lambda delay, callback: pending.append(callback),
+            ),
+        ):
+            dialog._on_completed(str(tmp_path / 'bundle.zip'))
+            if stage == 'handed off':
+                pending.pop(0)()
+            assert dialog.title_label.text() == heading
+            assert dialog.status_label.text() == message
+    finally:
+        dialog.deleteLater()
+
+
 @pytest.mark.parametrize('action', ['close', 'escape'])
 def test_staged_update_finishes_restart_after_handoff(tmp_path, qapp, action):
     pending = []

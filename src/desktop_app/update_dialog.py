@@ -28,6 +28,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from jarvis.debug import debug_log
+
 from .themes import COLORS, JARVIS_THEME_STYLESHEET
 from .updater import (
     DownloadSignals,
@@ -614,13 +616,12 @@ class UpdateProgressDialog(QDialog):
             try:
                 self._pre_install_callback()
             except Exception as e:
-                from jarvis.debug import debug_log
                 debug_log(f"Pre-install callback failed: {e}", "updater")
 
         if self._cancelled:
             return
-        self.title_label.setText("Installing Update")
-        self.status_label.setText("Installing update...")
+        self.title_label.setText("Preparing Update")
+        self.status_label.setText("Preparing the installer...")
         self.progress_bar.setRange(0, 0)
 
         QTimer.singleShot(500, lambda: self._install(Path(path)))
@@ -632,16 +633,17 @@ class UpdateProgressDialog(QDialog):
             self._installer_handoff_complete = True
             self._cleanup_temp_dir()
             save_installed_asset_id(self.release.asset_id)
+            debug_log("Update handed off to installer, restart pending", "updater")
 
-            self.title_label.setText("Update Complete")
-            self.status_label.setText("Update installed! Restarting...")
+            self.title_label.setText("Restarting to Update")
+            self.status_label.setText("The installer will run after Jarvis closes.")
             self.status_label.setStyleSheet(f"color: {COLORS['success']};")
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
 
             QTimer.singleShot(1500, lambda: self.done(QDialog.DialogCode.Accepted))
         else:
-            self._on_error("Installation failed. Please try again or update manually.")
+            self._on_error("Could not prepare the installer. Try again or update manually.")
 
     def _on_error(self, error: str):
         if self._cancelled:
@@ -659,7 +661,6 @@ class UpdateProgressDialog(QDialog):
         if self._installer_handoff_complete:
             return
         if not self._cancelled:
-            from jarvis.debug import debug_log
             debug_log("Update download cancellation requested", "updater")
         self._cancelled = True
         if self.download_worker and self.download_worker.isRunning():
