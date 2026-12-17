@@ -76,10 +76,14 @@ def test_child_failures_are_bounded_and_report_their_category(monkeypatch, worke
 
 
 def test_successful_child_cannot_supply_incomplete_model(tmp_path, monkeypatch):
+    snapshot = complete_model(tmp_path / 'private-snapshot')
+    (snapshot / 'tokenizer.json').unlink()
     monkeypatch.setattr(model_download, '_download_worker', successful_worker, raising=False)
     with pytest.raises(model_download.ModelDownloadError) as failure:
-        model_download._run_download_worker(str(tmp_path), timeout_sec=5)
+        model_download._run_download_worker(str(snapshot), timeout_sec=5)
     assert failure.value.category == 'incomplete'
+    assert 'tokenizer.json' in str(failure.value)
+    assert 'private-snapshot' not in str(failure.value)
 
 
 def test_rate_limit_status_survives_wrapped_cache_error():
@@ -166,7 +170,7 @@ def test_runtime_cpu_recovery_uses_isolated_local_model(tmp_path, monkeypatch):
 
 def test_local_directory_cannot_trigger_tokeniser_download(tmp_path, monkeypatch):
     model = complete_model(tmp_path / 'local')
-    (model / 'tokenizer.json').unlink()
+    (model / 'tokenizer.json').write_bytes(b'')
     import faster_whisper.utils
     def forbidden_download(*args, **kwargs):
         pytest.fail('An incomplete local directory must not access the Hub')
@@ -174,6 +178,8 @@ def test_local_directory_cannot_trigger_tokeniser_download(tmp_path, monkeypatch
     with pytest.raises(model_download.ModelDownloadError) as failure:
         model_download.prepare_faster_whisper_model(str(model))
     assert failure.value.category == 'incomplete'
+    assert 'tokenizer.json' in str(failure.value)
+    assert str(model) not in str(failure.value)
 
 
 def test_local_directory_is_available_with_no_worker(tmp_path, monkeypatch):
@@ -254,7 +260,11 @@ def test_partial_cache_fallback_remains_retryable(tmp_path, monkeypatch):
             pass
     connection = Result()
     model_download._download_worker(connection, 'small')
-    assert connection.value[0:2] == ('error', 'incomplete_download')
+    status, category, detail = connection.value
+    assert (status, category) == ('error', 'incomplete_download')
+    assert all(name in detail for name in ('config.json', 'tokenizer.json', 'vocabulary.*'))
+    assert 'model.bin' not in detail
+    assert str(partial) not in detail
 
 
 @pytest.mark.parametrize('cached', [True, False])
