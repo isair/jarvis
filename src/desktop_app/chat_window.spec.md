@@ -224,7 +224,7 @@ There is exactly one chat: the daemon's single dialogue memory, displayed as a
 text-message thread. There is no session list, no "new session" button, and
 nothing is written to disk, so a fresh app run starts blank (the transcript is
 in-memory and authoritative for the session thereafter; the daemon's hot
-window seeds recent voice turns on first show).
+window seeds recent voice turns once Chat is visible and ready).
 
 ### Rewind
 
@@ -256,11 +256,12 @@ window is created lazily on first open and kept alive for the session
 
 The chat window is usable only while the daemon is running. When the tray
 state is starting, stopping, stopped, or has ended unexpectedly, the input and
-send button are disabled and a local banner explains the state. On daemon
-start/restart, the tray refreshes the window's submit function, hides the
-banner, and re-enables the controls. On daemon stop or unexpected subprocess
-exit, the tray clears the subprocess stdin submit function so the chat window
-cannot write to a dead pipe.
+send button are disabled and a local banner explains the state. In bundled
+mode, the active daemon thread signals readiness when the shared conversation
+can accept text submissions. The tray accepts readiness from its current
+worker while that worker is starting. On start or restart, the tray refreshes the window's
+submit function, hides the banner, and re-enables the controls. The tray
+clears the subprocess stdin submit function on stop or unexpected exit.
 
 ### Theme
 

@@ -357,7 +357,9 @@ class TestDesktopAppChatDispatch:
         tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
         tray.chat_window = None
         tray._chat_submit_fn = None
-        tray.is_listening = True
+        tray._chat_cancel_fn = None
+        tray._chat_control_fn = None
+        tray._chat_daemon_status = "running"
         return tray
 
     def test_on_chat_ipc_line_creates_window_lazily(self, qapp):
@@ -415,7 +417,7 @@ class TestDesktopAppChatDispatch:
     def test_late_ipc_line_creates_unavailable_window_when_daemon_stopped(self, qapp):
         from jarvis.daemon import CHAT_IPC_PREFIX
         tray = self._make_tray()
-        tray.is_listening = False
+        tray._set_chat_daemon_status("stopped")
 
         tray._on_chat_ipc_line(f'{CHAT_IPC_PREFIX}{{"type":"complete","data":"late"}}')
 
@@ -483,7 +485,9 @@ class TestDesktopAppChatDispatch:
         tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
         tray.chat_window = None
         tray._chat_submit_fn = None
-        tray.is_listening = False
+        tray._chat_cancel_fn = None
+        tray._chat_control_fn = None
+        tray._chat_daemon_status = "stopped"
 
         tray.show_chat()
 
@@ -497,8 +501,10 @@ class TestDesktopAppChatDispatch:
         tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
         tray.chat_window = ChatWindow(daemon_available=False)
         tray._chat_submit_fn = lambda text: None
-        tray.is_listening = True
+        tray._chat_cancel_fn = None
+        tray._chat_control_fn = None
 
+        tray._set_chat_daemon_status("running")
         tray.show_chat()
 
         assert tray.chat_window.send_button.isEnabled()
@@ -597,6 +603,8 @@ class TestDesktopAppChatStatus:
         tray.chat_window = ChatWindow()
         tray.chat_window.show()
         tray._chat_submit_fn = lambda text: None
+        tray._chat_cancel_fn = None
+        tray._chat_control_fn = None
 
         tray._set_chat_daemon_status("crashed")
         qapp.processEvents()

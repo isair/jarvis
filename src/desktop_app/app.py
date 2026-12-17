@@ -1733,6 +1733,8 @@ class DaemonThread(KeepAliveWorker):
     error: Aborted" — #584/#575/#576, same class as #509/#407/#239).
     """
 
+    chat_ready = pyqtSignal()
+
     def __init__(self, log_signals):
         super().__init__()
         self.log_signals = log_signals
@@ -1755,8 +1757,7 @@ class DaemonThread(KeepAliveWorker):
                 self.log_signals.new_log.emit("🚀 Jarvis daemon started\n")
                 self.log_signals.new_log.emit("📋 Initializing daemon components...\n")
 
-                # Run daemon - this should run the main loop
-                daemon_main()
+                daemon_main(on_chat_ready=self.chat_ready.emit)
 
                 from jarvis.daemon import is_stop_requested
                 if is_stop_requested():
@@ -1843,7 +1844,9 @@ class JarvisSystemTray:
         # history window. ``self._chat_submit_fn`` is set when the daemon
         # starts so the window can route queries in subprocess mode.
         self.chat_window = None
+        self._chat_daemon_status = "stopped"
         self._chat_submit_fn = None
+        self._chat_cancel_fn = None
         self._chat_control_fn = None
         self._daemon_stop_expected = False
         self._daemon_stuck = False
@@ -2342,35 +2345,26 @@ class JarvisSystemTray:
 
     def show_chat(self) -> None:
         """Show the text chat window (created lazily on first open)."""
-        if self.chat_window is None:
-            from desktop_app.chat_window import ChatWindow
-            self.chat_window = ChatWindow(
-                submit_fn=self._chat_submit_fn,
-                daemon_available=self.is_listening,
-                cancel_fn=getattr(self, "_chat_cancel_fn", None),
-                control_fn=getattr(self, "_chat_control_fn", None),
-            )
-        else:
-            self.chat_window._submit_fn = self._chat_submit_fn
-            self.chat_window._cancel_fn = getattr(self, "_chat_cancel_fn", None)
-            self.chat_window._control_fn = getattr(self, "_chat_control_fn", None)
-            self.chat_window.set_daemon_status(
-                "running" if self.is_listening else "stopped"
-            )
+        self._ensure_chat_window()
         self.chat_window.show()
         self.chat_window.raise_()
         self.chat_window.activateWindow()
 
-    def _set_chat_daemon_available(self, available: bool) -> None:
-        """Update an existing chat window when the daemon starts or stops."""
-        self._set_chat_daemon_status("running" if available else "stopped")
+    def _ensure_chat_window(self) -> None:
+        if self.chat_window is None:
+            from desktop_app.chat_window import ChatWindow
+
+            self.chat_window = ChatWindow(daemon_available=False)
+            self._set_chat_daemon_status(self._chat_daemon_status)
 
     def _set_chat_daemon_status(self, status: str) -> None:
-        """Update an existing chat window with daemon lifecycle state."""
+        """Retain chat lifecycle state before and after the window opens."""
+        self._chat_daemon_status = status
         if self.chat_window is None:
             return
         self.chat_window._submit_fn = self._chat_submit_fn
-        self.chat_window._control_fn = getattr(self, "_chat_control_fn", None)
+        self.chat_window._cancel_fn = self._chat_cancel_fn
+        self.chat_window._control_fn = self._chat_control_fn
         self.chat_window.set_daemon_status(status)
 
     def _connect_dictation_history(self, retries_left: int = 3) -> None:
@@ -2654,7 +2648,11 @@ class JarvisSystemTray:
                     lambda: self._on_daemon_finished(worker),
                     Qt.ConnectionType.QueuedConnection,
                 )
-                self.daemon_thread.start()
+                worker.chat_ready.connect(
+                    lambda: self._on_daemon_chat_ready(worker),
+                    Qt.ConnectionType.QueuedConnection,
+                )
+                worker.start()
 
                 # Connect dictation engine to history window once daemon is ready
                 QTimer.singleShot(3000, self._connect_dictation_history)
@@ -2714,8 +2712,8 @@ class JarvisSystemTray:
                         # window resets instead of hanging in the thinking
                         # state forever waiting for a reply that won't come.
                         debug_log(f"chat stdin submit failed: {exc}", "desktop")
-                        if self.chat_window is not None:
-                            self.chat_window.set_daemon_status("crashed")
+                        if self.chat_window is not None and self.daemon_process is _proc:
+                            self._set_chat_daemon_status("crashed")
                             self.chat_window.signals.completed.emit(None)
 
                 def _cancel_chat_subprocess() -> None:
@@ -2757,13 +2755,7 @@ class JarvisSystemTray:
                 self._chat_submit_fn = _submit_chat_subprocess
                 self._chat_cancel_fn = _cancel_chat_subprocess
                 self._chat_control_fn = _control_chat_subprocess
-                # If the chat window already exists (daemon restarted while
-                # the window was open), refresh its submit fn so it doesn't
-                # keep writing to the old (dead) subprocess stdin.
-                if self.chat_window is not None:
-                    self.chat_window._submit_fn = self._chat_submit_fn
-                    self.chat_window._cancel_fn = self._chat_cancel_fn
-                    self.chat_window.set_daemon_status("running")
+                self._set_chat_daemon_status("running")
 
                 # Start log reader thread
                 log_thread = threading.Thread(
@@ -2778,7 +2770,6 @@ class JarvisSystemTray:
             self.toggle_action.setText("⏻ Turn Off")
             self.status_action.setText("🟢 Status: Listening")
             self.update_icon()
-            self._set_chat_daemon_status("running")
 
             self.tray_icon.showMessage(
                 "Jarvis Started",
@@ -2800,6 +2791,17 @@ class JarvisSystemTray:
                 QSystemTrayIcon.MessageIcon.Critical,
                 3000
             )
+
+    def _on_daemon_chat_ready(self, worker: DaemonThread) -> None:
+        """Enable bundled Chat once its owning daemon can handle queries."""
+        if (
+            worker is self.daemon_thread
+            and not worker.isFinished()
+            and self._chat_daemon_status == "starting"
+            and not self._daemon_stop_expected
+        ):
+            self._set_chat_daemon_status("running")
+            debug_log("bundled chat is ready", "desktop")
 
     def _on_daemon_finished(self, worker: DaemonThread) -> None:
         """Retire the owning worker without disturbing a replacement runtime."""
@@ -2883,13 +2885,7 @@ class JarvisSystemTray:
         Creates the chat window lazily (safe on the GUI thread) and forwards
         the line to ``ChatWindow.process_ipc_line`` for parsing + signal emit.
         """
-        if self.chat_window is None:
-            from desktop_app.chat_window import ChatWindow
-            self.chat_window = ChatWindow(
-                submit_fn=self._chat_submit_fn,
-                daemon_available=self.is_listening,
-                cancel_fn=getattr(self, "_chat_cancel_fn", None),
-            )
+        self._ensure_chat_window()
         self.chat_window.process_ipc_line(line)
 
     def stop_daemon(

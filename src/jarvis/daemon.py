@@ -25,7 +25,7 @@ from .utils.console import configure_utf8_streams
 if sys.platform == 'win32' and not getattr(sys, 'frozen', False):
     configure_utf8_streams(sys)
 
-from typing import Optional
+from typing import Callable, Optional
 
 from .config import load_settings
 from .memory.db import Database
@@ -853,7 +853,11 @@ def _check_and_update_diary(
         _notify("complete", False)
 
 
-def main(smoke_test: bool = False) -> None:
+def main(
+    smoke_test: bool = False,
+    *,
+    on_chat_ready: Callable[[], None] | None = None,
+) -> None:
     """Main daemon entry point.
 
     The per-user OS lock covers initialisation, the event loop and cleanup.
@@ -863,6 +867,8 @@ def main(smoke_test: bool = False) -> None:
         smoke_test: If True, initialise all components, print a success
             marker, and return without entering the main event loop.
             Used by CI smoke tests to verify the build is not broken.
+        on_chat_ready: Optional in-process notification when the daemon
+            can accept text submissions against its shared conversation.
     """
     global _global_voice_listener
     from .daemon_lock import acquire_daemon_lock, lock_holder_pid, release_daemon_lock
@@ -880,13 +886,17 @@ def main(smoke_test: bool = False) -> None:
             raise RuntimeError("Another Jarvis daemon is already running; smoke initialisation was not performed")
         return
     try:
-        _run_daemon(smoke_test)
+        _run_daemon(smoke_test, on_chat_ready=on_chat_ready)
     finally:
         _global_voice_listener = None
         release_daemon_lock(lock)
 
 
-def _run_daemon(smoke_test: bool = False) -> None:
+def _run_daemon(
+    smoke_test: bool = False,
+    *,
+    on_chat_ready: Callable[[], None] | None = None,
+) -> None:
     """Initialise and run the daemon while holding its single-instance lock."""
     global _global_dialogue_memory, _global_stop_requested, _global_tts_engine, _global_dictation_engine
     global _global_task_manager
@@ -1263,6 +1273,9 @@ def _run_daemon(smoke_test: bool = False) -> None:
         stdin_thread.start()
 
     try:
+        if on_chat_ready is not None and not is_stop_requested():
+            on_chat_ready()
+
         # Main daemon loop
         while not _global_stop_requested:
             time.sleep(1.0)

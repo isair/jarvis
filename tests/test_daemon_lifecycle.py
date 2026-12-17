@@ -1,6 +1,6 @@
 """Desktop daemon ownership during shutdown and queued completion."""
 import time
-from threading import Thread
+from threading import Event, Thread
 from unittest.mock import MagicMock
 
 import pytest
@@ -146,3 +146,103 @@ def test_queued_qthread_completion_preserves_live_replacement(tray, monkeypatch,
     assert tray.daemon_thread is None
     assert not tray.is_listening
     tray._set_chat_daemon_status.assert_called_with("crashed")
+
+
+@pytest.fixture
+def bundled_chat(tray, monkeypatch, qapp):
+    from types import MethodType
+
+    tray.daemon_thread = None
+    tray.is_listening = False
+    tray.chat_window = None
+    tray._chat_daemon_status = "stopped"
+    tray._chat_cancel_fn = None
+    tray._chat_control_fn = None
+    tray._sync_voice_pause_controls = MagicMock()
+    tray._set_chat_daemon_status = MethodType(app_mod.JarvisSystemTray._set_chat_daemon_status, tray)
+    workers = []
+
+    class ControlledDaemon(app_mod.DaemonThread):
+        def __init__(self, signals):
+            super().__init__(signals)
+            self.ready_gate = Event()
+            self.ready_sent = Event()
+            self.finish_gate = Event()
+            workers.append(self)
+
+        def run(self):
+            if self.ready_gate.wait(5):
+                self.chat_ready.emit()
+                self.ready_sent.set()
+                self.finish_gate.wait(5)
+
+    monkeypatch.setattr(app_mod, "DaemonThread", ControlledDaemon)
+    monkeypatch.setattr(app_mod.QTimer, "singleShot", lambda *args: None)
+    yield tray
+    for worker in workers:
+        worker.ready_gate.set()
+        worker.finish_gate.set()
+        assert worker.wait(5000)
+    qapp.processEvents()
+    if tray.chat_window is not None:
+        tray.chat_window.close()
+
+
+def test_bundled_chat_follows_current_conversation_readiness(bundled_chat, qapp, monkeypatch):
+    hot_window = [{"role": "user", "content": "Turn from the previous daemon"}]
+    monkeypatch.setattr("desktop_app.chat_window.get_hot_window_messages", lambda: hot_window)
+    tray = bundled_chat
+    tray.start_daemon()
+    tray.show_chat()
+    window = tray.chat_window
+    assert not window.input_widget.isEnabled(), "Chat accepted input before its conversation existed"
+    assert "starting" in window._status_label.text().lower()
+    assert "Turn from the previous daemon" not in window.transcript_text()
+
+    hot_window[:] = [{"role": "user", "content": "Turn from the current daemon"}]
+    worker = tray.daemon_thread
+    worker.ready_gate.set()
+    assert worker.ready_sent.wait(5)
+    qapp.processEvents()
+    assert window.input_widget.isEnabled(), "Chat remained unavailable after initialisation"
+    assert "Turn from the current daemon" in window.transcript_text()
+    tray.show_chat()
+    assert window.transcript_text().count("Turn from the current daemon") == 1
+
+
+def test_bundled_chat_keeps_stop_status_when_readiness_arrives(bundled_chat, qapp):
+    tray = bundled_chat
+    tray.start_daemon()
+    worker = tray.daemon_thread
+    worker.ready_gate.set()
+    assert worker.ready_sent.wait(5)
+
+    tray._daemon_stop_expected = True
+    tray._set_chat_daemon_status("stopping")
+    qapp.processEvents()
+    tray.show_chat()
+    assert not tray.chat_window.input_widget.isEnabled(), "Reopening Chat bypassed the Stop status"
+    assert "stopping" in tray.chat_window._status_label.text().lower()
+
+
+def test_old_bundled_conversation_cannot_enable_chat_for_replacement(bundled_chat, qapp):
+    tray = bundled_chat
+    tray.start_daemon()
+    first = tray.daemon_thread
+    first.ready_gate.set()
+    assert first.ready_sent.wait(5)
+    first.finish_gate.set()
+    assert first.wait(5000)
+
+    # Qt has not delivered the old worker's readiness or completion yet.
+    tray.start_daemon()
+    second = tray.daemon_thread
+    qapp.processEvents()
+    tray.show_chat()
+    assert second is not first
+    assert not tray.chat_window.input_widget.isEnabled(), "The old worker enabled Chat for its replacement"
+
+    second.ready_gate.set()
+    assert second.ready_sent.wait(5)
+    qapp.processEvents()
+    assert tray.chat_window.input_widget.isEnabled()
