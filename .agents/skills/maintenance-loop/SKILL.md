@@ -156,10 +156,10 @@ draft and passing tests are intermediate results. Close out the item with
 its verified user outcome or an explicit disposition before choosing the
 next one.
 
-Refresh usage and live state before continuing. Stop when no authorised
-action can advance the selected work, the user's usage gate is reached, or
-the user stops or redirects the loop. Report the concrete blocker and what
-clears it. Keep the outcome, outstanding work and scope in the checkpoint.
+Refresh usage and live state before continuing. Stop when no remaining
+authorised work can advance, the user's usage gate is reached, or the user
+stops or redirects the loop. Report the concrete blocker and what clears it.
+Keep the outcome, outstanding work and scope in the checkpoint.
 
 For scheduled wakes, stay quiet on unchanged or non-actionable state. Notify
 only meaningful progress, completion, failure or a required decision using the
