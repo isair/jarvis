@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from jarvis import daemon
 from jarvis.tools import registry
+from jarvis.tools.builtin import timer
 
 
 @pytest.mark.unit
@@ -28,6 +29,14 @@ def test_restart_without_servers_clears_the_previous_catalogue(
             assert server_name == "fixture"
             return [{"name": "clock", "description": "Look up a synthetic time."}]
 
+    for name in (
+        "_global_cfg", "_global_db", "_global_dialogue_memory", "_global_voice_listener",
+        "_global_tts_engine", "_global_dictation_engine", "_global_task_manager",
+        "_warm_profile_graph_listener",
+    ):
+        monkeypatch.setattr(daemon, name, None)
+    monkeypatch.setattr(daemon, "_global_stop_requested", False)
+    monkeypatch.setattr(timer, "_manager_instance", None)
     monkeypatch.setattr(registry, "_mcp_tools_cache", {})
     monkeypatch.setattr(registry, "_mcp_config_cache", {})
     monkeypatch.setattr(registry, "MCPClient", Client)
@@ -40,13 +49,13 @@ def test_restart_without_servers_clears_the_previous_catalogue(
         enabled=False, stop=lambda: None,
     ))
 
-    daemon._run_daemon(smoke_test=True)
+    daemon.main(smoke_test=True)
     assert "SMOKE_TEST_INIT_OK" in capsys.readouterr().out
     assert list(registry.get_cached_mcp_tools()) == ["fixture__clock"]
     assert registry.is_mcp_cache_initialized()
 
     mock_config.mcps = disabled_config
-    daemon._run_daemon(smoke_test=True)
+    daemon.main(smoke_test=True)
     assert "SMOKE_TEST_INIT_OK" in capsys.readouterr().out
     assert registry.get_cached_mcp_tools() == {}
     assert not registry.is_mcp_cache_initialized()
