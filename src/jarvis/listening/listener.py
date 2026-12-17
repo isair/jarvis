@@ -1969,16 +1969,25 @@ class VoiceListener(threading.Thread):
                 print("  ❌ MLX Whisper not available. Install with: pip install mlx-whisper", flush=True)
                 return
 
-            self._mlx_model_repo = _get_mlx_model_repo(model_name)
+            repo = _get_mlx_model_repo(model_name)
+            self._mlx_model_repo = repo
             print(f"🎤 Preparing Whisper '{model_name}' (Apple Silicon GPU)...", flush=True)
 
             max_retries = 4
             for attempt in range(max_retries + 1):
+                if self._should_stop:
+                    return
                 try:
                     from .model_download import prepare_mlx_model
                     # Use the same local path for warmup and subsequent transcriptions
                     # so mlx-whisper reuses its in-memory model cache.
-                    self._mlx_model_repo = prepare_mlx_model(_get_mlx_model_repo(model_name))
+                    path = prepare_mlx_model(
+                        repo, stop_requested=lambda: self._should_stop,
+                    )
+                    if self._should_stop:
+                        debug_log("listener stopped after MLX model preparation", "voice")
+                        return
+                    self._mlx_model_repo = path
                     # Pre-load the model by doing a warmup transcription.
                     # Use low-amplitude noise (not silence) so the decoder actually runs —
                     # silent audio trips the no-speech short-circuit and leaves the decode
@@ -1993,9 +2002,15 @@ class VoiceListener(threading.Thread):
                         )
                         debug_log(f"MLX Whisper model pre-loaded: repo={self._mlx_model_repo}", "voice")
 
+                    if self._should_stop:
+                        debug_log("listener stopped during MLX warmup", "voice")
+                        return
                     print(f"     🎤 MLX Whisper '{model_name}' ready (Apple Silicon GPU)", flush=True)
                     break
                 except Exception as e:
+                    if self._should_stop:
+                        debug_log("listener stopped before handling an MLX startup failure", "voice")
+                        return
                     error_str = str(e).lower()
                     is_rate_limited = (
                         any(x in error_str for x in ["429", "too many requests", "rate limit"])

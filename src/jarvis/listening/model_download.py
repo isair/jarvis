@@ -1,9 +1,11 @@
 """Prepare local Whisper files before GPU model initialisation."""
 
+from collections.abc import Callable
+
 from jarvis.debug import debug_log
 
 
-def prepare_mlx_model(repo: str) -> str:
+def prepare_mlx_model(repo: str, *, stop_requested: Callable[[], bool] | None = None) -> str:
     """Use the Hub cache and native byte progress, without its file-count bar."""
     from huggingface_hub import snapshot_download
     from tqdm.auto import tqdm
@@ -16,7 +18,8 @@ def prepare_mlx_model(repo: str) -> str:
     print("📥 Checking Whisper model files (first run may download a large model)...", flush=True)
     path = snapshot_download(repo_id=repo, tqdm_class=FileCounter)
     debug_log(f"Whisper model files available: {path}", "voice")
-    print("🎤 Loading Whisper into memory and warming up speech recognition...", flush=True)
+    if stop_requested is None or not stop_requested():
+        print("🎤 Loading Whisper into memory and warming up speech recognition...", flush=True)
     return path
 
 
