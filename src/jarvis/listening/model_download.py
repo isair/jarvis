@@ -1,5 +1,6 @@
 """Prepare local Whisper files before GPU model initialisation."""
 
+from jarvis.config import is_explicit_relative_model_path
 from jarvis.debug import debug_log
 
 
@@ -180,11 +181,18 @@ def prepare_faster_whisper_model(model_name: str) -> str:
     from pathlib import Path
 
     path = Path(model_name)
-    if path.is_dir():
+    explicit_path = bool(path.anchor) or is_explicit_relative_model_path(model_name)
+    try:
+        is_directory = path.is_dir()
+    except OSError:
+        if explicit_path:
+            raise ModelDownloadError('cache_access', 'configured local model directory could not be checked') from None
+        raise
+    if is_directory:
         if _complete_faster_whisper_model(model_name):
             return model_name
         raise ModelDownloadError('incomplete', 'local model directory is missing required files')
-    if path.anchor or model_name.startswith(('./', '../', '.\\', '..\\')):
+    if explicit_path:
         raise ModelDownloadError('incomplete', 'configured local model directory is unavailable')
 
     from faster_whisper.utils import download_model

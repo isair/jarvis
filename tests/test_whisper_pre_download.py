@@ -203,6 +203,57 @@ def test_unusable_explicit_local_model_path_stays_local(tmp_path, monkeypatch, e
         assert path.read_bytes() == b"owned fixture"
 
 
+def test_loading_settings_preserves_explicit_relative_model_intent(tmp_path, monkeypatch):
+    import json
+    import faster_whisper.utils
+    from jarvis.config import load_settings
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "small").write_bytes(b"owned fixture")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"_config_version": 3, "whisper_model": "./small"}))
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(config))
+
+    def unexpected_hub_lookup(*args, **kwargs):
+        pytest.fail("A configured explicit model file reached the Hub resolver")
+
+    monkeypatch.setattr(faster_whisper.utils, "download_model", unexpected_hub_lookup)
+    monkeypatch.setattr(model_download, "_run_download_worker", unexpected_hub_lookup)
+
+    with pytest.raises(model_download.ModelDownloadError) as failure:
+        model_download.prepare_faster_whisper_model(load_settings().whisper_model)
+
+    assert failure.value.category == "incomplete"
+    assert (tmp_path / "small").read_bytes() == b"owned fixture"
+
+
+def test_explicit_local_model_access_failure_protects_the_path(tmp_path, monkeypatch):
+    import errno
+    import faster_whisper.utils
+
+    path = tmp_path / "private-directory"
+    is_dir = Path.is_dir
+
+    def deny_owned_directory(candidate):
+        if candidate == path:
+            raise PermissionError(errno.EACCES, "Owned fixture access denied", str(path))
+        return is_dir(candidate)
+
+    def unexpected_hub_lookup(*args, **kwargs):
+        pytest.fail("A denied explicit local model directory reached the Hub resolver")
+
+    monkeypatch.setattr(Path, "is_dir", deny_owned_directory)
+    monkeypatch.setattr(faster_whisper.utils, "download_model", unexpected_hub_lookup)
+    monkeypatch.setattr(model_download, "_run_download_worker", unexpected_hub_lookup)
+
+    with pytest.raises(model_download.ModelDownloadError) as failure:
+        model_download.prepare_faster_whisper_model(str(path))
+
+    assert failure.value.category == "cache_access"
+    assert "local model directory" in str(failure.value)
+    assert str(path) not in str(failure.value)
+
+
 def test_local_directory_is_available_with_no_worker(tmp_path, monkeypatch):
     model = complete_model(tmp_path / 'local')
     def forbidden_worker(*args, **kwargs):
