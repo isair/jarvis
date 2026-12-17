@@ -67,9 +67,13 @@ resident for the daemon's lifetime.
 
 ## Public surface
 
-- `MCPClient.list_tools(server_name)` — returns a list of tool dicts.
-  Routes through the persistent runtime so discovery and the first
-  invocation share a session.
+- `MCPClient.list_tools(server_name)` returns the complete tool catalogue
+  as a list of tool dicts. Discovery follows the server's opaque continuation
+  cursors in order within the same persistent session that handles invocation.
+  One timeout covers the whole discovery request. A repeated cursor, timeout
+  or page failure fails discovery for that server before publishing its tools.
+  `list_tools_async` uses the same pagination and timeout policy in a one-shot
+  session.
 - `MCPClient.invoke_tool(server_name, tool_name, arguments)` — returns
   the standard MCP response dict. Raises `MCPServerSessionError` if
   the runtime cannot keep a session alive after one retry.
@@ -97,7 +101,7 @@ Each server entry in `config.mcps` is a dict consumed by
 | Key | Type | Default | Effect |
 |-----|------|---------|--------|
 | `idle_timeout_sec` | float \| null | null | If set, the worker self-terminates after that many seconds with an empty queue. Stateful servers (browser automation) must leave this unset. |
-| `timeout_sec` | float \| null | 120 (`_DEFAULT_INVOKE_TIMEOUT_SEC`) | Bounds a single `call_tool` round trip and `list_tools` discovery. Servers whose tools legitimately run long (e.g. delegating a task to an external CLI agent) should raise this; a bare `concurrent.futures.TimeoutError` propagates on expiry. Non-finite or non-positive values fall back to the default. |
+| `timeout_sec` | float \| null | 120 (`_DEFAULT_INVOKE_TIMEOUT_SEC`) | Bounds a single `call_tool` round trip or a full `list_tools` discovery. Servers whose tools legitimately run long (e.g. delegating a task to an external CLI agent) should raise this; a bare `concurrent.futures.TimeoutError` propagates on expiry. Non-finite or non-positive values fall back to the default. |
 
 ### Server environment and executable lookup
 

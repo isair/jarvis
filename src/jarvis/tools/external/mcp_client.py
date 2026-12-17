@@ -17,6 +17,25 @@ import shlex as _shlex
 import sys as _sys
 
 
+async def _list_tool_pages(session: ClientSession) -> Any:
+    """Collect the server's tool catalogue in its current session."""
+    first = await session.list_tools()
+    cursor = getattr(first, "nextCursor", None)
+    if cursor is None:
+        return first
+
+    tools = list(first.tools)
+    seen_cursors: set[str] = set()
+    while cursor is not None:
+        if cursor in seen_cursors:
+            raise RuntimeError("MCP tool discovery received a repeated pagination cursor")
+        seen_cursors.add(cursor)
+        page = await session.list_tools(cursor=cursor)
+        tools.extend(page.tools)
+        cursor = page.nextCursor
+    return first.model_copy(update={"tools": tools, "nextCursor": None})
+
+
 class MCPServerSessionError(RuntimeError):
     """Raised when a stateful MCP server's session has been lost.
 
@@ -211,8 +230,11 @@ class MCPClient:
                     pass
 
     async def list_tools_async(self, server_name: str) -> List[Dict[str, Any]]:
+        from .mcp_runtime import _resolve_invoke_timeout
+
         async with self._session(server_name) as session:
-            tools_result = await session.list_tools()
+            timeout = _resolve_invoke_timeout(self.server_configs[server_name])
+            tools_result = await asyncio.wait_for(_list_tool_pages(session), timeout)
             # Extract tools from the ListToolsResult object
             tools_list = getattr(tools_result, "tools", tools_result) if hasattr(tools_result, "tools") else tools_result
             
