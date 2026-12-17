@@ -424,3 +424,19 @@ Get API key at [composio.dev](https://composio.dev)
 **Jarvis keeps deflecting on questions it answered before** - small models can record their own past failures into the diary, which then primes future sessions to repeat them. New writes are scrubbed automatically; to clean historical entries, open the Memory Viewer, switch to the Diary tab, and click **Clean up deflection narration** in the sidebar Maintenance section. Only sentences that narrate the assistant's failures are removed; the rest of each entry stays.
 
 </details>
+
+### Wake word appears differently in Logs
+
+Say your wake word and a complete request in one utterance. In **Logs**, check
+the `Heard` line for the written form of the wake word. If the whole request is
+transcribed and the name consistently uses another spelling or script, add that
+exact spelling to `wake_aliases`. For example, add `"Джарвис"` when that is how
+your request appears in Logs. Aliases match complete names.
+
+Choose **Open Config Directory** from the tray and edit the active settings
+file. Append the spelling to the existing `wake_aliases` list. If the list is
+absent, copy it from the [example configuration](../examples/config.json)
+before appending your alias. Restart Jarvis and try the complete request again.
+For speech in another language, select a multilingual Whisper model in
+**Settings → Speech Recognition → Model Size** if you are using a model whose
+name ends in `.en`.
