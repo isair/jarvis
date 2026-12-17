@@ -60,6 +60,53 @@ def test_discover_mcp_tools_with_fake_server(discover_servers, names):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("description", [None, "", "Count pending parcels"])
+@pytest.mark.parametrize("strategy", ["keyword", "llm"])
+def test_mcp_description_is_text_for_routing_and_catalogues(
+    monkeypatch, description, strategy,
+):
+    from mcp.types import ListToolsResult, Tool
+    from jarvis.tools.external import mcp_runtime
+    from jarvis.tools.selection import ToolSelectionStrategy, select_tools
+
+    schema = {"type": "object"}
+    result = ListToolsResult(tools=[
+        Tool(name="parcelCount", description=description, inputSchema=schema),
+        Tool(name="openingHours", description="Warehouse opening hours", inputSchema=schema),
+    ])
+
+    class Runtime:
+        def list_tools(self, server_name, config):
+            return result
+
+    monkeypatch.setattr(mcp_runtime, "get_runtime", Runtime)
+    tools, errors = discover_mcp_tools({"fixture": {"command": "fixture"}})
+    assert errors == {}
+
+    class Router:
+        def __init__(self):
+            self.prompts = []
+
+        def direct(self, model, system, prompt, **kwargs):
+            self.prompts.append(prompt)
+            return '{"requested_operation":"count parcels","tools":["fixture__parcelCount"]}'
+
+    router = Router()
+    selected = select_tools(
+        "parcel count", {"stop": registry.BUILTIN_TOOLS["stop"]}, tools,
+        strategy=ToolSelectionStrategy(strategy), llm_backend=router,
+    )
+    assert selected == ["fixture__parcelCount", "stop"]
+
+    expected = "Tool from fixture MCP server" if description is None else description
+    if strategy == "llm":
+        assert f"- fixture__parcelCount: {expected}\n" in router.prompts[0]
+    native = generate_tools_json_schema(["fixture__parcelCount"], tools)[0]["function"]
+    assert native["description"] == expected
+    assert f"fixture__parcelCount: {expected}\n" in generate_tools_description(selected, tools)
+
+
+@pytest.mark.unit
 def test_discover_mcp_tools_handles_server_errors(discover_servers):
     error = RuntimeError('Server failed')
     tools, errors = discover_servers({
