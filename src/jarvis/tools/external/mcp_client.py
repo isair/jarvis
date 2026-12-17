@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import os
 import shutil
 from typing import Any, Dict, Optional, List
@@ -8,6 +7,7 @@ from contextlib import asynccontextmanager
 
 from jarvis.debug import debug_log
 
+from anyio import fail_after
 from mcp import ClientSession  # type: ignore
 from mcp.client.stdio import stdio_client, StdioServerParameters  # type: ignore
 
@@ -234,7 +234,8 @@ class MCPClient:
 
         async with self._session(server_name) as session:
             timeout = _resolve_invoke_timeout(self.server_configs[server_name])
-            tools_result = await asyncio.wait_for(_list_tool_pages(session), timeout)
+            with fail_after(timeout):
+                tools_result = await _list_tool_pages(session)
             # Extract tools from the ListToolsResult object
             tools_list = getattr(tools_result, "tools", tools_result) if hasattr(tools_result, "tools") else tools_result
             
