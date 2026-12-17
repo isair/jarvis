@@ -84,15 +84,27 @@ def test_stale_playback_finish_cannot_end_a_newer_echo_window(playback):
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed', 'error'])
 def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outcome):
-    import time
-    listener, engine = playback
+    from threading import Timer
+    from types import SimpleNamespace
+
+    from jarvis.listening import state_manager
     from jarvis.reply import engine as reply
+
+    listener, engine = playback
+    timers = []
+
+    def defer_timer(_delay, callback):
+        timer = Timer(0, callback)
+        timer.start = lambda: timers.append(timer)
+        return timer
+
+    monkeypatch.setattr(state_manager, 'threading', SimpleNamespace(Timer=defer_timer))
+
     def respond(*args, **kwargs):
         if outcome == 'error':
             raise RuntimeError('Owned reply failure')
         return 'first'
     monkeypatch.setattr(reply, 'run_reply_engine', respond)
-    listener.state_manager.echo_tolerance = 0
     requests = []
     speak = engine.speak
     def submit(*args, **kwargs):
@@ -107,12 +119,20 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     if outcome == 'cancelled':
         requests[0].cancel()
     engine._run()
-    deadline = time.monotonic() + .5
+    window = listener.state_manager
+    state = activity.get_jarvis_state()
+    assert not window.is_hot_window_active()
+    assert state.state is activity.JarvisState.IDLE
+    assert window.was_speech_during_hot_window(0) is (outcome == 'completed')
+
     if outcome == 'completed':
-        while not listener.state_manager.is_hot_window_active() and time.monotonic() < deadline:
-            time.sleep(.001)
-    assert listener.state_manager.is_hot_window_active() is (outcome == 'completed')
-    assert activity.get_jarvis_state().state is activity.JarvisState.IDLE
+        timers.pop(0).run()
+        assert window.is_hot_window_active()
+        assert state.state is activity.JarvisState.LISTENING
+
+        timers.pop(0).run()
+        assert not window.is_hot_window_active()
+        assert state.state is activity.JarvisState.IDLE
 
 
 def test_rejected_acknowledgement_releases_presence_without_a_thinking_tune(playback):
