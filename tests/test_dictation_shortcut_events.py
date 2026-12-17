@@ -225,6 +225,106 @@ def test_double_tap_uses_elapsed_time_despite_system_clock_adjustment(
     assert engine.is_recording is continues
 
 
+def test_two_fast_taps_enter_hands_free_before_capture_worker_starts(timed_shortcut):
+    engine, keyboard, clock, _ = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+
+    for _ in range(2):
+        listener.on_press(trigger)
+        clock['steady'] += 0.1
+        listener.on_release(trigger)
+        clock['steady'] += 0.1
+
+    assert engine.is_recording
+    engine._begin_recording(engine._session)
+    listener.on_press(trigger)
+    assert not engine.is_recording
+
+
+def test_slow_capture_start_cannot_turn_a_hold_and_tap_into_hands_free(timed_shortcut):
+    engine, keyboard, clock, tap = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+    listener.on_press(trigger)
+    clock['steady'] += 0.5
+    engine._begin_recording(engine._session)
+    clock['steady'] += 0.1
+    listener.on_release(trigger)
+    assert not engine.is_recording
+
+    clock['steady'] += 0.1
+    tap()
+    assert not engine.is_recording
+
+
+def test_failed_hands_free_start_does_not_make_the_next_hold_sticky(
+        timed_shortcut, monkeypatch):
+    from jarvis.dictation import dictation_engine
+
+    engine, keyboard, clock, tap = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+    tap()
+    clock['steady'] += 0.1
+
+    def fail_during_open(*args, **kwargs):
+        clock['steady'] += 0.1
+        listener.on_release(trigger)
+        assert engine.is_recording
+        raise OSError('Owned input is unavailable')
+
+    with monkeypatch.context() as effects:
+        effects.setattr(dictation_engine, 'open_input_stream', fail_during_open)
+        listener.on_press(trigger)
+        engine._begin_recording(engine._session)
+    assert not engine.is_recording
+
+    listener.on_press(trigger)
+    engine._begin_recording(engine._session)
+    clock['steady'] += 0.5
+    listener.on_release(trigger)
+    assert not engine.is_recording
+
+
+def test_capture_failure_between_taps_clears_the_pending_gesture(
+        timed_shortcut, monkeypatch):
+    from jarvis.dictation import dictation_engine
+
+    engine, keyboard, clock, tap = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+    tap()
+    clock['steady'] += 0.05
+
+    def fail_to_open(*args, **kwargs):
+        raise OSError('Owned input is unavailable')
+
+    with monkeypatch.context() as effects:
+        effects.setattr(dictation_engine, 'open_input_stream', fail_to_open)
+        listener.on_press(trigger)
+        engine._begin_recording(engine._session)
+        clock['steady'] += 0.05
+        listener.on_release(trigger)
+
+    clock['steady'] += 0.05
+    tap()
+    assert not engine.is_recording
+    clock['steady'] += 0.05
+    tap()
+    assert engine.is_recording
+    listener.on_press(trigger)
+    assert not engine.is_recording
+
+
 def test_restarting_engine_does_not_retain_held_keys(shortcut_factory, listener_factory):
     engine, keyboard = shortcut_factory('ctrl+shift+d')
     listener = listener_factory(engine)

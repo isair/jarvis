@@ -910,6 +910,7 @@ class DictationEngine:
         with self._lock:
             if self._stopped or self._recording:
                 return
+            self._record_start_time = time.monotonic()
             self._recording = True
             self._session += 1
             token = self._session
@@ -929,6 +930,8 @@ class DictationEngine:
             if self._session != token or not self._recording:
                 return False
             self._recording = False
+            self._hands_free = False
+            self._last_hotkey_release_time = None
             return True
 
     def _notify_session(self, token: int, phase: str) -> None:
@@ -966,7 +969,6 @@ class DictationEngine:
             if self._session != token or not self._recording:
                 return
             self._audio_frames = []
-            self._record_start_time = time.monotonic()
 
         debug_log("dictation recording started", "dictation")
 
