@@ -1,4 +1,6 @@
 """Echo timing and follow-up ownership follow actual local speech playback."""
+from threading import Event
+
 import pytest
 from jarvis import activity
 from jarvis.output import tts as speech
@@ -84,9 +86,20 @@ def test_stale_playback_finish_cannot_end_a_newer_echo_window(playback):
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed', 'error'])
 def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outcome):
-    import time
     listener, engine = playback
     from jarvis.reply import engine as reply
+
+    face = activity.get_jarvis_state()
+    listening = Event()
+    publish = face.set_state
+
+    def observe_publication(state):
+        publish(state)
+        if state is activity.JarvisState.LISTENING:
+            listening.set()
+
+    monkeypatch.setattr(face, 'set_state', observe_publication)
+
     def respond(*args, **kwargs):
         if outcome == 'error':
             raise RuntimeError('Owned reply failure')
@@ -107,12 +120,13 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     if outcome == 'cancelled':
         requests[0].cancel()
     engine._run()
-    deadline = time.monotonic() + .5
     if outcome == 'completed':
-        while not listener.state_manager.is_hot_window_active() and time.monotonic() < deadline:
-            time.sleep(.001)
+        assert listening.wait(2), 'Follow-up listening was not published'
+        assert face.state is activity.JarvisState.LISTENING
+    else:
+        assert not listening.is_set()
+        assert face.state is activity.JarvisState.IDLE
     assert listener.state_manager.is_hot_window_active() is (outcome == 'completed')
-    assert activity.get_jarvis_state().state is activity.JarvisState.IDLE
 
 
 def test_rejected_acknowledgement_releases_presence_without_a_thinking_tune(playback):
