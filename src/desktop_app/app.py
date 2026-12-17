@@ -1293,7 +1293,8 @@ class LogViewerWindow(QMainWindow):
     def append_log(self, text: str) -> None:
         """Keep transfer updates in a card and important events in the timeline."""
         for line in clean_log(text).replace('\r', '\n').splitlines():
-            if not line.strip():
+            message = line.lstrip()
+            if not message:
                 continue
             progress = parse_progress(line)
             if progress:
@@ -1323,7 +1324,7 @@ class LogViewerWindow(QMainWindow):
                     self._progress_timer.stop()
                     self.download_card.hide()
                 continue
-            if line.startswith('📥 Checking Whisper model files'):
+            if message.startswith('📥 Checking Whisper model files'):
                 self._downloads.clear()
                 self._download_times.clear()
                 self.download_card.show()
@@ -1334,7 +1335,7 @@ class LogViewerWindow(QMainWindow):
                 self.download_detail.setText(self._progress_detail)
                 self._last_progress_at = time.monotonic()
                 self._progress_timer.start()
-            elif line.startswith('🎤 Loading Whisper into memory'):
+            elif message.startswith('🎤 Loading Whisper into memory'):
                 self._progress_timer.stop()
                 self.download_card.show()
                 self.download_title.setText('🎤 Preparing speech recognition')
@@ -1346,7 +1347,11 @@ class LogViewerWindow(QMainWindow):
                   or line.strip() == '🎙️  Listening! Try:'):
                 self._progress_timer.stop()
                 self.download_card.hide()
-            if any(message in line for message in (
+            whisper_load_failed = message.startswith((
+                '❌ Failed to load Whisper model',
+                '❌ Failed to prepare Whisper model:',
+            ))
+            if whisper_load_failed or any(detail in line for detail in (
                 'Download failed', 'Download error', 'Failed to initialise MLX Whisper',
                 'Daemon exited unexpectedly', 'Daemon stopped',
             )):

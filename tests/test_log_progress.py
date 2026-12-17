@@ -282,3 +282,62 @@ def test_native_xet_byte_progress_reaches_desktop(monkeypatch, tmp_path):
     progress = [parse_progress(line) for line in lines if parse_progress(line)]
     assert progress[-1].percent == 100
     assert '1.00M/1.00M' in progress[-1].detail
+
+
+@pytest.mark.usefixtures('no_network')
+@pytest.mark.parametrize('outcomes', [
+    ('timeout',),
+    ('rate_limit', 'worker_exit'),
+    ('incomplete_download',) * 5,
+])
+def test_faster_whisper_startup_failure_ends_download_progress(qapp, monkeypatch, capsys, outcomes):
+    import time
+    from types import SimpleNamespace
+    import faster_whisper.utils
+    from desktop_app.app import LogViewerWindow
+    from jarvis.listening import model_download
+    from test_whisper_pre_download import listener_for_loading
+
+    listener, voice = listener_for_loading(monkeypatch)
+    clock = SimpleNamespace(**vars(time))
+    clock.sleep = lambda seconds: None
+    monkeypatch.setattr(voice, 'time', clock)
+    remaining = iter(outcomes)
+
+    def no_cached_model(*args, **kwargs):
+        raise FileNotFoundError('Owned cache has no complete model')
+
+    def failed_worker(*args, **kwargs):
+        try:
+            category = next(remaining)
+        except StopIteration:
+            pytest.fail('Unexpected extra model download')
+        print('model.bin: 40%|xxxx| 4M/10M [00:04<00:06, 1MB/s]', flush=True)
+        raise model_download.ModelDownloadError(category, 'Owned startup failure')
+
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', no_cached_model)
+    monkeypatch.setattr(model_download, '_run_download_worker', failed_worker)
+    monkeypatch.setattr(voice, 'WhisperModel', lambda *a, **kw: pytest.fail('Unexpected model load'))
+    listener.run()
+    assert not list(remaining)
+
+    window = LogViewerWindow()
+    try:
+        window.append_log(capsys.readouterr().out)
+        assert 'Owned startup failure' in window.log_display.toPlainText()
+        assert not window._progress_timer.isActive()
+        assert window.download_bar.format() == 'Interrupted'
+    finally:
+        window.close()
+
+
+def test_indented_faster_whisper_preparation_shows_unknown_progress(qapp):
+    from desktop_app.app import LogViewerWindow
+
+    window = LogViewerWindow()
+    try:
+        window.append_log("  📥 Checking Whisper model files (first run may download a large model)...\n")
+        assert not window.download_card.isHidden()
+        assert window.download_bar.maximum() == 0
+    finally:
+        window.close()
