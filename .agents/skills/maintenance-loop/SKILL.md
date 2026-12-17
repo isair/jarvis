@@ -1,9 +1,8 @@
 ---
 name: maintenance-loop
 description: >
-  Run or resume the Jarvis reliability and maintenance loop across open issues
-  and pull requests. Prioritise core product quality, general fixes and
-  simplification, then validate, privately review and merge authorised work.
+  Run or resume Jarvis maintenance across issues and pull requests. Take one
+  user-facing problem at a time from triage through review and authorised delivery.
 ---
 
 # Jarvis maintenance loop
@@ -33,41 +32,44 @@ unqualified features to improve queue counts.
 4. Refresh live GitHub state and `origin/develop`. Treat checkpoint facts as
    leads, not evidence of current heads, checks or issue status.
 
-This skill organises work within the user's current authorisation. It does
-not itself authorise merges, releases, public messages or unrelated work.
-Continue already authorised routine actions without asking again. Keep public
-replies, reviews and closure messages as friendly private drafts for the user
-to send, including thanks to contributors.
+Use the authority already provided for each action. Send explicitly authorised
+reporter replies directly. Keep code reviews and unapproved replies or closure
+messages private. Merging a PR and publishing a release each require their own
+authorisation.
 
-## Sweep issues and pull requests
+## Select one active problem
 
-Use [triage](../triage/SKILL.md) for issue and discussion diagnosis, subject to
-the private-draft boundary above. Fetch the complete open issue and PR queues
-with pagination, including drafts and community contributions. Check threaded
-discussion replies when relevant. Read attachments and logs before diagnosing;
-flag unavailable evidence explicitly.
+Follow the user's current selection of work. Otherwise resume the active item
+in the checkpoint. If there is none, prioritise an existing issue or PR that
+can reach its next user-visible outcome. Review,
+repair or finish that work before starting a new change. Group reports of the
+same defect under one active item and reuse the existing fix.
 
-For every PR, read its full description, diff, linked issues, review threads
-and current checks. Compare it with current `develop` for resolved or
-superseded behaviour, duplicates, overlapping changes, stacked dependencies,
-specification and privacy fit, maintenance cost and core product impact.
-Preserve the source SHA and evidence location. Unchanged evidence packets may
-reuse a documented review; do not claim a new full review or reuse approval
-after a material head or base change.
+Keep one active item and at most one new maintenance PR in flight. Open a draft
+when the active problem needs a change and the path to review and delivery is
+clear. Park unrelated drafts and proposals. When the active item reaches a
+review, approval or evidence gate, finish any remaining authorised work on it.
+Record who or what can unblock it. If the gate cannot be cleared within the
+current scope, leave new drafts on hold. Move to another existing item that
+can advance within that scope. Stop the loop only once the remaining
+authorised work has no actionable next step.
 
-Give each retained issue and PR a reason, next action and readiness or decision
-gate. Useful dispositions are:
+## Triage the selected problem
 
-- Review or repair now.
-- Await contributor evidence or a user decision.
-- Retain an experimental draft with explicit qualification gates.
-- Propose closure as duplicate, superseded or out of scope, with a private draft.
-- Resolved on `develop`, awaiting release and the repository's auto-close flow.
+Use [triage](../triage/SKILL.md) for issue and discussion diagnosis. When a
+queue sweep is requested or needed to find the next item, page through the
+open issues and PRs, including drafts and contributions. Use the inventory to
+select work and identify duplicate or superseded proposals. Do a full review
+for the selected PR. Read its description, diff, linked issues, threads,
+attachments and checks, and compare it with current `develop`. Record any
+unavailable evidence and preserve the pins for subsequent review.
 
-Never treat draft status as readiness or merge unrelated dependencies blindly.
-Keep valid unresolved defects open. Do not release merely to clear issue counts.
+Give the selected reports a clear disposition. Link duplicates to their
+canonical report. Keep valid unresolved symptoms open with the evidence or
+decision needed next. Distinguish a fix waiting on develop from one available
+in a verified release. Apply labels, replies or closures only where authorised.
 
-## Choose and complete the next batch
+## Resolve the active problem
 
 Prefer confirmed core failures and useful fixes or simplifications already
 proposed in PRs over optional features. Assess user impact, confidence in the
@@ -83,7 +85,7 @@ optional or overlapping proposals before spending effort making them mergeable;
 technical repairability alone does not make a feature worth adding. Keep genuine
 core defects actionable while scope decisions are considered.
 
-For each independent change:
+When the active problem needs a change:
 
 1. Establish the reproduction and read related `*.spec.md` files. Use TDD for
    code changes: demonstrate failing observable behaviour before implementing
@@ -103,18 +105,15 @@ For each independent change:
    demonstrating the baseline and improvement, adding a case first if needed.
    Never relax assertions, exclude a supported model or confuse a warmup,
    mocked response or unit pass with live accuracy qualification.
-5. Commit a completed fix before moving to another. Keep independent changes
-   in separate Conventional Commit PRs targeting `develop`. Website-only work
-   uses `docs:` or `chore:`; GitHub Pages deploys only from `main`. Keep each
-   PR title and body accurate for its entire final changeset and attach every
-   created PR using available task tooling.
+5. Commit the completed fix before moving to another item. Use a Conventional
+   Commit PR targeting `develop`, keep its title and body accurate, and attach
+   it to the task. Website-only changes use `docs:` or `chore:`.
 
 ## Review and merge gate
 
 Run [review-pr](../review-pr/SKILL.md) privately after creating a PR and for
-eligible existing PRs. Use [review-pr-ultra](../review-pr-ultra/SKILL.md) when
-the change warrants its deeper review. Keep review outputs as private task
-artifacts; the loop's draft-only boundary overrides offers to post them.
+the active existing PR. Use [review-pr-ultra](../review-pr-ultra/SKILL.md)
+when the change warrants deeper review. Keep the review receipts private.
 
 Merge only within existing user authorisation, after all of these are true:
 
@@ -127,32 +126,40 @@ Merge only within existing user authorisation, after all of these are true:
   SHA. Derive expected checks from the applicable workflows and requirements,
   not just the currently visible rollup. All expected checks and their complete
   workflow runs have finished successfully.
+- Check the repository's live rules for the authenticated merge actor. When
+  the maintainer authorises an otherwise qualified merge without a separate
+  GitHub approval, verify that the account can use the configured maintainer
+  merge path. Keep exact-head checks, private review and relevant evals as
+  merge gates on that path. A platform restriction that still applies gates
+  that PR.
 - Refresh both PR and base immediately before merging. Qualification covers
   the current `develop` base. If the head or base changes, reassess, refresh
   affected tests and review before proceeding. Use an exact-head merge guard.
 
 Verify the resulting merge live. Follow the repository squash-title and issue
-reference conventions. Failed or flaky checks need diagnosis and repair, not
-an unrecorded bypass. A blocked item does not prevent independent eligible work.
+reference conventions. Diagnose failed or flaky checks before retrying.
+Retain the failing runs as evidence.
 
-## Checkpoint, compact and continue
+## Deliver, follow up and checkpoint
 
-After each merge, update and compact the checkpoint with the resulting commit,
-reviewed head and base, private review, tests/evals and CI evidence, queue
-dispositions, held experiments and next actions. Preserve ownership and cleanup
-instructions for active processes. Archive detailed evidence without losing
-links, failed outcomes or decision gates.
+Give linked reporters an authorised reply with the latest verified status.
+When a release is imminent and an earlier reply adds little, reply once with
+the verified delivery status. If a valid symptom remains, keep the report open
+and record the next action. For a ready release, check that the develop batch
+fits the authorised release scope, then use the batching and fast-forward
+rules in `AGENTS.md`. Verify the release and referenced issue closures live.
 
-Then refresh usage and live state and start the next actionable batch in the
-same wake. A merge is a checkpoint, not a stopping condition. Continue until
-there is no eligible work, a required decision blocks all useful progress,
-the usage gate is reached, or the user stops or redirects the work. Record the
-specific stopping reason rather than promising unexecuted background work.
+Record the active issue or PR, tested head and develop, check and review
+receipts, reporter follow-up, release status and the next action or gate.
+Preserve ownership and cleanup instructions for running probes. A prepared
+draft and passing tests are intermediate results. Close out the item with
+its verified user outcome or an explicit disposition before choosing the
+next one.
 
-Release only when authorised, with meaningful batched progress, validation and
-observation time. Avoid multiple routine stable releases in a day. Follow
-`AGENTS.md` for the fast-forward-only release procedure; never rewrite history
-or release unrelated work as routine loop activity.
+Refresh usage and live state before continuing. Stop when no authorised
+action can advance the selected work, the user's usage gate is reached, or
+the user stops or redirects the loop. Report the concrete blocker and what
+clears it. Keep the outcome, outstanding work and scope in the checkpoint.
 
 For scheduled wakes, stay quiet on unchanged or non-actionable state. Notify
 only meaningful progress, completion, failure or a required decision using the
