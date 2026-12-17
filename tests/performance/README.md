@@ -47,3 +47,29 @@ usable runs.
 Unknown callers appear as `other:<qualname>`. Keep `_CALLER_TO_CONTEXT` in
 `timing_recorder.py` aligned with `docs/llm_contexts.md` when contexts change.
 Reports are git-ignored.
+
+## Spoken reply latency
+
+Set `JARVIS_PERF_PIPER_MODEL_PATH` to a local Piper `.onnx` voice with its
+companion `.onnx.json`, and run the optional spoken benchmark.
+
+```bash
+JARVIS_PERF_MODEL=gemma4:e2b JARVIS_PERF_PIPER_MODEL_PATH=/path/to/voice.onnx \
+  python -m pytest tests/performance/test_pipeline_timings.py -m performance -k spoken -s
+```
+
+The timer starts immediately before sending accepted text through the spoken
+reply pipeline. It stops when the virtual output receives its first non-silent
+Piper buffer. It includes reply generation, spoken formatting, synthesis and
+queueing. The benchmark starts the voice engine upfront. Model-server cold
+loads may still affect the first reply. Synthetic English queries use only
+local time and stop tools and start each sample with an empty conversation.
+This is a playback-buffer measurement.
+It excludes microphone capture, transcription and physical output latency.
+
+The `spoken-*.json` report includes the selected chat model, voice basename,
+mean, p50 and p95 of completed samples, plus individual timings and outcomes.
+Empty replies, silent synthesis and failed speech fail the benchmark and keep
+their outcome in the report. Delivery outcomes and response correctness are
+measured by separate benchmarks. The output buffer is drained in memory. The
+benchmark neither opens an audio device nor saves generated audio.

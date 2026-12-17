@@ -152,3 +152,86 @@ def test_report_failure_does_not_hide_original_error(benchmark, monkeypatch, tmp
         assert str(failure) not in output
         assert str(target) not in output
     assert target.read_text() == 'owned marker'
+
+
+@pytest.fixture
+def spoken_sample(benchmark, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from jarvis.output.tts import PiperTTS
+    from jarvis.reply import engine
+
+    voice = tmp_path / 'private-fixture-directory' / 'test-voice.onnx'
+    voice.parent.mkdir()
+    voice.touch()
+    voice.with_suffix('.onnx.json').write_text('{}')
+    answer = 'private benchmark fixture answer'
+    frames = np.ones(50, dtype=np.int16)
+
+    def initialise(speech):
+        speech._sample_rate = 100
+        speech._voice = SimpleNamespace(synthesize=lambda *args: [
+            SimpleNamespace(audio_int16_array=frames),
+        ])
+        return True
+
+    def respond(db, cfg, tts, query, dialogue, *, language, quiet, spoken_output):
+        assert spoken_output and quiet
+        assert language == 'en'
+        assert set(engine.available_builtin_tools(cfg)) == {'getTime', 'stop'}
+        assert cfg.llm_provider == 'ollama'
+        assert cfg.llm_base_url == benchmark.OLLAMA_URL
+        assert cfg.llm_chat_model == benchmark.PERF_MODEL
+        return OllamaBackend(benchmark.OLLAMA_URL).direct(benchmark.PERF_MODEL, 'system', query)
+
+    monkeypatch.setattr(PiperTTS, '_ensure_initialized', initialise)
+    monkeypatch.setattr(engine, 'run_reply_engine', respond)
+    monkeypatch.setattr(OllamaBackend, 'direct', lambda *args, **kwargs: answer)
+    monkeypatch.setenv('EVAL_JUDGE_BASE_URL', 'http://unexpected.invalid')
+    monkeypatch.setenv('EVAL_JUDGE_PROVIDER', 'openai_compatible')
+    monkeypatch.setenv('EVAL_JUDGE_MODEL', 'unexpected-model')
+    return voice, answer, frames
+
+
+def test_spoken_benchmark_reports_time_to_a_non_silent_buffer(benchmark, spoken_sample, monkeypatch, tmp_path):
+    voice, answer, _frames = spoken_sample
+    benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+
+    report = next(benchmark.PERF_REPORT_DIR.glob('spoken-*.json')).read_text()
+    payload = json.loads(report)
+    assert payload['status'] == 'completed'
+    speech = payload['first_audio']
+    assert speech['voice'] == voice.stem
+    assert speech['mean_sec'] > 0
+    assert speech['p50_sec'] > 0
+    assert speech['p95_sec'] > 0
+    assert all(sample['outcome'] == 'completed' and sample['first_audio_sec'] > 0
+               for sample in speech['samples'])
+    assert answer not in report
+    assert str(voice.parent) not in report
+
+
+def test_silent_playback_fails_without_recording_a_latency(benchmark, spoken_sample, monkeypatch, tmp_path):
+    voice, _answer, frames = spoken_sample
+    frames.fill(0)
+    with pytest.raises(AssertionError, match='no audible samples'):
+        benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+
+    payload = json.loads(next(benchmark.PERF_REPORT_DIR.glob('spoken-*.json')).read_text())
+    assert payload['status'] == 'failed'
+    speech = payload['first_audio']
+    assert speech['p50_sec'] is None
+    assert speech['samples'] == [{'outcome': 'silent', 'first_audio_sec': None}]
+
+
+def test_empty_spoken_reply_is_retained_as_a_failed_sample(benchmark, spoken_sample, monkeypatch, tmp_path):
+    voice, _answer, _frames = spoken_sample
+    monkeypatch.setattr(OllamaBackend, 'direct', lambda *args, **kwargs: '')
+    with pytest.raises(AssertionError, match='empty spoken reply'):
+        benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+
+    payload = json.loads(next(benchmark.PERF_REPORT_DIR.glob('spoken-*.json')).read_text())
+    assert payload['status'] == 'failed'
+    assert payload['first_audio']['samples'] == [{'outcome': 'empty_reply', 'first_audio_sec': None}]
