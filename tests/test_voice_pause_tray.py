@@ -163,6 +163,7 @@ def offline_runtime_status(pause_tray, monkeypatch, mock_config, tmp_path):
     monkeypatch.setattr(setup_wizard, "check_ollama_server", lambda: (False, None))
     pause_tray._ollama_runtime_ownership = None
     pause_tray.daemon_process.pid = 123
+    pause_tray.daemon_process.poll = Mock(return_value=None)
     return pause_tray
 
 
@@ -192,7 +193,7 @@ def test_runtime_dialog_refreshes_its_assistant_state_after_collection(offline_r
     tray.voice_pause_action.trigger()
     acknowledge(tray, request_from(tray), True)
     paused_snapshot = replace(tray.collect_runtime_status(), daemon_state="Voice paused")
-    tray.daemon_process = SimpleNamespace(pid=456, stdin=io.StringIO())
+    tray.daemon_process = SimpleNamespace(pid=456, stdin=io.StringIO(), poll=Mock(return_value=None))
     tray._sync_voice_pause_controls()
 
     shown = []
@@ -203,3 +204,40 @@ def test_runtime_dialog_refreshes_its_assistant_state_after_collection(offline_r
     tray._show_runtime_status_dialog(paused_snapshot)
     assert shown[0].daemon_state == "Listening"
     assert shown[0].daemon_pid == 456
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_runtime_dialog_reports_exit_before_the_tray_retires_its_owner(
+    offline_runtime_status, monkeypatch, bundled,
+):
+    from desktop_app import app as app_mod
+
+    tray = offline_runtime_status
+    if bundled:
+        tray.is_bundled = True
+        tray.daemon_process = None
+        tray.daemon_thread = SimpleNamespace(isFinished=Mock(return_value=False))
+        tray._sync_voice_pause_controls()
+        monkeypatch.setattr(daemon, "set_voice_listening_paused", lambda paused: paused)
+        tray.voice_pause_action.trigger()
+    else:
+        tray.voice_pause_action.trigger()
+        acknowledge(tray, request_from(tray), True)
+    snapshot = tray.collect_runtime_status()
+    assert snapshot.daemon_state == "Voice paused"
+    assert snapshot.daemon_pid is not None
+
+    if bundled:
+        tray.daemon_thread.isFinished.return_value = True
+    else:
+        tray.daemon_process.poll.return_value = 1
+
+    shown = []
+    monkeypatch.setattr(
+        app_mod, "RuntimeStatusDialog",
+        lambda current: SimpleNamespace(exec=lambda: shown.append(current)),
+    )
+    tray._show_runtime_status_dialog(snapshot)
+    assert shown[0].daemon_state == "Stopped"
+    assert shown[0].daemon_pid is None
+    assert tray.is_listening  # The periodic tray callback has yet to run.

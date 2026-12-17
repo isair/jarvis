@@ -2196,7 +2196,7 @@ class JarvisSystemTray:
             running_state = "Listening"
 
         state, mode, pid = _runtime_daemon_details(
-            is_listening=self.is_listening,
+            is_listening=self.is_listening and self._daemon_alive(),
             is_bundled=bundled,
             daemon_process=process,
             daemon_thread=worker,
