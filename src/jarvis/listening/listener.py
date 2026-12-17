@@ -1812,8 +1812,6 @@ class VoiceListener(threading.Thread):
 
     def _run(self) -> None:
         """Main voice listening loop."""
-        if self._should_stop:
-            return
         if np is None:
             debug_log("audio processing not available", "voice")
             print("  ❌ Voice listening unavailable because audio processing could not load.", flush=True)
@@ -1821,6 +1819,9 @@ class VoiceListener(threading.Thread):
         if sd is None:
             debug_log("sounddevice not available", "voice")
             print("  ❌ Audio system not available - sounddevice failed to load", flush=True)
+            return
+
+        if self._should_stop:
             return
 
         # Verify PortAudio is working by querying devices (catches Windows DLL issues)
