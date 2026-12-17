@@ -257,6 +257,21 @@ def test_unavailable_input_does_not_record_another_microphone(monkeypatch, capsy
     assert 'Choose an available input in Settings' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize('selected', [None, '0', '1'])
+def test_listener_gives_settings_guidance_when_no_inputs_remain(monkeypatch, capsys, selected):
+    obj = listener()
+    obj.cfg.voice_device = selected
+    monkeypatch.setattr(capture.sd, 'query_devices', lambda: [
+        {'name': 'Speaker', 'max_input_channels': 0},
+    ])
+    monkeypatch.setattr(capture.sd, 'InputStream', lambda **kwargs: pytest.fail('unexpected capture'))
+    obj._start_llm_warmup = lambda: pytest.fail('unexpected model warmup')
+    obj.run()
+    output = capsys.readouterr().out
+    assert 'No microphone found' in output
+    assert 'Jarvis Settings' in output
+
+
 def test_capture_reports_configured_format_error_after_all_retries(monkeypatch):
     def reject(**kwargs):
         raise RuntimeError(f"Unsupported {kwargs['samplerate']} Hz / {kwargs['channels']} channels", -9998)

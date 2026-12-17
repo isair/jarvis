@@ -1833,7 +1833,9 @@ class VoiceListener(threading.Thread):
             input_devices = [d for d in devices if d.get('max_input_channels', 0) > 0]
             debug_log(f"PortAudio initialised: {len(input_devices)} input device(s) found", "voice")
             if not input_devices:
-                print("  ❌ No microphone found. Please connect a microphone.", flush=True)
+                print("  ❌ No microphone found.", flush=True)
+                print("     💡 Connect a microphone and check the selected input in Jarvis Settings.",
+                      flush=True)
                 return
         except Exception as e:
             debug_log(f"PortAudio device query failed: {e}", "voice")
