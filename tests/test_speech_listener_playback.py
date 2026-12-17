@@ -91,6 +91,7 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     from jarvis.reply import engine as reply
 
     listener, engine = playback
+    window = listener.state_manager
     timers = []
 
     def defer_timer(_delay, callback):
@@ -99,6 +100,14 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
         return timer
 
     monkeypatch.setattr(state_manager, 'threading', SimpleNamespace(Timer=defer_timer))
+
+    playback_admission = []
+
+    def observe_start(request, duration):
+        listener.on_playback_started(request, duration)
+        playback_admission.append(window.was_speech_during_hot_window(0))
+
+    engine.set_playback_callbacks(observe_start, listener.on_playback_finished)
 
     def respond(*args, **kwargs):
         if outcome == 'error':
@@ -115,17 +124,18 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     if outcome == 'failed':
         monkeypatch.setattr(engine, '_speak_once', lambda request: False)
     listener._dispatch_query('question', generation=listener._capture_generation, language=None)
-    assert not listener.state_manager.is_hot_window_active()
+    assert not window.was_speech_during_hot_window(0)
     if outcome == 'cancelled':
         requests[0].cancel()
     engine._run()
-    window = listener.state_manager
     state = activity.get_jarvis_state()
+    assert not any(playback_admission)
     assert not window.is_hot_window_active()
     assert state.state is activity.JarvisState.IDLE
     assert window.was_speech_during_hot_window(0) is (outcome == 'completed')
 
     if outcome == 'completed':
+        assert playback_admission
         timers.pop(0).run()
         assert window.is_hot_window_active()
         assert state.state is activity.JarvisState.LISTENING
