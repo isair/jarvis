@@ -98,7 +98,8 @@ File-backed Python and FAISS vector refreshes persist successfully before
 publishing an in-memory replacement or candidate. A failed SQLite write raises
 to the caller, preserves the previous index and releases the writer connection
 for a later retry. Committed diary text remains available to keyword search.
-Temporary SQLite diaries select an independent Python index and keep vector writes in memory.
+The local fallback for `:memory:` diaries is an independent Python index with
+in-memory vector writes.
 
 `has_vector_store` reports availability of sqlite-vss or a local FAISS/Python
 index. Diary saves, summary rewrites and topic optimisation use this capability
