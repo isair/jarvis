@@ -2,8 +2,9 @@
 
 import multiprocessing
 import os
-from pathlib import Path
 import time
+from multiprocessing.process import BaseProcess
+from pathlib import Path
 
 import pytest
 
@@ -81,6 +82,25 @@ def test_ready_result_is_rejected_when_worker_fails_to_exit_cleanly(
     worker, complete_snapshot, no_surviving_worker, monkeypatch,
 ):
     monkeypatch.setattr(model_download, "_download_worker", worker)
+
+    with pytest.raises(model_download.ModelDownloadError) as outcome:
+        model_download._run_download_worker(str(complete_snapshot), timeout_sec=2)
+    assert outcome.value.category == "worker_exit"
+
+
+def test_late_clean_exit_is_rejected_even_when_parent_observes_it_after_resuming(
+    complete_snapshot, no_surviving_worker, monkeypatch,
+):
+    monkeypatch.setenv("JARVIS_TEST_WHISPER_RESULT", "ready")
+    monkeypatch.setenv("JARVIS_TEST_WHISPER_EXIT_DELAY", "2.5")
+    monkeypatch.setattr(model_download, "_download_worker", _slow_clean_worker)
+    original_join = BaseProcess.join
+
+    def join_after_parent_delay(process, timeout=None):
+        # Simulate the parent resuming after both the deadline and the clean exit.
+        return original_join(process, timeout=6)
+
+    monkeypatch.setattr(BaseProcess, "join", join_after_parent_delay)
 
     with pytest.raises(model_download.ModelDownloadError) as outcome:
         model_download._run_download_worker(str(complete_snapshot), timeout_sec=2)
