@@ -86,11 +86,15 @@ def _normalise_response(data: Dict[str, Any]) -> Dict[str, Any]:
                         args = decoded_func.get("arguments")
                         if isinstance(args, str):
                             try:
-                                decoded_func["arguments"] = json.loads(args)
-                            except (json.JSONDecodeError, ValueError):
-                                # Retain malformed data for the reply
-                                # engine to reject without execution.
+                                value = json.loads(args)
+                            except ValueError:
+                                # Preserve malformed data for the caller to reject.
                                 pass
+                            else:
+                                # Keep a string scalar encoded so callers cannot
+                                # mistake its contents for an argument object.
+                                if not isinstance(value, str):
+                                    decoded_func["arguments"] = value
                         decoded_tc["function"] = decoded_func
                     decoded_calls.append(decoded_tc)
                 decoded_msg["tool_calls"] = decoded_calls

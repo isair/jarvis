@@ -39,6 +39,7 @@ def _call(arguments, ident="fixture"):
     pytest.param([["fixture", 2]], id="array"),
     pytest.param([42], id="number"),
     pytest.param([True], id="boolean"),
+    pytest.param(["{}"], id="encoded-string-scalar"),
     pytest.param([{"city": "Paris"}, {"city": "Tokyo"}], id="multiple-calls"),
 ])
 def test_response_roundtrip_preserves_decoded_history_and_encodes_all_calls(post, argument_values):
