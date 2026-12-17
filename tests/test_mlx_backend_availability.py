@@ -101,3 +101,29 @@ def test_concurrent_setup_checks_share_one_native_import(monkeypatch):
         assert first.result(timeout=3) is False
         assert second.result(timeout=3) is False
     assert attempts == ["mlx"]
+
+
+@pytest.mark.parametrize("missing_package", [False, True], ids=["native-failure", "missing-package"])
+def test_source_setup_offers_installation_only_for_a_missing_package(qapp, monkeypatch, missing_package):
+    monkeypatch.setattr(setup_wizard, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(setup_wizard, "check_ffmpeg_installed", lambda: (True, "owned-ffmpeg"))
+
+    def import_mlx():
+        if missing_package:
+            raise ModuleNotFoundError("No module named 'mlx_whisper'", name="mlx_whisper")
+        raise ImportError("Owned fixture: no Metal device available")
+
+    replace_mlx_import(monkeypatch, import_mlx)
+    page = setup_wizard.WhisperSetupPage()
+    try:
+        page._refresh_mlx_status()
+        if missing_package:
+            assert not page.install_mlx_btn.isHidden()
+            assert page.install_mlx_btn.isEnabled()
+            assert "Install MLX Whisper" in page.status_label.text()
+        else:
+            assert page.install_mlx_btn.isHidden()
+            assert "faster-whisper" in page.status_label.text()
+            assert "Install MLX Whisper" not in page.status_label.text()
+    finally:
+        page.close()

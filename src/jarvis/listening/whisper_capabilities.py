@@ -35,6 +35,12 @@ def load_mlx_whisper() -> ModuleType | None:
         return _mlx_backend
 
 
+def mlx_whisper_initialisation_failed() -> bool:
+    """Whether the process needs to restart before it can retry MLX."""
+    with _mlx_import_lock:
+        return _mlx_import_failed
+
+
 def is_faster_whisper_turbo_supported() -> bool:
     """Whether the importable faster-whisper engine supports large-v3-turbo."""
     try:
