@@ -75,6 +75,65 @@ def test_stop_during_command_lookup_prevents_transport_start(monkeypatch, worker
         runtime.shutdown()
 
 
+def test_stop_before_queued_setup_skips_command_lookup(monkeypatch):
+    queued, release_loop, stop = (threading.Event() for _ in range(3))
+    caller_waiting, release_caller = (threading.Event() for _ in range(2))
+    command_lookup = threading.Event()
+    runtime = mcp_runtime._PersistentMCPRuntime()
+    monkeypatch.setattr(mcp_runtime, 'get_runtime', lambda: runtime)
+    client = mcp_client.MCPClient({'owned': {'command': 'owned-command'}})
+    submit = asyncio.run_coroutine_threadsafe
+    discovery_thread = None
+
+    def track_setup(coroutine, loop):
+        future = submit(coroutine, loop)
+        if threading.current_thread() is discovery_thread:
+            queued.set()
+        return future
+
+    def resolve(*args):
+        command_lookup.set()
+        return sys.executable
+
+    def start_transport(*args, **kwargs):
+        raise AssertionError('Owned queued startup entered stdio')
+
+    def stop_requested():
+        if stop.is_set() and threading.current_thread() is discovery_thread:
+            caller_waiting.set()
+            assert release_caller.wait(5), 'Owned discovery caller was not released'
+        return stop.is_set()
+
+    def discover():
+        nonlocal discovery_thread
+        discovery_thread = threading.current_thread()
+        return client.list_tools('owned', stop_requested=stop_requested)
+
+    monkeypatch.setattr(asyncio, 'run_coroutine_threadsafe', track_setup)
+    monkeypatch.setattr(mcp_client, '_resolve_command', resolve)
+    monkeypatch.setattr(mcp_client, 'stdio_client', start_transport)
+    try:
+        runtime._loop.call_soon_threadsafe(release_loop.wait, 5)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            discovery = executor.submit(discover)
+            try:
+                assert queued.wait(3), 'Owned setup was not queued'
+                with runtime._workers_lock:
+                    worker = runtime._workers['owned']
+                stop.set()
+                assert caller_waiting.wait(3)
+                release_loop.set()
+                assert not concurrent.futures.wait([worker._ready], timeout=3).not_done
+            finally:
+                release_loop.set()
+                release_caller.set()
+            with pytest.raises(concurrent.futures.CancelledError):
+                discovery.result(timeout=5)
+        assert not command_lookup.is_set()
+    finally:
+        runtime.shutdown()
+
+
 @pytest.fixture
 def startup_runtime(monkeypatch):
     release = threading.Event()
@@ -283,6 +342,48 @@ def test_discovery_reads_the_result_when_a_poll_expires_as_setup_finishes(
             runtime.list_tools('slow', _cfg('slow'), stop_requested=lambda: False)
     else:
         assert runtime.list_tools('slow', _cfg('slow'), stop_requested=lambda: False) == ('slow', 0)
+
+
+@pytest.mark.parametrize('ready_on_recheck', [False, True])
+def test_discovery_poll_rejects_success_after_the_total_deadline(monkeypatch, ready_on_recheck):
+    timeout = mcp_runtime._DISCOVERY_STOP_POLL_SEC * 2
+    elapsed = 0.0
+    future = concurrent.futures.Future()
+    result = future.result
+
+    def poll(timeout=None):
+        nonlocal elapsed
+        if elapsed == 0:
+            elapsed = mcp_runtime._DISCOVERY_STOP_POLL_SEC * 3
+            if ready_on_recheck:
+                future.set_result('late completion')
+            raise TimeoutError('Owned poll expired')
+        if not future.done():
+            future.set_result('late completion')
+        return result(timeout)
+
+    monkeypatch.setattr(mcp_runtime, 'time', SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(future, 'result', poll)
+    with pytest.raises(TimeoutError):
+        mcp_runtime._wait_for_discovery(future, timeout, lambda: False)
+
+
+def test_discovery_poll_checks_stop_after_collecting_a_completed_result(monkeypatch):
+    future = concurrent.futures.Future()
+    result = future.result
+    stop = threading.Event()
+
+    def poll(timeout=None):
+        if not future.done():
+            future.set_result('completed between polls')
+            raise TimeoutError('Owned poll expired')
+        stop.set()
+        return result(timeout)
+
+    monkeypatch.setattr(future, 'result', poll)
+    timeout = mcp_runtime._DISCOVERY_STOP_POLL_SEC * 2
+    with pytest.raises(concurrent.futures.CancelledError):
+        mcp_runtime._wait_for_discovery(future, timeout, stop.is_set)
 
 
 def test_late_failure_does_not_discard_a_replacement_sessions_state(startup_runtime, monkeypatch):

@@ -69,7 +69,9 @@ def _wait_for_discovery(
         return future.result(timeout=timeout)
     deadline = time.monotonic() + timeout
     while not stop_requested():
-        remaining = max(0.0, deadline - time.monotonic())
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise concurrent.futures.TimeoutError
         interval = min(remaining, _DISCOVERY_STOP_POLL_SEC)
         try:
             result = future.result(timeout=interval)
@@ -79,9 +81,11 @@ def _wait_for_discovery(
             if remaining <= _DISCOVERY_STOP_POLL_SEC:
                 raise
             # The future can finish between an expired poll and this check.
-            if future.done():
-                return future.result()
-            continue
+            if not future.done():
+                continue
+            if time.monotonic() >= deadline:
+                raise
+            result = future.result()
         if not stop_requested():
             return result
         break
@@ -439,6 +443,9 @@ class _ServerWorker:
             return not self.alive or (stop_requested is not None and stop_requested())
 
         try:
+            if startup_cancelled():
+                debug_log("MCP transport startup cancelled before command lookup", "mcp")
+                raise concurrent.futures.CancelledError
             client = MCPClient({self._server_name: self.config})
             connection = client._connect_stdio(self.config, stop_requested=startup_cancelled)
             # Resolve ClientSession through ``mcp_client`` so tests that
