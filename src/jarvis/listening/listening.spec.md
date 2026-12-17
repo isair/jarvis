@@ -580,7 +580,7 @@ If the HuggingFace model cache is corrupted (e.g. from an interrupted download),
 
 ### Rate Limit Retry (HTTP 429)
 
-When HuggingFace returns HTTP 429 (Too Many Requests), both faster-whisper and MLX Whisper backends retry up to 4 times with exponential backoff (2s, 4s, 8s, 16s). Progress messages inform the user of each retry attempt. If all retries are exhausted, the user is advised to wait and restart.
+Both Whisper backends recognise HTTP 429 through a classified download result, a response status in the error chain or a legacy HTTP 429 status line. They retry up to four times with exponential backoff (2s, 4s, 8s, 16s) and report each attempt. If all retries are exhausted, the user is advised to wait and restart.
 
 ## Future: Acoustic Echo Cancellation
 

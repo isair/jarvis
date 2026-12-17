@@ -110,6 +110,71 @@ def listener_for_loading(monkeypatch):
     return listener, module
 
 
+@pytest.mark.parametrize("backend", ["faster-whisper", "mlx"])
+def test_native_model_error_with_429_in_its_path_does_not_back_off(monkeypatch, tmp_path, capsys, backend):
+    from types import SimpleNamespace
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.whisper_backend = backend
+    ready = complete_model(tmp_path / "archive-429")
+    waits = []
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=waits.append,
+    ))
+    monkeypatch.setattr(model_download, "prepare_faster_whisper_model", lambda name: str(ready))
+    monkeypatch.setattr(model_download, "prepare_mlx_model", lambda repo: str(ready))
+
+    def fail_load(*args, **kwargs):
+        raise RuntimeError(f"Unsupported model data in {ready}")
+
+    monkeypatch.setattr(module, "WhisperModel", fail_load)
+    monkeypatch.setattr(module, "MLX_WHISPER_AVAILABLE", True)
+    monkeypatch.setattr(module, "mlx_whisper", SimpleNamespace(transcribe=fail_load), raising=False)
+    listener.run()
+
+    output = capsys.readouterr().out
+    assert "Unsupported model data" in output
+    assert "Rate limited by HuggingFace" not in output
+    assert not waits
+    assert "Listening!" not in output
+
+
+def test_mlx_preparation_retries_a_wrapped_http_429(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+    import requests
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.whisper_backend = "mlx"
+    ready = complete_model(tmp_path / "owned-model")
+    waits = []
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=waits.append,
+    ))
+    monkeypatch.setattr(module, "MLX_WHISPER_AVAILABLE", True)
+    monkeypatch.setattr(module, "mlx_whisper", SimpleNamespace(
+        transcribe=lambda *args, **kwargs: {"text": "owned probe"},
+    ), raising=False)
+    response = requests.Response()
+    response.status_code = 429
+
+    def prepare(repo):
+        if not waits:
+            try:
+                raise requests.HTTPError("Upstream unavailable", response=response)
+            except requests.HTTPError as error:
+                raise RuntimeError("Could not initialise local model cache") from error
+        return str(ready)
+
+    monkeypatch.setattr(model_download, "prepare_mlx_model", prepare)
+    listener.run()
+
+    assert waits == [2]
+    assert "Rate limited by HuggingFace" in capsys.readouterr().out
+    assert listener._mlx_model_repo == str(ready)
+
+
 def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, capsys):
     listener, module = listener_for_loading(monkeypatch)
     def fail_preparation(name):

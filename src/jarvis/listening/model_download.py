@@ -99,6 +99,21 @@ def _download_error_category(error: Exception) -> str:
     return 'download'
 
 
+def is_whisper_rate_limited(error: Exception) -> bool:
+    """Recognise a classified or explicit Hub HTTP 429 failure."""
+    if isinstance(error, ModelDownloadError):
+        return error.category == "rate_limit"
+    category = _download_error_category(error)
+    if category != "download":
+        return category == "rate_limit"
+    # Older adapters may only preserve the HTTP status line.
+    message = str(error).lstrip().casefold()
+    return message == "http 429" or message.startswith((
+        "429 too many requests", "429 client error: too many requests",
+        "http 429 ", "http 429:",
+    ))
+
+
 def _download_worker(connection, model_name: str) -> None:
     """Prepare Hub files in a spawn child without starting audio or the daemon."""
     try:

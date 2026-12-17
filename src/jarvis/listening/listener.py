@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 from . import whisper_capabilities
 from .echo_detection import EchoDetector
-from .model_download import ModelDownloadError
+from .model_download import ModelDownloadError, is_whisper_rate_limited
 from .state_manager import StateManager, ListeningState
 from ..utils.audio_lock import portaudio_lock
 from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input_device
@@ -1996,11 +1996,7 @@ class VoiceListener(threading.Thread):
                     print(f"     🎤 MLX Whisper '{model_name}' ready (Apple Silicon GPU)", flush=True)
                     break
                 except Exception as e:
-                    error_str = str(e).lower()
-                    is_rate_limited = (
-                        any(x in error_str for x in ["429", "too many requests", "rate limit"])
-                        or getattr(getattr(e, "response", None), "status_code", None) == 429
-                    )
+                    is_rate_limited = is_whisper_rate_limited(e)
                     if is_rate_limited and attempt < max_retries:
                         wait = 2 ** (attempt + 1)
                         debug_log(f"rate limited loading MLX Whisper (attempt {attempt + 1}): {e}", "voice")
@@ -2129,13 +2125,7 @@ class VoiceListener(threading.Thread):
                             print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
                             print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
                             continue
-                    # Check for rate limiting (HTTP 429) — check string and response status code
-                    # (HfHubHTTPError may carry the status on .response without "429" in str(e))
-                    is_rate_limited = (
-                        (isinstance(e, ModelDownloadError) and e.category == 'rate_limit')
-                        or any(x in error_str for x in ["429", "too many requests", "rate limit"])
-                        or getattr(getattr(e, "response", None), "status_code", None) == 429
-                    )
+                    is_rate_limited = is_whisper_rate_limited(e)
 
                     incomplete_download = (
                         isinstance(e, ModelDownloadError)
