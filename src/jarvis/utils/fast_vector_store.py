@@ -232,14 +232,11 @@ _faiss_stores_lock = threading.RLock()
 
 
 def get_faiss_vector_store(db_path: str, dimension: int = 768) -> Optional[FAISSVectorStore]:
-    """Share an index only for the same database file and vector dimension."""
-    
-    if not FAISS_AVAILABLE:
+    """Share a file-backed index for a resolved database path and dimension."""
+    if not FAISS_AVAILABLE or str(db_path) == ':memory:':
         return None
-    
+
     try:
-        if str(db_path) == ':memory:':
-            return FAISSVectorStore(db_path, dimension)
         key = (str(Path(db_path).resolve()), dimension)
         with _faiss_stores_lock:
             store = _faiss_stores.get(key)

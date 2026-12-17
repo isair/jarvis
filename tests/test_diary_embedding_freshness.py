@@ -163,3 +163,17 @@ def test_guarded_store_api_requires_a_persistent_diary_source(kind):
     store = kind(':memory:') if kind is PythonVectorStore else kind(':memory:', 2)
     with pytest.raises(ValueError):
         store.add_summary_vector(1, [1., 0.], 'coffee ')
+
+
+def test_in_memory_diary_retrieves_an_embedding_without_a_keyword_match():
+    # A synthetic embedding in the standard local model's format.
+    embedding = [1.0] + [0.0] * 767
+    db = Database(':memory:')
+    try:
+        ident = db.upsert_conversation_summary('2026-01-01', 'The dog is named Oriel.')
+        source = db.get_summary_embedding_text(ident)
+        assert db.upsert_summary_embedding(ident, embedding, source) == ident
+        assert db.search_hybrid('canine', None) == []
+        assert [row['id'] for row in db.search_hybrid('canine', json.dumps(embedding))] == [ident]
+    finally:
+        db.close()
