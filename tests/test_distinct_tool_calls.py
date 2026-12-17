@@ -5,13 +5,16 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
 
 def _call(args):
-    return {'message': {'content': '', 'tool_calls': [{'function': {
-        'name': 'getWeather', 'arguments': args}}]}}
+    return assistant_response("", tool_calls=(ChatToolCall(
+        name="getWeather", arguments=args,
+    ),))
 
 
 def _run(cfg, db, memory, responses, outcome):
@@ -41,7 +44,7 @@ def test_three_distinct_locations_are_all_queried(mock_config, db, dialogue_memo
         locations.append(tool_args['location'])
         return ToolExecutionResult(success=True, reply_text=f"{tool_args['location']}: 15 C")
     responses = [_call({'location': place}) for place in ('London', 'Paris', 'Ankara')]
-    responses.append({'message': {'content': 'All three cities are 15 C.'}})
+    responses.append(assistant_response("All three cities are 15 C."))
     _run(mock_config, db, dialogue_memory, responses, outcome)
     assert locations == ['London', 'Paris', 'Ankara']
 
@@ -56,7 +59,7 @@ def test_identical_operations_reuse_success_or_failure(mock_config, db, dialogue
         return ToolExecutionResult(success=success, reply_text='London: 15 C' if success else None,
                                    error_message=None if success else 'Weather unavailable')
     responses = [_call({'location': 'London'}), _call({'location': 'London'}),
-                 {'message': {'content': 'Weather checked.' if success else 'Weather unavailable.'}}]
+                 assistant_response('Weather checked.' if success else 'Weather unavailable.')]
     _run(mock_config, db, dialogue_memory, responses, outcome)
     assert locations == ['London']
 
@@ -85,15 +88,18 @@ def test_corrected_prerequisite_allows_later_distinct_operation(mock_config, db,
             return ToolExecutionResult(success=False, reply_text='Use ./report.txt to read the report.')
         return ToolExecutionResult(success=True, reply_text='Read report contents.' if tool_args['operation'] == 'read' else 'Deleted report.')
     def file_call(operation):
-        return {'message': {'content': '', 'tool_calls': [{'function': {'name': 'localFiles',
-                'arguments': {'operation': operation, 'path': './report.txt'}}}]}}
-    responses = iter([file_call('read'), file_call('delete'), {'message': {'content': 'Report read and deleted.'}}])
+        return assistant_response("", tool_calls=(ChatToolCall(
+            name="localFiles",
+            arguments={"operation": operation, "path": "./report.txt"},
+        ),))
+    responses = iter([file_call('read'), file_call('delete'), assistant_response('Report read and deleted.')])
     plan = ["localFiles operation='read' path='report.txt'", "localFiles operation='delete' path='report.txt'", 'Reply to user.']
     # Native mode starts with a model call; text mode uses the concrete plan.
     if model == 'gpt-oss:20b':
-        initial = {'message': {'content': '', 'tool_calls': [{'function': {'name': 'localFiles',
-                   'arguments': {'operation': 'read', 'path': 'report.txt'}}}]}}
-        responses = iter([initial, file_call('read'), file_call('delete'), {'message': {'content': 'Report read and deleted.'}}])
+        initial = assistant_response("", tool_calls=(ChatToolCall(
+            name="localFiles", arguments={"operation": "read", "path": "report.txt"},
+        ),))
+        responses = iter([initial, file_call('read'), file_call('delete'), assistant_response('Report read and deleted.')])
     with patch.object(engine, 'run_tool_with_retries', side_effect=outcome), \
             patch.object(engine, 'select_tools', return_value=['localFiles', 'stop']), \
             patch.object(engine, 'plan_query', return_value=plan), \

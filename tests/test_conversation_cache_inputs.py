@@ -3,6 +3,7 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.registry import ToolSpec
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -23,7 +24,7 @@ def reply_context(monkeypatch, mock_config, db, dialogue_memory):
     def chat(cfg, messages, *, tools=None, **kwargs):
         names = [tool['function']['name'] for tool in tools or []]
         names = [name for name in names if name not in {'stop', 'toolSearchTool'}]
-        return {'message': {'content': 'Available: ' + ', '.join(names) if names else 'Reply only'}}
+        return assistant_response('Available: ' + ', '.join(names) if names else 'Reply only')
 
     monkeypatch.setattr(engine, 'chat_with_messages', chat)
     return lambda text: engine.run_reply_engine(db, mock_config, None, text, dialogue_memory)
@@ -104,7 +105,7 @@ def memory_reply_context(monkeypatch, reply_context):
         context = '\n'.join(message.get('content', '') for message in messages if message['role'] == 'system')
         reply = ('Meal memory' if 'MEAL_MEMORY_FIXTURE' in context else
                  'Weather memory' if 'WEATHER_MEMORY_FIXTURE' in context else 'No memory retrieved')
-        return {'message': {'content': reply}}
+        return assistant_response(reply)
 
     monkeypatch.setattr(engine, 'chat_with_messages', chat)
     return reply_context

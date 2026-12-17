@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -39,7 +40,7 @@ def test_followup_entity_survives_native_tool_messages(monkeypatch, mock_config,
     with patch.object(engine, 'select_tools', return_value=['webSearch', 'stop']), \
          patch.object(engine, 'plan_query', side_effect=plan), \
          patch.object(engine, 'run_tool_with_retries', side_effect=run_tool), \
-         patch.object(engine, 'chat_with_messages', return_value={'message': {'content': 'Kokoro and I Am a Cat.'}}):
+         patch.object(engine, 'chat_with_messages', return_value=assistant_response('Kokoro and I Am a Cat.')):
         reply = engine.run_reply_engine(db, mock_config, None, 'What books did he write?', dialogue_memory)
 
     assert reply == 'Kokoro and I Am a Cat.'
@@ -62,7 +63,7 @@ def test_ineligible_messages_cannot_displace_dialogue(mock_config, db, dialogue_
 
     with patch.object(engine, 'select_tools', return_value=['webSearch', 'stop']), \
          patch.object(engine, 'plan_query', side_effect=plan), \
-         patch.object(engine, 'chat_with_messages', return_value={'message': {'content': 'Ursula Le Guin.'}}):
+         patch.object(engine, 'chat_with_messages', return_value=assistant_response('Ursula Le Guin.')):
         assert engine.run_reply_engine(db, mock_config, None, 'Who is the chosen author?', dialogue_memory) == 'Ursula Le Guin.'
     assert contexts == ['user: The chosen author is Ursula Le Guin.']
 
@@ -83,6 +84,6 @@ def test_dialogue_selection_retains_chronology_and_existing_size_bounds(mock_con
 
     with patch.object(engine, 'select_tools', return_value=['webSearch', 'stop']), \
          patch.object(engine, 'plan_query', side_effect=plan), \
-         patch.object(engine, 'chat_with_messages', return_value={'message': {'content': 'Selected.'}}):
+         patch.object(engine, 'chat_with_messages', return_value=assistant_response('Selected.')):
         assert engine.run_reply_engine(db, mock_config, None, 'Which entity were we discussing?', dialogue_memory) == 'Selected.'
     assert contexts == ['\n'.join(expected[-engine._HINT_RECENT_MESSAGES:])]

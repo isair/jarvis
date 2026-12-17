@@ -35,7 +35,7 @@ from . import http
 from .errors import is_timeout_error
 from .streaming import check_stream_deadline, iter_stream_lines
 from .backend import (
-    LLMBackend, ToolsNotSupportedError, response_is_incomplete,
+    ChatResponse, LLMBackend, ToolsNotSupportedError, response_is_incomplete,
     strip_nonstandard_message_fields,
 )
 
@@ -295,7 +295,7 @@ class OpenAICompatibleBackend(LLMBackend):
         extra_options: Optional[Dict[str, Any]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         thinking: bool = False,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[ChatResponse]:
         sanitised = strip_nonstandard_message_fields(messages)
         sanitised = self._encode_tool_call_arguments(sanitised)
         payload: Dict[str, Any] = {
@@ -334,7 +334,8 @@ class OpenAICompatibleBackend(LLMBackend):
                 resp.raise_for_status()
                 data = resp.json()
             if isinstance(data, dict):
-                return _normalise_response(data)
+                normalised = _normalise_response(data)
+                return ChatResponse.from_normalised_data(normalised)
         except requests.exceptions.Timeout:
             print(f"  ⏱️ LLM request timed out (configured timeout: {timeout_sec:g}s)", flush=True)
             return None

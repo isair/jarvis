@@ -6,6 +6,8 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -35,21 +37,21 @@ def _reply(cfg, db, memory, responses):
 @pytest.mark.parametrize('blank', ['', ' \n\t'])
 def test_valid_blank_turn_can_recover_an_answer(reply_config, db, dialogue_memory, blank):
     reply, operations = _reply(reply_config, db, dialogue_memory, [
-        {'message': {'role': 'assistant', 'content': blank}},
-        {'message': {'content': 'Recovered answer.'}},
+        assistant_response(blank),
+        assistant_response('Recovered answer.'),
     ])
     assert reply == 'Recovered answer.'
     assert not operations
 
 
 def test_valid_blank_turn_can_recover_a_tool_operation(reply_config, db, dialogue_memory):
-    call = {'id': 'weather', 'function': {'name': 'getWeather', 'arguments': {'location': 'Ankara'}}}
-    request = ({'message': {'content': 'tool_calls: ' + json.dumps([call])}}
+    call = ChatToolCall(call_id='weather', name='getWeather', arguments={'location': 'Ankara'})
+    request = (assistant_response('tool_calls: ' + json.dumps([call.to_history_dict()]))
                if reply_config.llm_chat_model == 'gemma4:e2b'
-               else {'message': {'content': '', 'tool_calls': [call]}})
+               else assistant_response('', tool_calls=(call,)))
     reply, operations = _reply(reply_config, db, dialogue_memory, [
-        {'message': {'role': 'assistant', 'content': ''}}, request,
-        {'message': {'content': 'Ankara is 24 C.'}},
+        assistant_response(''), request,
+        assistant_response('Ankara is 24 C.'),
     ])
     assert operations == [('getWeather', {'location': 'Ankara'})]
     assert reply == 'Ankara is 24 C.'
@@ -57,8 +59,8 @@ def test_valid_blank_turn_can_recover_a_tool_operation(reply_config, db, dialogu
 
 def test_a_second_empty_turn_cannot_reach_a_third_answer(reply_config, db, dialogue_memory):
     third = 'Third answer must not be delivered.'
-    empty = {'message': {'role': 'assistant', 'content': ''}}
-    reply, operations = _reply(reply_config, db, dialogue_memory, [empty, empty, {'message': {'content': third}}])
+    empty = assistant_response('')
+    reply, operations = _reply(reply_config, db, dialogue_memory, [empty, empty, assistant_response(third)])
     assert reply and reply != third
     assert not operations
 
@@ -67,8 +69,8 @@ def test_recovery_cannot_exceed_the_configured_turn_budget(reply_config, db, dia
     reply_config.agentic_max_turns = 1
     recovered = 'Answer beyond the configured budget.'
     reply, operations = _reply(reply_config, db, dialogue_memory, [
-        {'message': {'role': 'assistant', 'content': ''}},
-        {'message': {'content': recovered}},
+        assistant_response(''),
+        assistant_response(recovered),
     ])
     assert reply and reply != recovered
     assert not operations
@@ -88,8 +90,8 @@ def test_unavailable_or_invalid_responses_are_not_empty_successful_turns(reply_c
 
 def test_thinking_only_continuation_remains_available(reply_config, db, dialogue_memory):
     reply, operations = _reply(reply_config, db, dialogue_memory, [
-        {'message': {'content': '', 'thinking': 'Considering the answer.'}},
-        {'message': {'content': 'Considered answer.'}},
+        assistant_response('', thinking='Considering the answer.'),
+        assistant_response('Considered answer.'),
     ])
     assert reply == 'Considered answer.'
     assert not operations

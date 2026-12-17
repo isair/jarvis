@@ -10,6 +10,7 @@ from evals.query_context_comparison import (
     ComparisonCase, ComparisonResult, prepare_query, score_result, summarise,
     RequestRecorder, comparison_settings, run_case,
 )
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -368,7 +369,7 @@ def test_native_ollama_replay_preserves_native_controls_and_reports(case, model_
             cfg.llm_chat_model, [{'role': 'user', 'content': 'Price?'}],
             extra_options={'max_tokens': 33, 'num_ctx': 8192}, thinking=False,
         )
-    assert response['message']['content'] == handler.response_override['message']['content']
+    assert response.message.content == handler.response_override['message']['content']
     payload = handler.payloads[0]
     assert payload['think'] is False
     assert payload['options']['num_predict'] == 33
@@ -424,7 +425,9 @@ def test_rewrite_control_keeps_its_extraction_prompt_in_both_modes(hot):
     from jarvis.listening.transcript_buffer import TranscriptSegment
     from unittest.mock import Mock, patch
     backend = Mock()
-    backend.chat.return_value = {'message': {'content': '{"directed":true,"query":"check weather","stop":false,"confidence":"high"}'}}
+    backend.chat.return_value = assistant_response(
+        '{"directed":true,"query":"check weather","stop":false,"confidence":"high"}'
+    )
     judge = RewriteBaselineJudge()
     with patch('jarvis.listening.intent_judge.get_llm_backend', return_value=backend):
         result = judge.judge([TranscriptSegment('Jarvis weather', 1, 2)],

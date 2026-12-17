@@ -14,7 +14,7 @@ from typing import Any, Optional, List
 
 from ..debug import debug_log
 from ..utils.redact import scrub_secrets
-from ..llm import get_llm_backend, resolve_model, Tier
+from ..llm import ChatResponse, get_llm_backend, resolve_model, Tier
 from .transcript_buffer import TranscriptSegment
 from .wake_detection import normalise_wake_aliases
 
@@ -476,50 +476,28 @@ Examples:
                 self._last_error_time = time.time()
                 return None
 
-            if not isinstance(resp, dict):
+            if not isinstance(resp, ChatResponse):
                 # ``chat()`` returns ``None`` on transient HTTP errors and
-                # timeouts. Don't back off — voice is high-turn and a single
+                # timeouts. Don't back off; voice is high-turn and a single
                 # 503 must not kill the next 30s of intent judging.
                 self._last_failure_reason = "no response from backend"
                 debug_log(f"intent judge: {self._last_failure_reason}", "voice")
                 return None
 
-            message = resp.get("message")
-            response_text = ""
-            if isinstance(message, dict):
-                content = message.get("content")
-                if isinstance(content, str):
-                    response_text = content
-
+            message = resp.message
+            response_text = message.content if isinstance(message.content, str) else ""
             judgment = self._parse_response(response_text)
 
-            # Reasoning models (e.g. Qwen3.5 / Gemma 4 e2b on LM Studio)
-            # put their thinking in ``reasoning_content`` and the answer in
-            # ``content`` — but the shared token cap can truncate ``content``
-            # mid-JSON (or leave it empty) when the thinking runs long. The
-            # model usually ends its thinking with the full JSON answer, so
-            # recover it from the reasoning text when content did not parse.
-            # The last balanced object wins — the answer comes after any
-            # earlier echoes of the system prompt's JSON example.
-            if judgment is None and isinstance(message, dict):
-                reasoning = message.get("reasoning_content")
-                if isinstance(reasoning, str):
-                    extracted = _extract_json_object(reasoning, last=True)
-                    if extracted:
-                        recovered = self._parse_response(extracted)
-                        if recovered is not None:
-                            judgment = recovered
-                            response_text = extracted
-
-            if judgment is None and not response_text:
-                # Ollama's /api/generate returned ``response``; chat() shape
-                # surfaces content under ``message.content``. Some adapters
-                # may still expose a top-level ``response`` field — accept
-                # it as a fallback rather than reject the call.
-                fallback = resp.get("response")
-                if isinstance(fallback, str):
-                    response_text = fallback
-                    judgment = self._parse_response(response_text)
+            # Reasoning models can put the answer in reasoning metadata when
+            # the final content is empty or truncated. Recover the last
+            # balanced JSON object from the canonical reasoning field.
+            if judgment is None and isinstance(message.reasoning, str):
+                extracted = _extract_json_object(message.reasoning, last=True)
+                if extracted:
+                    recovered = self._parse_response(extracted)
+                    if recovered is not None:
+                        judgment = recovered
+                        response_text = extracted
 
             if judgment:
                 self._last_failure_reason = ""

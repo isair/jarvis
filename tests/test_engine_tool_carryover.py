@@ -10,6 +10,8 @@ import pytest
 from jarvis.memory.conversation import DialogueMemory
 from jarvis.reply.engine import run_reply_engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 
 def _mock_cfg():
@@ -45,29 +47,18 @@ def _mock_cfg():
 @patch("jarvis.reply.engine.plan_query", return_value=[])
 @patch("jarvis.reply.engine.extract_search_params_for_memory", return_value={})
 @patch("jarvis.reply.engine.run_tool_with_retries")
-@patch("jarvis.reply.engine.extract_text_from_response")
 @patch("jarvis.reply.engine.chat_with_messages")
 def test_tool_carryover_makes_prior_result_visible_to_next_turn(
-    mock_chat, mock_extract, mock_tool, _mock_extract, _mock_plan
+    mock_chat, mock_tool, _mock_extract, _mock_plan
 ):
     # Turn 1: model emits webSearch call, then final text.
     mock_tool.return_value = ToolExecutionResult(True, "Justin Bieber is a Canadian singer.")
     mock_chat.side_effect = [
-        # Turn 1a: tool call
-        {"message": {"content": "", "tool_calls": [{
-            "id": "c1", "type": "function",
-            "function": {"name": "webSearch",
-                         "arguments": {"query": "justin bieber"}},
-        }]}},
-        # Turn 1b: final reply
-        {"message": {"content": "He is a Canadian singer."}},
-        # Turn 2a: final reply directly — reuse from prior context
-        {"message": {"content": "His breakout song was Baby."}},
-    ]
-    mock_extract.side_effect = [
-        "",
-        "He is a Canadian singer.",
-        "His breakout song was Baby.",
+        assistant_response("", tool_calls=(ChatToolCall(
+            call_id="c1", name="webSearch", arguments={"query": "justin bieber"},
+        ),)),
+        assistant_response("He is a Canadian singer."),
+        assistant_response("His breakout song was Baby."),
     ]
 
     db = Mock()
@@ -110,10 +101,9 @@ def test_tool_carryover_makes_prior_result_visible_to_next_turn(
 @patch("jarvis.reply.engine.plan_query", return_value=[])
 @patch("jarvis.reply.engine.extract_search_params_for_memory", return_value={})
 @patch("jarvis.reply.engine.run_tool_with_retries")
-@patch("jarvis.reply.engine.extract_text_from_response")
 @patch("jarvis.reply.engine.chat_with_messages")
 def test_stop_signal_clears_tool_carryover(
-    mock_chat, mock_extract, mock_tool, _mock_extract, _mock_plan
+    mock_chat, mock_tool, _mock_extract, _mock_plan
 ):
     """Turn 1 runs a tool; turn 2 receives the stop signal. After turn 2,
     carryover must be empty so the next wake-word turn starts fresh.
@@ -125,20 +115,14 @@ def test_stop_signal_clears_tool_carryover(
         ToolExecutionResult(True, STOP_SIGNAL),
     ]
     mock_chat.side_effect = [
-        # Turn 1a: tool call
-        {"message": {"content": "", "tool_calls": [{
-            "id": "c1", "type": "function",
-            "function": {"name": "webSearch", "arguments": {"query": "bieber"}},
-        }]}},
-        # Turn 1b: final reply
-        {"message": {"content": "He is a Canadian singer."}},
-        # Turn 2: stop tool
-        {"message": {"content": "", "tool_calls": [{
-            "id": "c2", "type": "function",
-            "function": {"name": "stop", "arguments": {}},
-        }]}},
+        assistant_response("", tool_calls=(ChatToolCall(
+            call_id="c1", name="webSearch", arguments={"query": "bieber"},
+        ),)),
+        assistant_response("He is a Canadian singer."),
+        assistant_response("", tool_calls=(ChatToolCall(
+            call_id="c2", name="stop", arguments={},
+        ),)),
     ]
-    mock_extract.side_effect = ["", "He is a Canadian singer.", ""]
 
     db = Mock()
     cfg = _mock_cfg()
@@ -160,10 +144,9 @@ def test_stop_signal_clears_tool_carryover(
 @patch("jarvis.reply.engine.plan_query", return_value=[])
 @patch("jarvis.reply.engine.extract_search_params_for_memory", return_value={})
 @patch("jarvis.reply.engine.run_tool_with_retries")
-@patch("jarvis.reply.engine.extract_text_from_response")
 @patch("jarvis.reply.engine.chat_with_messages")
 def test_tool_carryover_text_tool_mode(
-    mock_chat, mock_extract, mock_tool, _mock_extract, _mock_plan
+    mock_chat, mock_tool, _mock_extract, _mock_plan
 ):
     """Small-model path: tool results come back as role=user with a
     ``tool_name`` tag. Carryover must pick those up too.
@@ -179,17 +162,9 @@ def test_tool_carryover_text_tool_mode(
         "```"
     )
     mock_chat.side_effect = [
-        # Turn 1a: text-tool call emitted inside a markdown fence
-        {"message": {"content": fence_call}},
-        # Turn 1b: final reply
-        {"message": {"content": "Paris is in France."}},
-        # Turn 2: follow-up reply
-        {"message": {"content": "Its population is about 2.1 million."}},
-    ]
-    mock_extract.side_effect = [
-        fence_call,
-        "Paris is in France.",
-        "Its population is about 2.1 million.",
+        assistant_response(fence_call),
+        assistant_response("Paris is in France."),
+        assistant_response("Its population is about 2.1 million."),
     ]
 
     db = Mock()

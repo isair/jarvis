@@ -24,19 +24,16 @@ import pytest
 
 from jarvis.llm.backend import ToolsNotSupportedError
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 
-def _tool_response(tool_name: str) -> dict:
-    return {
-        "message": {
-            "content": "",
-            "tool_calls": [{
-                "id": "c1",
-                "type": "function",
-                "function": {"name": tool_name, "arguments": {"query": "x"}},
-            }],
-        }
-    }
+def _tool_response(tool_name: str):
+    return assistant_response(
+        "", tool_calls=(ChatToolCall(
+            call_id="c1", name=tool_name, arguments={"query": "x"},
+        ),),
+    )
 
 
 def _capture_system(messages) -> str:
@@ -72,7 +69,7 @@ def test_context_block_at_tail_of_system_message(mock_config, db, dialogue_memor
     def fake_chat(*args, **kwargs):
         msgs = kwargs.get("messages") or (args[2] if len(args) > 2 else [])
         captured.append(_capture_system(msgs))
-        return {"message": {"content": "All done."}}
+        return assistant_response("All done.")
 
     with _patched_reply(engine_mod, fake_chat, return_value="Monday, test-ville"):
         engine_mod.run_reply_engine(
@@ -106,7 +103,7 @@ def test_context_computed_once_per_reply_and_identical_across_loop_calls(
         captured.append(_capture_system(msgs))
         if len(captured) == 1:
             return _tool_response("webSearch")
-        return {"message": {"content": "He is a Canadian singer."}}
+        return assistant_response("He is a Canadian singer.")
 
     def fake_live(cfg):
         # Would differ on every call if the engine refetched per loop call.
@@ -158,7 +155,7 @@ def test_context_restored_after_native_to_text_fallback(
         captured.append(_capture_system(msgs))
         if len(captured) == 1:
             raise ToolsNotSupportedError("native tools not supported")
-        return {"message": {"content": "All done."}}
+        return assistant_response("All done.")
 
     with _patched_reply(engine_mod, fake_chat, return_value="Monday, test-ville"):
         engine_mod.run_reply_engine(
@@ -203,7 +200,7 @@ def test_text_query_sees_voice_turns_from_the_shared_memory(
     def fake_chat(*args, **kwargs):
         msgs = kwargs.get("messages") or (args[2] if len(args) > 2 else [])
         captured.append(list(msgs))
-        return {"message": {"content": "Oat milk is already on the list."}}
+        return assistant_response("Oat milk is already on the list.")
 
     with _patched_reply(engine_mod, fake_chat, return_value="Monday, test-ville"):
         engine_mod.run_reply_engine(

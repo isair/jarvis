@@ -18,7 +18,7 @@ from . import http
 from .errors import is_timeout_error
 from .streaming import check_stream_deadline, iter_stream_lines
 from .backend import (
-    LLMBackend, ToolsNotSupportedError, response_is_incomplete,
+    ChatResponse, LLMBackend, ToolsNotSupportedError, response_is_incomplete,
     strip_nonstandard_message_fields,
 )
 
@@ -42,14 +42,12 @@ def check_version(base_url: str, timeout: float = 5.0) -> tuple[bool, str | None
         return False, None
 
 
-def extract_text_from_response(data: Dict[str, Any]) -> Optional[str]:
-    """Extract text from an LLM chat response across known shapes.
+def extract_text_from_response(data: Any) -> Optional[str]:
+    """Extract assistant text from a chat response or recognised wire shape."""
+    if isinstance(data, ChatResponse):
+        content = data.message.content
+        return content if isinstance(content, str) else None
 
-    Handles Ollama's ``message.content`` shape and the OpenAI-style
-    ``choices[0].message.content`` / ``choices[0].text`` fallbacks so
-    callers do not need to special-case responses that come back from
-    OpenAI-compatible runtimes proxied through Ollama.
-    """
     if "message" in data and isinstance(data["message"], dict):
         content = data["message"].get("content")
         if isinstance(content, str):
@@ -251,10 +249,8 @@ class OllamaBackend(LLMBackend):
         extra_options: Optional[Dict[str, Any]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         thinking: bool = False,
-    ) -> Optional[Dict[str, Any]]:
-        """Send an arbitrary messages array to Ollama and return the
-        raw response JSON. Caller is responsible for interpreting
-        assistant content (including JSON / tool calls).
+    ) -> Optional[ChatResponse]:
+        """Send a conversation to Ollama and return Jarvis' chat contract.
 
         Main agentic chat uses ``num_ctx=8192`` so the system prompt
         (tool list + protocol guidance + memory context) does not
@@ -305,7 +301,7 @@ class OllamaBackend(LLMBackend):
                 resp.raise_for_status()
                 data = resp.json()
             if isinstance(data, dict):
-                return data
+                return ChatResponse.from_normalised_data(data)
         except requests.exceptions.Timeout:
             print(f"  ⏱️ LLM request timed out (configured timeout: {timeout_sec:g}s)", flush=True)
             return None

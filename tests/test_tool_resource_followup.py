@@ -6,6 +6,8 @@ import pytest
 from jarvis.reply import engine
 from jarvis.tools.builtin.nutrition import log_meal
 from jarvis.tools.base import ToolContext
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_network")]
 
@@ -43,7 +45,7 @@ def test_digest_does_not_erase_followup_identity(db, mock_config, dialogue_memor
         assert not any(m.get('tool_calls') for m in messages), 'Text-tool history must use the text protocol'
         if messages[-1].get('tool_name') == 'deleteMeal':
             assert 'Recorded tool resources' in messages[0]['content']
-        return {'message': {'content': 'Done.'}}
+        return assistant_response('Done.')
     with patch.object(engine, 'select_tools', return_value=['logMeal','deleteMeal','stop']), \
          patch.object(engine, 'plan_query', side_effect=plan), \
          patch('jarvis.reply.planner.call_llm_direct', side_effect=AssertionError('Concrete IDs need no model')),  \
@@ -117,7 +119,7 @@ def test_native_tool_execution_preserves_identity_for_followup(db, mock_config, 
     monkeypatch.setattr(log_meal, 'call_llm_direct', lambda **kwargs: json.dumps({'description':'Oats'}) if kwargs['system_prompt'] == log_meal.NUTRITION_SYS else '')
     def chat(cfg, messages, **kwargs):
         if messages[-1]['role'] == 'tool':
-            return {'message':{'content':'Done.'}}
+            return assistant_response('Done.')
         if messages[-1]['content'] == 'Log oats':
             name, args = 'logMeal', {'meal':'Oats'}
         else:
@@ -126,7 +128,9 @@ def test_native_tool_execution_preserves_identity_for_followup(db, mock_config, 
             ref = resource_rows[-1]
             assert any(json.dumps([ref],ensure_ascii=False) in m.get('content','') for m in messages)
             name, args = 'deleteMeal', {'id':ref['id']}
-        return {'message':{'content':'','tool_calls':[{'id':name,'type':'function','function':{'name':name,'arguments':args}}]}}
+        return assistant_response('', tool_calls=(ChatToolCall(
+            call_id=name, name=name, arguments=args,
+        ),))
     with patch.object(engine, 'select_tools', return_value=['logMeal','deleteMeal','stop']), \
          patch.object(engine, 'detect_model_size', return_value=ModelSize.LARGE), \
          patch.object(engine, 'plan_query', return_value=[]), \

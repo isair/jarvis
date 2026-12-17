@@ -3,6 +3,8 @@ from unittest.mock import patch
 import pytest
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 
@@ -33,12 +35,13 @@ def run(mock_config,db,memory,tool,responses,*,route=None,success=True,max_turns
 
 
 def prose(text):
-    return {'message':{'role':'assistant','content':text}}
+    return assistant_response(text)
 
 
 def call(tool):
-    return {'message':{'role':'assistant','content':'','tool_calls':[{'id':'followup',
-                     'function':{'name':tool,'arguments':{'query':'supplied input'}}}]}}
+    return assistant_response("", tool_calls=(ChatToolCall(
+        call_id="followup", name=tool, arguments={"query": "supplied input"},
+    ),))
 
 
 @pytest.mark.parametrize('model',['gemma4:e2b','gpt-oss:20b'])

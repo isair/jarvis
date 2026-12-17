@@ -7,12 +7,13 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from llm_response_helpers import assistant_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_network")]
 
 
 def _response(content, **fields):
-    return {"message": {"role": "assistant", "content": content, **fields}}
+    return assistant_response(content, **fields)
 
 
 def _text_call(arguments, shape, call_id="source-call", tool="getWeather"):

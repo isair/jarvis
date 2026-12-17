@@ -12,6 +12,9 @@ from unittest.mock import patch
 
 import pytest
 
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
+
 pytestmark = pytest.mark.unit
 
 
@@ -34,23 +37,13 @@ def isolate_reply_loop(monkeypatch):
 
 
 def _assistant_tool_call(name: str, args: dict, call_id: str = "call_1"):
-    return {
-        "message": {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {"name": name, "arguments": args},
-                }
-            ],
-        }
-    }
+    return assistant_response(
+        "", tool_calls=(ChatToolCall(call_id=call_id, name=name, arguments=args),),
+    )
 
 
 def _assistant_content(text: str):
-    return {"message": {"role": "assistant", "content": text}}
+    return assistant_response(text)
 
 
 def test_loop_merges_toolsearchtool_results_into_allowlist(

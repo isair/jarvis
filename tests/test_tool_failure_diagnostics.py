@@ -6,6 +6,8 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -22,11 +24,12 @@ def test_diagnostics_follow_outcome_across_dispatch_paths(
     mock_config, db, dialogue_memory, capsys, path, reply_text, error_message, reason, success,
 ):
     mock_config.llm_chat_model = 'gpt-oss:20b' if path == 'native' else 'gemma4:e2b'
-    call = {'function': {'name': 'localFiles', 'arguments': {'operation': 'read', 'path': 'report.txt'}}}
-    first = {'message': {'content': 'tool_calls: ' + json.dumps([call])}} if path == 'text' else {
-        'message': {'content': '', 'tool_calls': [call]},
-    }
-    final = {'message': {'content': 'Read access is unavailable.'}}
+    call = ChatToolCall(name='localFiles', arguments={'operation': 'read', 'path': 'report.txt'})
+    first = (
+        assistant_response('tool_calls: ' + json.dumps([call.to_history_dict()]))
+        if path == 'text' else assistant_response('', tool_calls=(call,))
+    )
+    final = assistant_response('Read access is unavailable.')
     received_results = []
     responses = iter([final] if path == 'planner' else [first, final])
     outcome = ToolExecutionResult(success=success, reply_text=reply_text, error_message=error_message)

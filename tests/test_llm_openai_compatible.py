@@ -225,26 +225,42 @@ class TestOpenAICompatibleStreaming:
 
 class TestOpenAICompatibleChat:
     @patch("jarvis.llm.http.post")
-    def test_lifts_choices_message_to_top_level(self, mock_post):
-        """The reply engine reads ``resp['message']['content']``;
-        OpenAI returns ``choices[0].message.content``. The backend must
-        normalise the response so existing callers see Ollama's shape."""
-        from jarvis.llm import OpenAICompatibleBackend
+    def test_returns_provider_neutral_response_from_choices(self, mock_post):
+        from jarvis.llm import ChatResponse, OpenAICompatibleBackend
 
-        upstream = {"choices": [{"message": {"content": "hello"}}]}
+        upstream = {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "hello",
+                    "reasoning_content": "checking",
+                    "tool_calls": [{
+                        "id": "call_abc",
+                        "type": "function",
+                        "function": {
+                            "name": "lookup",
+                            "arguments": '{"query": "local models"}',
+                        },
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+        }
         mock_post.return_value = _make_response(json_data=upstream)
         backend = OpenAICompatibleBackend("http://localhost:1234/v1")
 
         result = backend.chat("any", [{"role": "user", "content": "hi"}])
 
-        assert result is not None
-        assert result["message"]["content"] == "hello"
+        assert isinstance(result, ChatResponse)
+        assert result.message.content == "hello"
+        assert result.message.thinking == "checking"
+        assert result.message.tool_calls[0].call_id == "call_abc"
+        assert result.message.tool_calls[0].name == "lookup"
+        assert result.message.tool_calls[0].arguments == {"query": "local models"}
+        assert result.finish_reason == "tool_calls"
 
     @patch("jarvis.llm.http.post")
-    def test_decodes_tool_call_arguments_string_to_dict(self, mock_post):
-        """OpenAI returns ``tool_calls[*].function.arguments`` as a JSON
-        string; Ollama returns it as a dict, and the reply engine
-        expects a dict. The backend must decode."""
+    def test_decodes_tool_call_arguments_string_to_canonical_arguments(self, mock_post):
         from jarvis.llm import OpenAICompatibleBackend
 
         upstream = {
@@ -271,9 +287,9 @@ class TestOpenAICompatibleChat:
 
         result = backend.chat("any", [{"role": "user", "content": "weather"}])
 
-        tc = result["message"]["tool_calls"][0]
-        assert tc["function"]["name"] == "getWeather"
-        assert tc["function"]["arguments"] == {"location": "Tbilisi"}
+        tool_call = result.message.tool_calls[0]
+        assert tool_call.name == "getWeather"
+        assert tool_call.arguments == {"location": "Tbilisi"}
 
     @patch("jarvis.llm.http.post")
     def test_passes_tools_in_payload(self, mock_post):

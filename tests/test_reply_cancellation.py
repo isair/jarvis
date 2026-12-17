@@ -5,6 +5,8 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 
@@ -40,11 +42,12 @@ def test_cancellation_during_inference_prevents_the_requested_tool(
         cancelled.set()
         if unsupported:
             raise engine.ToolsNotSupportedError('Native tools unavailable')
-        return {'message': {'role': 'assistant', 'content':
+        return assistant_response(
             'tool_calls: [{"name":"getWeather","arguments":{"location":"London"}}]',
-            'tool_calls': [{'id': 'weather', 'function': {
-                'name': 'getWeather', 'arguments': {'location': 'London'},
-            }}]}}
+            tool_calls=(ChatToolCall(
+                call_id='weather', name='getWeather', arguments={'location': 'London'},
+            ),),
+        )
 
     def run_tool(*args, **kwargs):
         effect.write_text('The tool performed its action')
@@ -72,9 +75,9 @@ def test_cancelled_max_turn_digest_does_not_deliver_or_save_fallback(
     monkeypatch.setattr(engine, 'extract_search_params_for_memory', lambda *a, **kw: {})
     monkeypatch.setattr(engine, 'select_tools', lambda *a, **kw: [])
     monkeypatch.setattr(engine, 'plan_query', lambda *a, **kw: [])
-    monkeypatch.setattr(engine, 'chat_with_messages', lambda **kw: {
-        'message': {'content': '', 'thinking': 'Considering the request'},
-    })
+    monkeypatch.setattr(engine, 'chat_with_messages', lambda **kw: assistant_response(
+        '', thinking='Considering the request',
+    ))
 
     def digest(**kwargs):
         cancelled.set()

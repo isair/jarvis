@@ -103,7 +103,7 @@ Batch routine stable releases around meaningful user-visible improvements, allow
 The project uses a micromamba environment at `.mamba_env/`. Always activate it before running builds, tests, or the app:
 
 ```bash
-eval "$(micromamba.exe shell hook --shell bash)" && micromamba activate "C:/Users/baris/projects/jarvis/.mamba_env"
+eval "$(micromamba.exe shell hook --shell bash)" && micromamba activate "./.mamba_env"
 ```
 
 Frontend rendering tests require Node.js 22 or later to execute the viewer JavaScript. Node.js is a development test dependency; Jarvis does not require it at runtime.

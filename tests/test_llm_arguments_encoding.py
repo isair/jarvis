@@ -51,7 +51,7 @@ def test_response_roundtrip_preserves_decoded_history_and_encodes_all_calls(post
     backend = OpenAICompatibleBackend("http://localhost:1234/v1")
     decoded = backend.chat("fixture-model", [{"role": "user", "content": "Fixture request"}])
     saved_response = deepcopy(decoded)
-    history = [decoded["message"], *[
+    history = [decoded.message.to_history_message(), *[
         {"role": "tool", "tool_call_id": f"fixture-{index}", "content": "Synthetic result"}
         for index in range(len(argument_values))
     ]]
@@ -61,7 +61,7 @@ def test_response_roundtrip_preserves_decoded_history_and_encodes_all_calls(post
     sent_values = [json.loads(call["function"]["arguments"]) for call in sent_calls]
     assert sent_values == argument_values
     assert [type(value) for value in sent_values] == [type(value) for value in argument_values]
-    assert result["message"]["content"] == "Done"
+    assert result.message.content == "Done"
     assert decoded == saved_response
     assert history == saved_history
     assert upstream == saved_upstream

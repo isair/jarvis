@@ -13,7 +13,113 @@ plus the same args and forwards to the matching backend method.
 
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class ChatToolCall:
+    """A tool request in Jarvis' provider-neutral conversation contract."""
+
+    call_id: Any = None
+    name: Any = None
+    arguments: Any = None
+
+    @classmethod
+    def from_message(cls, value: Any) -> "ChatToolCall":
+        if not isinstance(value, dict):
+            return cls()
+        function = value.get("function")
+        if not isinstance(function, dict):
+            function = {}
+        return cls(
+            call_id=value.get("id"),
+            name=function.get("name"),
+            arguments=function.get("arguments", {}),
+        )
+
+    def to_history_dict(self) -> Dict[str, Any]:
+        """Serialise a recognised call for the existing dialogue history."""
+        return {
+            "id": self.call_id,
+            "type": "function",
+            "function": {"name": self.name, "arguments": self.arguments},
+        }
+
+
+@dataclass(frozen=True)
+class ChatMessage:
+    """Normalised assistant message returned by an LLM backend."""
+
+    role: str = "assistant"
+    content: Any = None
+    tool_calls: Tuple[ChatToolCall, ...] = ()
+    thinking: Any = None
+    reasoning: Any = None
+
+    @classmethod
+    def from_mapping(cls, value: Dict[str, Any]) -> "ChatMessage":
+        calls = value.get("tool_calls")
+        return cls(
+            role=value.get("role", "assistant"),
+            content=value.get("content"),
+            tool_calls=tuple(
+                ChatToolCall.from_message(call)
+                for call in calls
+            ) if isinstance(calls, list) else (),
+            thinking=value.get("thinking", value.get("reasoning_content")),
+            reasoning=value.get("reasoning_content"),
+        )
+
+    def to_history_message(self) -> Dict[str, Any]:
+        """Return the serialisable assistant row used by dialogue history."""
+        message: Dict[str, Any] = {"role": self.role, "content": self.content}
+        if self.thinking:
+            message["thinking"] = self.thinking
+        if self.tool_calls:
+            message["tool_calls"] = [call.to_history_dict() for call in self.tool_calls]
+        return message
+
+
+@dataclass(frozen=True)
+class ChatResponse:
+    """Provider-neutral result of a non-streaming chat completion."""
+
+    message: ChatMessage
+    finish_reason: Optional[str] = None
+    incomplete: bool = False
+
+    @classmethod
+    def from_normalised_data(cls, data: Any) -> Optional["ChatResponse"]:
+        """Build the internal contract from a backend-normalised response."""
+        if isinstance(data, cls):
+            return data
+        if not isinstance(data, dict):
+            return None
+        raw_message = data.get("message")
+        if not isinstance(raw_message, dict):
+            return None
+        finish_reason = None
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            candidate = choices[0].get("finish_reason")
+            if isinstance(candidate, str):
+                finish_reason = candidate
+        return cls(
+            message=ChatMessage.from_mapping(raw_message),
+            finish_reason=finish_reason,
+            incomplete=response_is_incomplete(data),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Return a JSON-safe common representation for diagnostics."""
+        message = self.message.to_history_message()
+        if self.message.reasoning:
+            message["reasoning_content"] = self.message.reasoning
+        result: Dict[str, Any] = {"message": message}
+        if self.finish_reason is not None:
+            result["finish_reason"] = self.finish_reason
+        return result
 
 
 # Fields allowed per message ``role`` in the OpenAI Chat Completions schema.
@@ -88,10 +194,10 @@ class ToolsNotSupportedError(Exception):
 class LLMBackend(ABC):
     """Common interface for local LLM runtimes.
 
-    Implementations are responsible for translating the calls below
-    into their native HTTP shape (Ollama ``/api/chat``, OpenAI
-    ``/chat/completions``) and for
-    normalising responses into the formats described per-method.
+    Implementations translate the provider-neutral conversation contract
+    below into their native request and response formats. Shared callers
+    exchange :class:`ChatMessage`, :class:`ChatToolCall` and
+    :class:`ChatResponse` values rather than provider wire objects.
     """
 
     @abstractmethod
@@ -134,12 +240,12 @@ class LLMBackend(ABC):
         extra_options: Optional[Dict[str, Any]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         thinking: bool = False,
-    ) -> Optional[Dict[str, Any]]:
-        """Arbitrary-messages chat. Returns the raw response dict so the
-        caller (today: the reply engine) can inspect both content and
-        ``tool_calls``. Raises :class:`ToolsNotSupportedError` when the
-        model rejects the ``tools`` parameter so the caller can fall
-        back to text-based tool calling without losing the turn."""
+    ) -> Optional[ChatResponse]:
+        """Send arbitrary conversation messages and return a normalised reply.
+
+        Raises :class:`ToolsNotSupportedError` when the model rejects native
+        tools so the caller can fall back to text-based tool calling.
+        """
 
     @abstractmethod
     def embed(

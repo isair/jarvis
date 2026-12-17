@@ -78,6 +78,8 @@ def test_freeform_schema_keeps_values_but_still_requires_declared_fields(monkeyp
 def test_incomplete_plan_returns_to_chat_before_any_invalid_dispatch(monkeypatch, mock_config, db, dialogue_memory):
     from jarvis.reply import engine
     from jarvis.tools.types import ToolExecutionResult
+    from jarvis.llm import ChatToolCall
+    from llm_response_helpers import assistant_response
 
     mock_config.llm_chat_model = 'gemma4:e2b'
     mock_config.location_enabled = False
@@ -88,10 +90,10 @@ def test_incomplete_plan_returns_to_chat_before_any_invalid_dispatch(monkeypatch
     monkeypatch.setattr(engine, 'plan_query', lambda **kwargs: ['webSearch', 'Reply to the user.'])
     monkeypatch.setattr(planner, 'call_llm_direct', lambda **kwargs: 'null')
     responses = iter([
-        {'message': {'content': '', 'tool_calls': [{'id': 'query', 'function': {
-            'name': 'webSearch', 'arguments': {'search_query': 'document index'},
-        }}]}},
-        {'message': {'content': 'The catalogue includes a document guide.'}},
+        assistant_response('', tool_calls=(ChatToolCall(
+            call_id='query', name='webSearch', arguments={'search_query': 'document index'},
+        ),)),
+        assistant_response('The catalogue includes a document guide.'),
     ])
     monkeypatch.setattr(engine, 'chat_with_messages', lambda **kwargs: next(responses))
     dispatched = []

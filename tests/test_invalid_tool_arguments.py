@@ -5,6 +5,8 @@ import pytest
 
 from jarvis.reply import engine
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.llm import ChatToolCall
+from llm_response_helpers import assistant_response
 
 pytestmark = pytest.mark.unit
 
@@ -17,9 +19,9 @@ pytestmark = pytest.mark.unit
 ])
 def test_malformed_argument_objects_are_not_replaced_with_defaults(mock_config, db, dialogue_memory, content):
     operations = []
-    responses = iter([{'message': {'content': content}},
-                      {'message': {'content': 'tool_calls: [{"function": {"name": "getWeather", "arguments": {"location": "Ankara"}}}]'}},
-                      {'message': {'content': 'Ankara weather checked.'}}])
+    responses = iter([assistant_response(content),
+                      assistant_response('tool_calls: [{"function": {"name": "getWeather", "arguments": {"location": "Ankara"}}}]'),
+                      assistant_response('Ankara weather checked.')])
     def run_tool(db, cfg, tool_name, tool_args, **kwargs):
         operations.append(tool_args)
         return ToolExecutionResult(success=True, reply_text='Ankara: 24 C, clear.')
@@ -37,9 +39,11 @@ def test_malformed_argument_objects_are_not_replaced_with_defaults(mock_config, 
 def test_native_argument_shape_is_decoded_or_rejected(mock_config, db, dialogue_memory, args):
     mock_config.llm_chat_model = 'gpt-oss:20b'
     operations = []
-    responses = iter([{'message': {'content': '', 'tool_calls': [{'id': 'c1', 'function': {'name': 'getWeather', 'arguments': args}}]}},
-                      {'message': {'content': 'tool_calls: [{"function": {"name": "getWeather", "arguments": {"location": "Ankara"}}}]'}},
-                      {'message': {'content': 'Ankara weather checked.'}}])
+    responses = iter([assistant_response('', tool_calls=(ChatToolCall(
+                          call_id='c1', name='getWeather', arguments=args,
+                      ),)),
+                      assistant_response('tool_calls: [{"function": {"name": "getWeather", "arguments": {"location": "Ankara"}}}]'),
+                      assistant_response('Ankara weather checked.')])
     def run_tool(db, cfg, tool_name, tool_args, **kwargs):
         operations.append(tool_args)
         return ToolExecutionResult(success=True, reply_text='Ankara: 24 C, clear.')
@@ -75,8 +79,8 @@ def test_incomplete_or_ambiguous_argument_strings_cannot_run_defaults():
 def test_invalid_model_call_cannot_advance_to_dependent_plan_action(mock_config, db, dialogue_memory):
     operations = []
     responses = iter([
-        {'message': {'content': '```tool_call\n{"name": "localFiles", "arguments": ["read", "report.txt"]}\n```'}},
-        {'message': {'content': '{"question":"Please clarify the read arguments. The file was not deleted."}'}},
+        assistant_response('```tool_call\n{"name": "localFiles", "arguments": ["read", "report.txt"]}\n```'),
+        assistant_response('{"question":"Please clarify the read arguments. The file was not deleted."}'),
     ])
     def run_tool(db, cfg, tool_name, tool_args, **kwargs):
         operations.append(tool_args)
@@ -115,7 +119,7 @@ def test_invalid_native_arguments_retain_valid_provider_wire_shape(arguments):
     encoded = received[0]['messages'][0]['tool_calls'][0]['function']['arguments']
     assert isinstance(encoded, str), 'Provider history requires JSON strings, even for failed calls'
     assert json.loads(encoded) == arguments
-    assert result['message']['content'] == 'Please correct the arguments.'
+    assert result.message.content == 'Please correct the arguments.'
 
 
 def test_ambiguous_multi_call_envelope_cannot_mix_names_and_arguments():
