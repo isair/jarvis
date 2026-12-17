@@ -55,6 +55,7 @@ class FieldMeta:
     suffix: Optional[str] = None
     nullable: bool = False  # Whether None/"" is a valid value (shows "Default" option)
     disabled_choices: frozenset[str] = frozenset()
+    case_insensitive_choices: bool = False
 
 
 # Categories and their display order
@@ -192,7 +193,7 @@ def _build_field_metadata() -> List[FieldMeta]:
         disabled_engines = frozenset({"chatterbox"})
     f("tts_engine", "TTS Engine", chatterbox_hint or "Speech synthesis engine",
       "tts", "choice", choices=[("piper", "Piper (Neural)"), ("chatterbox", chatterbox_label)],
-      disabled_choices=disabled_engines)
+      disabled_choices=disabled_engines, case_insensitive_choices=True)
     f("tts_rate", "Speech Rate", "Words per minute (200 = normal)",
       "tts", "int", min_val=80, max_val=400, step=10, suffix="WPM", nullable=True)
 
@@ -604,11 +605,13 @@ class SettingsWindow(QDialog):
         if fm.field_type in ("choice", "device"):
             w = QComboBox()
             choices = get_input_devices() if fm.field_type == "device" else (fm.choices or [])
+            cur_str = str(current) if current is not None else ""
+            selected_choice = cur_str.lower() if fm.case_insensitive_choices else cur_str
             for val, display in choices:
-                w.addItem(display, val)
+                # Retain the stored spelling for case-insensitive selections.
+                w.addItem(display, cur_str if val == selected_choice else val)
                 if val in fm.disabled_choices:
                     w.model().item(w.count() - 1).setEnabled(False)
-            cur_str = str(current) if current is not None else ""
             idx = w.findData(cur_str)
             if idx < 0:
                 w.addItem(cur_str, cur_str)

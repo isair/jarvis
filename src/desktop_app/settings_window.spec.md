@@ -27,6 +27,7 @@ FieldMeta (dataclass)
   ├── field_type: str    # "bool" | "int" | "float" | "str" | "choice" | "device" | "list"
   ├── choices            # For "choice"/"device": [(value, display), ...]
   ├── disabled_choices   # Choice values shown as unavailable
+  ├── case_insensitive_choices  # Match aliases while preserving the saved spelling
   ├── min_val / max_val  # Numeric bounds
   ├── step               # Increment step
   ├── suffix             # Unit label (e.g. "s", "ms", "WPM")
@@ -59,7 +60,9 @@ They display that value as an additional selected option. Saving another field
 preserves it; choosing an alternative or resetting to defaults replaces it.
 Packaged desktop builds show Chatterbox as unavailable in the speech engine
 dropdown. A saved Chatterbox selection remains visible and is preserved when
-editing other settings. Piper remains selectable for speech in the packaged app.
+editing other settings, including its stored spelling. The speech engine
+dropdown matches values case-insensitively. Piper remains selectable in the
+packaged app.
 Whisper choices come from the shared `whisper_models.py` catalogue, including
 `large-v3-turbo` and English-only variants. Settings and the setup wizard offer
 the same catalogue entries; non-Turbo `large-v3` is excluded from both lists.

@@ -588,7 +588,7 @@ def test_input_labels_remain_available_without_numpy(tmp_path, monkeypatch, cons
 
 
 @pytest.mark.parametrize("bundled", [False, True])
-@pytest.mark.parametrize("saved_engine", ["piper", "chatterbox"])
+@pytest.mark.parametrize("saved_engine", ["piper", "chatterbox", "ChAtTeRbOx"])
 def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
     settings_config_path, monkeypatch, bundled, saved_engine,
 ):
@@ -602,8 +602,13 @@ def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
     path.write_text(json.dumps({"tts_engine": saved_engine, "tts_chatterbox_cfg_weight": 0.75}))
     window = sw.SettingsWindow()
     engines = window._widgets["tts_engine"]
-    source_engine = engines.findData("chatterbox")
+    source_value = saved_engine if saved_engine.lower() == "chatterbox" else "chatterbox"
+    source_engine = engines.findData(source_value)
     assert source_engine >= 0
+    matching_source_choices = sum(
+        engines.itemData(i).lower() == "chatterbox" for i in range(engines.count())
+    )
+    assert matching_source_choices == 1
     enabled = bool(engines.model().item(source_engine).flags() & Qt.ItemFlag.ItemIsEnabled)
     assert enabled is not bundled
     assert engines.currentData() == saved_engine
@@ -617,7 +622,7 @@ def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
     assert saved["tts_chatterbox_cfg_weight"] == 0.75
     assert saved["tts_enabled"] == enabled
 
-    if bundled and saved_engine == "chatterbox":
+    if bundled and saved_engine.lower() == "chatterbox":
         window = sw.SettingsWindow()
         engines = window._widgets["tts_engine"]
         engines.setCurrentIndex(engines.findData("piper"))
