@@ -1,5 +1,6 @@
 """Tests for the getTime tool."""
 
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 import pytest
@@ -9,6 +10,7 @@ from jarvis.tools.base import ToolContext
 from jarvis.tools.builtin.time_tool import TimeTool
 from jarvis.tools.registry import BUILTIN_TOOLS
 from jarvis.tools.types import ToolExecutionResult
+from jarvis.utils.time_context import format_time_context
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_network")]
 
@@ -21,6 +23,7 @@ class TestTimeTool:
         self.context = Mock(spec=ToolContext)
         self.context.user_print = Mock()
         self.context.cfg = Mock()
+        self.context.cfg.location_enabled = True
         self.context.cfg.llm_tools_timeout_sec = 8.0
         self.context.redacted_text = ""
 
@@ -41,7 +44,8 @@ class TestTimeTool:
            return_value="Tuesday, July 01, 2025 at 13:00 EEST")
     @patch("requests.get")
     def test_run_with_city_success(self, mock_get, mock_fmt):
-        """A named city is geocoded and its IANA timezone drives the answer."""
+        """A named city works with Location Services disabled."""
+        self.context.cfg.location_enabled = False
         geo_response = Mock()
         geo_response.status_code = 200
         geo_response.json.return_value = {
@@ -70,6 +74,7 @@ class TestTimeTool:
     @patch("requests.get")
     def test_run_with_iana_zone_direct(self, mock_get, mock_fmt):
         """A bare IANA zone in the location arg needs no network call."""
+        self.context.cfg.location_enabled = False
         result = self.tool.run({"location": "Europe/Athens"}, self.context)
 
         assert result.success is True
@@ -160,6 +165,33 @@ class TestTimeTool:
 
         assert result.success is True
         mock_fmt.assert_called_once_with(None)
+
+    @pytest.mark.parametrize("arguments", [None, {}, {"location": " "}])
+    def test_disabled_location_uses_system_clock(self, monkeypatch, arguments):
+        self.context.cfg.location_enabled = False
+        self.context.cfg.location_ip_address = "192.0.2.42"
+        geoip_lookups = []
+
+        def synthetic_location(**kwargs):
+            geoip_lookups.append(kwargs)
+            return "Location: Synthetic city", "Asia/Tokyo"
+
+        class SystemClock(datetime):
+            def astimezone(self, tz=None):
+                return super().astimezone(timezone.utc if tz is None else tz)
+
+        instant = SystemClock(2026, 12, 17, 19, 30, tzinfo=timezone.utc)
+        monkeypatch.setattr("jarvis.tools.builtin.time_tool.get_location_context_with_timezone", synthetic_location)
+        monkeypatch.setattr(
+            "jarvis.tools.builtin.time_tool.format_time_context",
+            lambda zone: format_time_context(zone, now_utc=instant),
+        )
+
+        result = self.tool.run(arguments, self.context)
+
+        assert result.success
+        assert result.reply_text == f"Current time: {format_time_context(now_utc=instant)}"
+        assert not geoip_lookups
 
     @pytest.mark.parametrize("failure,expected", [
         (requests.exceptions.Timeout("Connection timed out"), "taking too long"),
