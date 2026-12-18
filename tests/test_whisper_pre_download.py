@@ -265,6 +265,57 @@ def test_local_directory_cannot_trigger_tokeniser_download(tmp_path, monkeypatch
     assert str(model) not in str(failure.value)
 
 
+@pytest.mark.parametrize("explicit_relative", [False, True], ids=["absolute", "dot-relative"])
+@pytest.mark.parametrize("create_file", [False, True], ids=["missing-directory", "regular-file"])
+def test_unusable_explicit_local_model_path_stays_local(tmp_path, monkeypatch, explicit_relative, create_file):
+    import faster_whisper.utils
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "private-model"
+    if create_file:
+        path.write_bytes(b"owned fixture")
+    model = f"./{path.name}" if explicit_relative else str(path)
+
+    def unexpected_hub_lookup(*args, **kwargs):
+        pytest.fail("An explicit local model path reached the Hub resolver")
+
+    monkeypatch.setattr(faster_whisper.utils, "download_model", unexpected_hub_lookup)
+    monkeypatch.setattr(model_download, "_run_download_worker", unexpected_hub_lookup)
+
+    with pytest.raises(model_download.ModelDownloadError) as failure:
+        model_download.prepare_faster_whisper_model(model)
+
+    assert failure.value.category == "incomplete"
+    assert "local model directory" in str(failure.value)
+    assert path.name not in str(failure.value)
+    if create_file:
+        assert path.read_bytes() == b"owned fixture"
+
+
+def test_loading_settings_preserves_explicit_relative_model_intent(tmp_path, monkeypatch):
+    import json
+    import faster_whisper.utils
+    from jarvis.config import load_settings
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "small").write_bytes(b"owned fixture")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"_config_version": 3, "whisper_model": "./small"}))
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(config))
+
+    def unexpected_hub_lookup(*args, **kwargs):
+        pytest.fail("A configured explicit model file reached the Hub resolver")
+
+    monkeypatch.setattr(faster_whisper.utils, "download_model", unexpected_hub_lookup)
+    monkeypatch.setattr(model_download, "_run_download_worker", unexpected_hub_lookup)
+
+    with pytest.raises(model_download.ModelDownloadError) as failure:
+        model_download.prepare_faster_whisper_model(load_settings().whisper_model)
+
+    assert failure.value.category == "incomplete"
+    assert (tmp_path / "small").read_bytes() == b"owned fixture"
+
+
 def test_local_directory_is_available_with_no_worker(tmp_path, monkeypatch):
     model = complete_model(tmp_path / 'local')
     def forbidden_worker(*args, **kwargs):
@@ -401,15 +452,18 @@ def test_unreadable_required_file_does_not_report_a_missing_file(tmp_path, monke
     )
 
 
-def test_unreadable_explicit_model_path_is_private_and_does_not_download(tmp_path, monkeypatch):
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "dot-relative"])
+def test_unreadable_explicit_model_path_is_private_and_does_not_download(tmp_path, monkeypatch, relative):
     import errno
     import faster_whisper.utils
 
     snapshot = complete_model(tmp_path / 'private-model')
+    monkeypatch.chdir(tmp_path)
+    model = f"./{snapshot.name}" if relative else str(snapshot)
     stat = Path.stat
 
     def deny_snapshot_stat(path, *args, **kwargs):
-        if path == snapshot:
+        if path.absolute() == snapshot:
             raise PermissionError(errno.EACCES, 'Synthetic root stat denial', str(path))
         return stat(path, *args, **kwargs)
 
@@ -418,10 +472,12 @@ def test_unreadable_explicit_model_path_is_private_and_does_not_download(tmp_pat
 
     monkeypatch.setattr(Path, 'stat', deny_snapshot_stat)
     monkeypatch.setattr(faster_whisper.utils, 'download_model', forbid_download)
+    monkeypatch.setattr(model_download, "_run_download_worker", forbid_download)
     with pytest.raises(model_download.ModelDownloadError) as failure:
-        model_download.prepare_faster_whisper_model(str(snapshot))
+        model_download.prepare_faster_whisper_model(model)
     assert failure.value.category == 'cache_access'
-    assert str(snapshot) not in str(failure.value)
+    assert "configured model path could not be checked" in str(failure.value)
+    assert snapshot.name not in str(failure.value)
 
 
 @pytest.mark.parametrize('cached', [True, False])

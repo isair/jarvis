@@ -484,6 +484,11 @@ def _expand_path(value: Any) -> Optional[str]:
         return str(value)
 
 
+def is_explicit_relative_model_path(reference: str) -> bool:
+    """Recognise an explicit current- or parent-directory model reference."""
+    return reference.startswith(("./", "../", ".\\", "..\\"))
+
+
 def _expand_model_reference(value: Any) -> Optional[str]:
     """Normalise a model setting that may name a model rather than a file.
 
@@ -496,6 +501,9 @@ def _expand_model_reference(value: Any) -> Optional[str]:
     if value in (None, "", "null"):
         return None
     raw = str(value)
+    # Path normalisation drops a leading "./", which carries local intent.
+    if is_explicit_relative_model_path(raw):
+        return raw
     try:
         is_a_path = raw.startswith("~") or Path(raw).is_absolute() or Path(raw).exists()
     except Exception:
