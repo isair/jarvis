@@ -369,8 +369,13 @@ def test_configured_stop_reaches_bare_alarm_only_for_current_user_capture(
         listener.stop()
 
 
-@pytest.mark.parametrize('transcript,dismisses', [('Your stop timer is up', False), ('stop', True)])
-def test_delayed_timer_speech_echo_preserves_the_alarm(service, mock_config, monkeypatch, transcript, dismisses):
+@pytest.mark.parametrize('announcement,transcript,dismisses', [
+    ('Your stop timer is up', 'Your stop timer is up', False),
+    ('Your stop timer is up', 'stop', True),
+    ('Your nonstop now timer is up', 'stop now', True),
+])
+def test_delayed_timer_speech_echo_preserves_the_alarm(
+        service, mock_config, monkeypatch, announcement, transcript, dismisses):
     from jarvis.listening.listener import VoiceListener
     manager, engine, submitted, _ = service
     registry = timer.AlarmRegistry()
@@ -384,7 +389,7 @@ def test_delayed_timer_speech_echo_preserves_the_alarm(service, mock_config, mon
     listener = VoiceListener(None, mock_config, engine, None)
     try:
         future = manager.start(60, 'future countdown')
-        entry = manager.start(.01, 'stop', announcement='Your stop timer is up')
+        entry = manager.start(.01, 'stop', announcement=announcement)
         assert submitted.wait(3)
         entry.timer.join(3)
         assert not entry.timer.is_alive()
