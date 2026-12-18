@@ -1119,30 +1119,31 @@ def _run_daemon(smoke_test: bool = False) -> None:
                     pass
                 debug_log("dictation ended — listener resumed", "dictation")
 
-            dictation = _DE(
-                whisper_model_ref=lambda: voice_thread.model,
-                whisper_backend_ref=lambda: voice_thread._whisper_backend,
-                mlx_repo_ref=lambda: voice_thread._mlx_model_repo,
-                hotkey=cfg.dictation_hotkey,
-                sample_rate=int(getattr(cfg, "sample_rate", 16000)),
-                on_dictation_start=_on_dictation_start,
-                on_dictation_processing_start=_on_dictation_processing_start,
-                on_dictation_end=_on_dictation_end,
-                transcribe_lock=voice_thread.transcribe_lock,
-                voice_device=getattr(cfg, "voice_device", None),
-                filler_removal=getattr(cfg, "dictation_filler_removal", False),
-                custom_dictionary=getattr(cfg, "dictation_custom_dictionary", []),
-                cfg=cfg,
-                chat_model=cfg.llm_chat_model,
-                thinking=getattr(cfg, "dictation_thinking_enabled", False),
-            )
             if not is_stop_requested():
-                dictation.start()
-                _global_dictation_engine = dictation
-                if dictation._started:
-                    from jarvis.dictation.dictation_engine import format_hotkey_display
-                    hotkey_display = format_hotkey_display(cfg.dictation_hotkey)
-                    print(f"🎙️ Dictation enabled (hold {hotkey_display} to dictate)", flush=True)
+                dictation = _DE(
+                    whisper_model_ref=lambda: voice_thread.model,
+                    whisper_backend_ref=lambda: voice_thread._whisper_backend,
+                    mlx_repo_ref=lambda: voice_thread._mlx_model_repo,
+                    hotkey=cfg.dictation_hotkey,
+                    sample_rate=int(getattr(cfg, "sample_rate", 16000)),
+                    on_dictation_start=_on_dictation_start,
+                    on_dictation_processing_start=_on_dictation_processing_start,
+                    on_dictation_end=_on_dictation_end,
+                    transcribe_lock=voice_thread.transcribe_lock,
+                    voice_device=getattr(cfg, "voice_device", None),
+                    filler_removal=getattr(cfg, "dictation_filler_removal", False),
+                    custom_dictionary=getattr(cfg, "dictation_custom_dictionary", []),
+                    cfg=cfg,
+                    chat_model=cfg.llm_chat_model,
+                    thinking=getattr(cfg, "dictation_thinking_enabled", False),
+                )
+                if not is_stop_requested():
+                    dictation.start()
+                    _global_dictation_engine = dictation
+                    if dictation._started:
+                        from jarvis.dictation.dictation_engine import format_hotkey_display
+                        hotkey_display = format_hotkey_display(cfg.dictation_hotkey)
+                        print(f"🎙️ Dictation enabled (hold {hotkey_display} to dictate)", flush=True)
         except Exception as e:
             debug_log(f"dictation engine init failed: {e}", "dictation")
             print(f"  ⚠ Dictation not available: {e}", flush=True)

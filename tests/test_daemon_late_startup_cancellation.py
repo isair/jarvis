@@ -16,7 +16,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_network")]
 @pytest.mark.parametrize("smoke_test", [False, True])
 @pytest.mark.parametrize("stopped_at", [
     "prepare speech", "create speech", "start speech", "start tasks",
-    "prepare voice", "create voice", "start voice", "create dictation", None,
+    "prepare voice", "create voice", "start voice", "import dictation",
+    "create dictation", None,
 ])
 def test_stop_blocks_later_daemon_startup_stages(
     monkeypatch, mock_config, tmp_path, capsys, stopped_at, smoke_test,
@@ -63,6 +64,15 @@ def test_stop_blocks_later_daemon_startup_stages(
             transcribe_lock=object(),
         )
 
+    original_import = builtins.__import__
+
+    def import_dictation(name, namespace=None, locals=None, fromlist=(), level=0):
+        module = original_import(name, namespace, locals, fromlist, level)
+        if (level == 1 and name == "dictation.dictation_engine"
+                and namespace is not None and namespace.get("__name__") == daemon.__name__):
+            reached("import dictation")
+        return module
+
     def create_dictation(**kwargs):
         reached("create dictation")
         return SimpleNamespace(
@@ -94,6 +104,7 @@ def test_stop_blocks_later_daemon_startup_stages(
     monkeypatch.setattr(daemon, "_create_task_service", create_tasks)
     monkeypatch.setattr(daemon, "VoiceListener", create_voice)
     monkeypatch.setattr(dictation_engine, "DictationEngine", create_dictation)
+    monkeypatch.setattr(builtins, "__import__", import_dictation)
     monkeypatch.setattr(
         daemon, "time",
         SimpleNamespace(time=time.time, sleep=lambda _seconds: daemon.request_stop()),
@@ -108,7 +119,8 @@ def test_stop_blocks_later_daemon_startup_stages(
     assert ("SMOKE_TEST_INIT_OK" in capsys.readouterr().out) == (smoke_test and stopped_at is None)
     expected = [
         "prepare speech", "create speech", "start speech", "start tasks",
-        "prepare voice", "create voice", "start voice", "create dictation", "start dictation",
+        "prepare voice", "create voice", "start voice", "import dictation",
+        "create dictation", "start dictation",
     ]
     if stopped_at is not None:
         expected = expected[:expected.index(stopped_at) + 1]
