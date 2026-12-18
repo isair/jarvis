@@ -262,6 +262,8 @@ can accept text submissions. The tray accepts readiness from its current
 worker while that worker is starting. On start or restart, the tray refreshes the window's
 submit function, hides the banner, and re-enables the controls. The tray
 clears the subprocess stdin submit function on stop or unexpected exit.
+During a requested subprocess shutdown, Chat stays in Stopping until shutdown
+finishes.
 
 ### Theme
 
@@ -272,15 +274,12 @@ the app.
 
 ### Lifecycle
 
-- Created lazily on first tray open.
-- First show seeds the transcript from the daemon's current hot window
-  (`jarvis.daemon.get_hot_window_messages()`), so a user who has been talking
-  by voice sees their recent turns instead of a blank panel. Seeding runs once
-  per instance: re-showing (from the tray or after a hide) never duplicates
-  turns. The hot-window content is already redacted (redaction runs before a
-  turn is added to the dialogue memory), so seeding never leaks raw sensitive
-  input. When the daemon accessor is unavailable (e.g. subprocess mode before
-  the bridge is wired) seeding is skipped and the window opens blank.
+- Created lazily on first tray open or Chat IPC event.
+- The visible and ready window seeds the transcript once from the daemon's
+  current hot window (`jarvis.daemon.get_hot_window_messages()`). Users can
+  pick up from recent voice turns, with duplicates prevented on reopening.
+  The hot-window content is already redacted before entering dialogue memory.
+  An unavailable daemon accessor leaves the transcript empty.
 - Hidden windows stay responsive: the daemon-side callback still fires while
   hidden, so a reply that lands while the window is closed appears on next
   open. (Subsequent `showEvent`s only seed once; the transcript is in-memory

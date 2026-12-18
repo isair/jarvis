@@ -3168,8 +3168,8 @@ class JarvisSystemTray:
                         3000
                     )
                     debug_log("daemon thread ended unexpectedly", "desktop")
-        elif self.daemon_process:
-            # Check if process is still alive
+        elif self.daemon_process and not self._daemon_stop_expected:
+            # A requested shutdown owns the process while it drains Qt events.
             poll = self.daemon_process.poll()
             if poll is not None:
                 # Process has terminated

@@ -186,8 +186,8 @@ def get_hot_window_messages() -> list:
     """Return the current hot-window turns (last ``RECENT_WINDOW_SEC``) as
     ``[{"role": "user"|"assistant", "content": str}, ...]``.
 
-    The chat window seeds its transcript from this on first open so a user who
-    has been talking by voice sees recent turns instead of a blank panel. The
+    The chat window seeds its transcript when it is visible and ready, so a
+    user who has been talking by voice sees recent turns. The
     content is already redacted (redaction runs before a turn is added to the
     dialogue memory), so this never leaks raw sensitive input. Returns an empty
     list when the daemon has not booted or the hot window is empty.
