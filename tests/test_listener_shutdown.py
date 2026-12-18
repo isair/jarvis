@@ -49,9 +49,9 @@ def test_listener_exit_closes_thinking_stream_and_cancels_follow_up(monkeypatch,
         instance.stop()
 
 
-@pytest.mark.parametrize('stop_during_probe', [True, False])
+@pytest.mark.parametrize("stop_phase", ["wait", "report", None])
 def test_listener_exit_while_startup_waits_for_model_probe(
-        monkeypatch, mock_config, capsys, stop_during_probe):
+        monkeypatch, mock_config, capsys, stop_phase):
     waiting, release_probe, capture_attempted = Event(), Event(), Event()
     monkeypatch.setattr(voice, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(voice, 'sd', SimpleNamespace(
@@ -90,12 +90,20 @@ def test_listener_exit_while_startup_waits_for_model_probe(
         raise RuntimeError('Owned startup fixture ends before opening an input stream')
 
     monkeypatch.setattr(instance, '_start_llm_warmup', start_model_probes)
+    if stop_phase == "report":
+        report_warmup = instance._report_llm_warmup
+
+        def report_then_stop():
+            report_warmup()
+            instance.stop()
+
+        monkeypatch.setattr(instance, "_report_llm_warmup", report_then_stop)
     monkeypatch.setattr(voice, 'open_input_stream', try_capture)
     instance.start()
     try:
         assert waiting.wait(3), 'Listener did not wait for the owned model probe'
         assert not capture_attempted.is_set()
-        if stop_during_probe:
+        if stop_phase == "wait":
             instance.stop()
         else:
             release_probe.set()
@@ -103,12 +111,12 @@ def test_listener_exit_while_startup_waits_for_model_probe(
 
         assert not instance.is_alive(), 'Listener shutdown waited for the model probe'
         output = capsys.readouterr().out
-        if stop_during_probe:
+        if stop_phase == "wait":
             assert worker.is_alive(), 'The owned model probe must still be in flight'
             assert not capture_attempted.is_set()
             assert 'warmup probe' not in output
         else:
-            assert capture_attempted.is_set()
+            assert capture_attempted.is_set() == (stop_phase is None)
             assert "Model 'fixture-model': warmup probe passed" in output
     finally:
         release_probe.set()
