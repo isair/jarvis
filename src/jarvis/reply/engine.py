@@ -17,7 +17,7 @@ from ..memory.conversation import DialogueMemory, is_tool_message
 
 from ..utils.redact import redact
 from ..system_prompt import (
-    build_system_prompt, ENGLISH_SPEECH_REPLY_GUIDANCE, SILENT_REPLY_GUIDANCE,
+    build_system_prompt, SPEECH_REPLY_GUIDANCE, SILENT_REPLY_GUIDANCE,
 )
 from ..tools.registry import run_tool_with_retries, generate_tools_description, generate_tools_json_schema, BUILTIN_TOOLS, available_builtin_tools
 from ..skills import SkillSession, SKILL_TOOLS, without_skill_messages
@@ -50,7 +50,7 @@ def chat_with_messages(cfg, messages, *, timeout_sec=30.0, extra_options=None,
         tools=tools,
         thinking=thinking,
     )
-from .delivery import render_english_speech, render_written_reply
+from .delivery import render_spoken_reply, render_written_reply, spoken_language_name
 from .timer_delivery import prepare_timer_arguments, timer_reply_source
 from .enrichment import (
     extract_search_params_for_memory,
@@ -1109,7 +1109,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     language: Optional[str] = None,
                     quiet: bool = False,
                     speech_context: Optional["SpeechContext"] = None,
-                    *, cancel_event=None, spoken_output: bool = False) -> Optional[str]:
+                    *, cancel_event=None, spoken_output: bool = False,
+                    speech_language: Optional[str] = None) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1128,6 +1129,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         spoken_output: Whether the caller will speak the returned reply itself.
             Direct engine-owned speech is also detected from its enabled TTS
             instance. Silent callers keep the default False.
+        speech_language: Loaded Piper voice locale for caller-owned playback.
         quiet: When True, the engine does not print the reply to stdout.
             The text-chat worker owns logging of scrubbed delivered replies
             after its cancellation check. Voice replies print here.
@@ -1871,13 +1873,18 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     action_plan = strip_memory_directives(action_plan)
 
     _spoken_delivery = bool(spoken_output or (tts is not None and tts.enabled))
-    if _spoken_delivery and getattr(cfg, "tts_engine", "piper") in ("piper", "chatterbox"):
-        _delivery_guidance = ENGLISH_SPEECH_REPLY_GUIDANCE
+    _speech_backend = getattr(cfg, "tts_engine", "piper")
+    _spoken_language = None
+    if _spoken_delivery and _speech_backend in ("piper", "chatterbox"):
+        if _speech_backend == "piper" and tts is not None and tts.enabled:
+            speech_language = getattr(tts, 'speech_language', None)
+        _spoken_language = spoken_language_name(speech_language if _speech_backend == "piper" else None)
+        _delivery_guidance = SPEECH_REPLY_GUIDANCE.format(language=_spoken_language)
     elif not _spoken_delivery:
         _delivery_guidance = SILENT_REPLY_GUIDANCE
     else:
         _delivery_guidance = ""
-    debug_log(f"reply delivery: {'spoken' if _spoken_delivery else 'silent'}", "planning")
+    debug_log(f"reply delivery: {'spoken' if _spoken_delivery else 'silent'}, voice language={_spoken_language}", "planning")
 
     _assistant_name = str(getattr(cfg, "wake_word", "jarvis") or "jarvis").strip().capitalize()
     _persona_prompt = build_system_prompt(_assistant_name)
@@ -3321,9 +3328,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         if cancel_event is not None and cancel_event.is_set():
             return None
         timer_delivery = {'protect_numbers': True, 'deadline': deadline}
-    if (_delivery_guidance == ENGLISH_SPEECH_REPLY_GUIDANCE
+    if (_spoken_language is not None
             and not malformed_fallback and reply != _UNEXECUTED_ACTION_REPLY):
-        rendered = render_english_speech(cfg, reply, **timer_delivery)
+        rendered = render_spoken_reply(cfg, reply, language=_spoken_language, **timer_delivery)
         if not _is_malformed_model_output(rendered):
             reply = rendered
     elif (_delivery_guidance == SILENT_REPLY_GUIDANCE

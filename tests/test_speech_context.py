@@ -278,8 +278,8 @@ def test_different_voice_snapshots_preserve_static_guidance_prefix(mock_config, 
     for guidance in prompt_engine.get_system_prompts(prompt_engine.detect_model_size(mock_config.llm_chat_model)).to_list():
         assert guidance in prefixes[0]
     for system in systems:
-        assert system.count(engine.ENGLISH_SPEECH_REPLY_GUIDANCE) == 1
-    assert engine.ENGLISH_SPEECH_REPLY_GUIDANCE not in prefixes[0]
+        assert system.count(engine.SPEECH_REPLY_GUIDANCE.format(language='English')) == 1
+    assert engine.SPEECH_REPLY_GUIDANCE.format(language='English') not in prefixes[0]
 
 
 def test_salvaged_speech_is_dispatched_and_recorded_without_echo(mock_config, db, dialogue_memory):

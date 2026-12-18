@@ -121,7 +121,7 @@ def mock_config(monkeypatch):
     """Provide offline configuration and isolate model-backed reply dependencies."""
     from jarvis.reply import engine
     monkeypatch.setattr(engine, 'resolve_uncovered_request', lambda *args, **kwargs: None)
-    monkeypatch.setattr(engine, 'render_english_speech', lambda cfg, text: text)
+    monkeypatch.setattr(engine, 'render_spoken_reply', lambda cfg, text, **kwargs: text)
     return MockConfig()
 
 
