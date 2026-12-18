@@ -839,7 +839,7 @@ def test_windows_microphone_startup_reports_relevant_recovery(monkeypatch, capsy
         (
             RuntimeError('Error opening InputStream: Invalid device', -9996),
             ('Windows Sound settings', 'Jarvis Settings'),
-            'Microphone access denied',
+            'Privacy & security',
         ),
         (
             RuntimeError('Unanticipated host error', -9999, (1, -2147024891, 'Odmowa dostępu')),
@@ -854,7 +854,7 @@ def test_windows_microphone_startup_reports_relevant_recovery(monkeypatch, capsy
         (
             RuntimeError('Input device busy'),
             ('another app is using the microphone', 'Windows Sound settings'),
-            'Microphone access denied',
+            'Privacy & security',
         ),
     ],
     ids=['invalid-device', 'native-access-denied', 'opaque-host-error', 'busy-device'],
