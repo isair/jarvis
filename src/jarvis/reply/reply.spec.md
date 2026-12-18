@@ -13,7 +13,7 @@ This specification documents only the reply flow that begins when a valid user q
 Design principles enforced by the engine:
 - Unified System Prompt: A single prompt with adaptive guidance handles all topics; no per-profile routing.
 - Tool Response Flow: Tools return raw data; formatting/personality is handled by the LLM through the engine's loop. The system prompt explicitly instructs the model to use tool results to fulfill the user's original request, not to describe the structure or format of the tool response.
-- Language-Agnostic Design: Prompts and ASR guidance avoid language-specific phrasing.
+- Language-Agnostic Design: Prompts and ASR guidance avoid language-specific phrasing. The English-only reply constraint is applied only when the active TTS voice is English: Chatterbox is always English-only; for Piper, the constraint fires only when no voice path is set (default en_GB-alan-medium) or when the voice filename starts with `en_`. A non-English Piper voice (e.g. `es_ES-davefx-medium.onnx`) disables the constraint so the model replies in the user's language.
 - Data Privacy: Inputs are redacted and logging is concise and purposeful via `debug_log`.
 
 Optional local skills use the same reply engine for voice and text. When
