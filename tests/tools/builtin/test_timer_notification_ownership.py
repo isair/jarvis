@@ -123,7 +123,8 @@ def test_cancellation_during_cold_speech_preparation_prevents_late_playback(serv
         assert not entry.timer.is_alive()
 
 
-def test_shutdown_retains_notification_synthesis_until_terminal_release(service, monkeypatch):
+@pytest.mark.parametrize('cancel_first', [False, True], ids=['shutdown', 'repeat-cancel'])
+def test_shutdown_retains_notification_synthesis_until_terminal_release(service, monkeypatch, cancel_first):
     manager, engine, _, _ = service
     entered, release = threading.Event(), threading.Event()
     target, method = (engine._voice, 'synthesize') if isinstance(engine, speech.PiperTTS) else (engine._model, 'generate')
@@ -133,11 +134,16 @@ def test_shutdown_retains_notification_synthesis_until_terminal_release(service,
         assert release.wait(5), 'Owned notification synthesis was not released'
         return original(*args, **kwargs)
     monkeypatch.setattr(target, method, generate)
-    elapsed(service)
+    entry = elapsed(service)
     worker = threading.Thread(target=engine._run)
     worker.start()
     try:
         assert entered.wait(3)
+        if cancel_first:
+            assert manager.cancel(entry.id) is entry
+            assert manager.cancel(entry.id) is None
+            assert manager.cancel_by_label(entry.label) == []
+            assert manager.cancel_all() == []
         assert not manager.shutdown(timeout_sec=.01)
         monkeypatch.setattr(timer, '_manager_instance', manager)
         with pytest.raises(RuntimeError, match='still draining'):
