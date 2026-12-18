@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 from . import whisper_capabilities
 from .echo_detection import EchoDetector
-from .model_download import ModelDownloadError
+from .model_download import ModelDownloadCancelled, ModelDownloadError
 from .state_manager import StateManager, ListeningState
 from ..utils.audio_lock import portaudio_lock
 from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input_device
@@ -397,11 +397,13 @@ class _WhisperModelMemoryError(RuntimeError):
 
 
 def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: str,
-                               cpu_threads: int):
+                               cpu_threads: int, stop_requested: Callable[[], bool]):
     """Load complete local files after isolated preparation on every load path."""
     from .model_download import prepare_faster_whisper_model
 
-    path = prepare_faster_whisper_model(model_name)
+    path = prepare_faster_whisper_model(model_name, stop_requested=stop_requested)
+    if stop_requested():
+        raise ModelDownloadCancelled
     model_label = "local model" if path == model_name else f"'{model_name}'"
     print(f"     🎤 Loading Whisper {model_label} (device={device}, compute={compute_type})...", flush=True)
     try:
@@ -573,6 +575,9 @@ class VoiceListener(threading.Thread):
         self._should_stop = True
         self.state_manager.stop()
         self._stop_thinking_tune()
+
+    def _stop_requested(self) -> bool:
+        return self._should_stop
 
     @property
     def capture_paused(self) -> bool:
@@ -2079,7 +2084,7 @@ class VoiceListener(threading.Thread):
                     cpu_threads = (os.cpu_count() or 4) if try_device in ("cpu", "auto") else 0
                     self.model = _load_faster_whisper_model(
                         model_name, device=try_device, compute_type=try_compute,
-                        cpu_threads=cpu_threads,
+                        cpu_threads=cpu_threads, stop_requested=self._stop_requested,
                     )
                     self._apply_whisper_load_success(
                         model_name, try_device, try_compute,
@@ -2089,7 +2094,7 @@ class VoiceListener(threading.Thread):
                     used_compute = try_compute
                     last_error = None
                     break
-                except _WhisperModelMemoryError:
+                except (_WhisperModelMemoryError, ModelDownloadCancelled):
                     return
                 except Exception as e:
                     last_error = e
@@ -2123,7 +2128,7 @@ class VoiceListener(threading.Thread):
                                 print(f"     🎤 Re-downloading Whisper '{model_name}'...", flush=True)
                                 self.model = _load_faster_whisper_model(
                                     model_name, device=try_device, compute_type=try_compute,
-                                    cpu_threads=cpu_threads,
+                                    cpu_threads=cpu_threads, stop_requested=self._stop_requested,
                                 )
                                 self._apply_whisper_load_success(
                                     model_name, try_device, try_compute,
@@ -2134,7 +2139,7 @@ class VoiceListener(threading.Thread):
                                 used_compute = try_compute
                                 last_error = None
                                 break
-                            except _WhisperModelMemoryError:
+                            except (_WhisperModelMemoryError, ModelDownloadCancelled):
                                 return
                             except Exception as retry_e:
                                 last_error = retry_e
@@ -2177,7 +2182,7 @@ class VoiceListener(threading.Thread):
                             try:
                                 self.model = _load_faster_whisper_model(
                                     model_name, device=try_device, compute_type=try_compute,
-                                    cpu_threads=cpu_threads,
+                                    cpu_threads=cpu_threads, stop_requested=self._stop_requested,
                                 )
                                 self._apply_whisper_load_success(
                                     model_name, try_device, try_compute,
@@ -2189,7 +2194,7 @@ class VoiceListener(threading.Thread):
                                 last_error = None
                                 retry_succeeded = True
                                 break
-                            except _WhisperModelMemoryError:
+                            except (_WhisperModelMemoryError, ModelDownloadCancelled):
                                 return
                             except Exception as retry_e:
                                 debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
@@ -2230,6 +2235,8 @@ class VoiceListener(threading.Thread):
                     warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
                     self._decode_faster_whisper(warmup_audio)
                     debug_log("faster-whisper warmup transcription complete", "voice")
+                except ModelDownloadCancelled:
+                    return
                 except Exception as e:
                     debug_log(f"faster-whisper warmup failed: {e}", "voice")
 
@@ -2672,7 +2679,7 @@ class VoiceListener(threading.Thread):
                 # resolves its shared model reference while holding this lock.
                 model = _load_faster_whisper_model(
                     self._whisper_model_name, device="cpu", compute_type=cpu_compute,
-                    cpu_threads=cpu_threads,
+                    cpu_threads=cpu_threads, stop_requested=self._stop_requested,
                 )
                 self.model = model
                 self._apply_whisper_load_success(
@@ -2761,7 +2768,7 @@ class VoiceListener(threading.Thread):
                 detected = getattr(_info, "language", None)
                 filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list)
                 text = " ".join(seg.text for seg in filtered_segments).strip()
-        except _WhisperModelMemoryError:
+        except (_WhisperModelMemoryError, ModelDownloadCancelled):
             return "", None, ()
         except Exception as e:
             debug_log(f"transcription error: {e}", "voice")
