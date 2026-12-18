@@ -529,9 +529,11 @@ LLM startup messages report warmup probe results, not role readiness. Chat, judg
 
 MLX Whisper prepares files through Hugging Face's snapshot cache before loading the model. The desktop displays the Hub's native per-file byte progress rather than an outer file-count bar. Existing caching, authentication, offline cache fallback and transfer resume remain owned by the Hub. The resulting local path is used for both warmup and subsequent transcription so the in-memory MLX model is reused.
 
-After Stop, the listener exits when the current MLX preparation or warmup
-returns. It does not start the next stage, retry preparation or announce
-readiness.
+Once Stop reaches the listener, it exits at the next MLX startup boundary,
+including after an active download, native warmup or status message finishes.
+Only an active listener starts another preparation attempt, enters a retry
+wait, announces readiness or proceeds to audio input. The listener checks
+again just before opening the input stream for normal capture.
 
 Startup distinguishes checking/downloading model files, loading into memory and warming up, and model readiness. Starting the listener thread is not reported as voice readiness. A failed download does not emit a loading or ready message.
 
@@ -548,9 +550,14 @@ Network preparation runs in a multiprocessing spawn child, compatible with the
 desktop's frozen-process bootstrap. It has a five-minute timeout, is terminated
 and reaped on failure, and returns a validated local path or a classified error.
 HTTP and connection failures try the local cache without another network
-request. Complete cached files remain usable; incomplete files receive the
-incomplete-download category. If the cache cannot resolve the model, the original
-download failure remains available for classification.
+request. Complete cached files remain usable. The incomplete-download category
+reports fixed filenames or the vocabulary pattern for missing or empty files,
+without including their directory. The parent uses the same validation for explicit
+local models and for the path returned by the download worker. A filesystem
+inspection failure uses a generic message without exposing the OS error. An
+inaccessible configured model path is classified before Hub access and omits the
+path and OS error. If the cache cannot resolve the model, the original download
+failure remains available for classification.
 Child exit and timeout stop model loading without falling back to in-process
 network work. Visible rate-limit status is preserved through nested errors for bounded
 startup retries. Remote preparation that returns incomplete files also receives
@@ -578,9 +585,20 @@ to resume. Both retain cached files and stop automatic startup retries. Raw
 exception messages, request URLs and private paths are excluded from the child
 error result. Certificate verification remains enabled.
 
+### Model memory allocation
+
+When the local faster-whisper constructor raises a Python memory error or an
+MKL allocation failure, Jarvis reports that the model could not allocate memory.
+The diagnostic suggests closing other applications or choosing a smaller
+Whisper model in Settings, then restarting Jarvis. The loading progress and
+allocation diagnostic omit explicit local directory paths. Allocation failure
+ends the load once files are available, including after download retries,
+cache recovery or runtime CPU recovery. The configured model and prepared files
+are kept.
+
 ### Corrupted Cache Recovery
 
-If the HuggingFace model cache is corrupted (e.g. from an interrupted download), the system detects the CTranslate2 "unable to open file" error, deletes the parent `models--` cache directory, and retries the download once. Automatic deletion requires a recognised snapshot directly within the configured HuggingFace Hub cache. Local model directories, nested non-cache directories and symlinked model roots are retained. Recovery is attempted at most once per startup, across all device and compute fallbacks. Downloaded files from that attempt remain available to later fallbacks and restarts. Missing-file errors take priority over device and compute classification, including when the cache path contains those terms. If the retry also fails, a message guides the user to manually delete the cache, and the final failure reports the latest loading error.
+If the HuggingFace model cache is corrupted (e.g. from an interrupted download), the system detects the CTranslate2 "unable to open file" error, deletes the parent `models--` cache directory, and retries the download once. Automatic deletion requires a recognised snapshot directly within the configured HuggingFace Hub cache. Local model directories, nested non-cache directories and symlinked model roots are retained. Recovery is attempted at most once per startup, across all device and compute fallbacks. Downloaded files from that attempt remain available to later fallbacks and restarts. Missing-file errors take priority over device and compute classification, including when the cache path contains those terms. A remaining cache failure guides the user to manually delete the cache and reports the latest loading error. A memory allocation failure after successful file preparation uses the allocation guidance.
 
 ### Rate Limit Retry (HTTP 429)
 

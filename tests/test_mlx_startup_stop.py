@@ -9,7 +9,10 @@ import pytest
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 
 
-@pytest.mark.parametrize('phase', ['snapshot_admission', 'snapshot', 'warmup_input', 'warmup', 'rate_limit'])
+@pytest.mark.parametrize('phase', [
+    'snapshot_admission', 'snapshot', 'warmup_input', 'warmup', 'rate_limit',
+    'retry_notice', 'ready_notice', 'input_notice',
+])
 def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsys, phase):
     import huggingface_hub
     import numpy
@@ -20,6 +23,7 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
     waiting = Event()
     release = Event()
     downloads, warmups, retries, audio_attempts = [], [], [], []
+    probe_joins = []
 
     def wait_for_stop():
         waiting.set()
@@ -29,8 +33,8 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
         downloads.append(kwargs['repo_id'])
         if len(downloads) == 1 and phase in ('snapshot', 'rate_limit'):
             wait_for_stop()
-            if phase == 'rate_limit':
-                raise RuntimeError('429 Owned fixture reached rate limit')
+        if len(downloads) == 1 and phase in ('rate_limit', 'retry_notice'):
+            raise RuntimeError('429 Owned fixture reached rate limit')
         return str(tmp_path)
 
     def transcribe(*args, **kwargs):
@@ -51,6 +55,16 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
 
         monkeypatch.setattr(model_download, 'print', announce_start, raising=False)
 
+    if phase in ('retry_notice', 'ready_notice', 'input_notice'):
+        def announce_listener(message, **kwargs):
+            print(message, **kwargs)
+            if ((phase == 'retry_notice' and 'retrying in' in message)
+                    or (phase == 'ready_notice' and 'ready (Apple Silicon GPU)' in message)
+                    or (phase == 'input_notice' and 'Using audio device:' in message)):
+                wait_for_stop()
+
+        monkeypatch.setattr(voice, 'print', announce_listener, raising=False)
+
     listener_numpy = SimpleNamespace(**vars(numpy))
     if phase == 'warmup_input':
         def standard_normal(size):
@@ -64,9 +78,11 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(huggingface_hub, 'snapshot_download', snapshot_download)
     monkeypatch.setattr(voice, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(voice, 'np', listener_numpy)
-    monkeypatch.setattr(voice, 'sd', SimpleNamespace(query_devices=lambda: [
-        {'name': 'Owned input', 'max_input_channels': 1},
-    ]))
+    device = {'name': 'Owned input', 'max_input_channels': 1}
+    monkeypatch.setattr(voice, 'sd', SimpleNamespace(
+        query_devices=lambda index=None: [device] if index is None else device,
+    ))
+    monkeypatch.setattr(voice, 'input_device_label', lambda *_: device['name'])
     monkeypatch.setattr(voice, 'resolve_input_device', lambda *a, **k: {'device': 0})
     monkeypatch.setattr(voice, 'create_intent_judge', lambda cfg: None)
     monkeypatch.setattr(voice, 'MLX_WHISPER_AVAILABLE', True)
@@ -78,7 +94,14 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
 
     cfg = _create_mock_config(whisper_backend='mlx')
     owner = voice.VoiceListener(None, cfg, None, None)
-    monkeypatch.setattr(owner, '_start_llm_warmup', lambda: [])
+    probes = []
+    if phase == 'ready_notice':
+        probes.append(SimpleNamespace(
+            join=lambda *, timeout: probe_joins.append(timeout),
+            is_alive=lambda: False,
+        ))
+    monkeypatch.setattr(owner, '_start_llm_warmup', lambda: probes)
+    monkeypatch.setattr(owner, '_report_llm_warmup', lambda: None)
     owner.start()
     try:
         assert waiting.wait(3), 'The startup fixture did not reach the requested stage'
@@ -89,12 +112,15 @@ def test_mlx_startup_honours_stop_before_next_stage(tmp_path, monkeypatch, capsy
         expected_downloads = 0 if phase == 'snapshot_admission' else 1
         assert len(downloads) == expected_downloads, 'Stopped listener started or retried the download'
         assert not retries
-        assert warmups == ([str(tmp_path)] if phase == 'warmup' else [])
+        entered_warmup = phase in ('warmup', 'ready_notice', 'input_notice')
+        assert warmups == ([str(tmp_path)] if entered_warmup else [])
         assert not audio_attempts, 'Stopped listener tried to open audio'
+        assert not probe_joins, 'Stopped listener began waiting for a model probe'
         output = capsys.readouterr().out
-        assert 'ready (Apple Silicon GPU)' not in output
+        assert ('ready (Apple Silicon GPU)' in output) == (phase in ('ready_notice', 'input_notice'))
+        assert 'Listening!' not in output
         assert 'Failed to initialise MLX Whisper' not in output
-        if phase not in ('warmup_input', 'warmup'):
+        if phase in ('snapshot_admission', 'snapshot', 'rate_limit', 'retry_notice'):
             assert 'Loading Whisper into memory' not in output
     finally:
         release.set()
