@@ -2,6 +2,9 @@
 
 import time
 from collections.abc import Callable
+from os import stat_result
+from pathlib import Path
+from stat import S_ISDIR, S_ISREG
 
 from jarvis.debug import debug_log
 
@@ -42,19 +45,30 @@ def _check_download_cancellation(stop_requested: Callable[[], bool] | None) -> N
         raise ModelDownloadCancelled
 
 
-def _complete_faster_whisper_model(path: str) -> bool:
-    """Require local weights, configuration and tokenisation before loading."""
-    from pathlib import Path
+def _stat_if_present(path: Path) -> stat_result | None:
+    try:
+        return path.stat()
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
 
+
+def _faster_whisper_file_error(path: str) -> str | None:
+    """Describe incomplete model files using only fixed public filenames."""
     root = Path(path)
     required = ('model.bin', 'config.json', 'tokenizer.json')
+
+    def has_contents(file: Path) -> bool:
+        info = _stat_if_present(file)
+        return info is not None and S_ISREG(info.st_mode) and info.st_size > 0
+
     try:
-        return (all((root / name).is_file() and (root / name).stat().st_size > 0
-                    for name in required)
-                and any(file.is_file() and file.stat().st_size > 0
-                        for file in root.glob('vocabulary.*')))
+        missing = [name for name in required if not has_contents(root / name)]
+        # Unlike glob, directory iteration propagates a failed scan.
+        if not any(file.match('vocabulary.*') and has_contents(file) for file in root.iterdir()):
+            missing.append('vocabulary.*')
     except OSError:
-        return False
+        return 'required model files could not be checked'
+    return f"missing or empty model files: {', '.join(missing)}" if missing else None
 
 
 def _download_error_category(error: Exception) -> str:
@@ -128,8 +142,9 @@ def _download_worker(connection, model_name: str) -> None:
                 path = download_model(model_name, local_files_only=True)
             except Exception as cache_error:
                 raise error from cache_error
-        if not _complete_faster_whisper_model(path):
-            raise ModelDownloadError('incomplete_download', 'required model files are missing')
+        if detail := _faster_whisper_file_error(path):
+            connection.send(('error', 'incomplete_download', detail))
+            return
         connection.send(('ready', path, ''))
     except Exception as error:
         category = (error.category if isinstance(error, ModelDownloadError)
@@ -154,7 +169,6 @@ def _run_download_worker(
     receiver, sender = context.Pipe(duplex=False)
     process = context.Process(target=_download_worker, args=(sender, model_name))
     started = False
-    cancelled = False
     try:
         _check_download_cancellation(stop_requested)
         process.start()
@@ -193,12 +207,11 @@ def _run_download_worker(
         status, value, detail = result
         if status == 'error':
             raise ModelDownloadError(value, detail)
-        if status != 'ready' or not isinstance(value, str) or not _complete_faster_whisper_model(value):
+        if status != 'ready' or not isinstance(value, str):
             raise ModelDownloadError('incomplete', 'required model files are missing')
+        if detail := _faster_whisper_file_error(value):
+            raise ModelDownloadError('incomplete', detail)
         return value
-    except ModelDownloadCancelled:
-        cancelled = True
-        raise
     except (OSError, RuntimeError) as error:
         if isinstance(error, ModelDownloadError):
             raise
@@ -213,9 +226,9 @@ def _run_download_worker(
             if process.is_alive():
                 process.kill()
                 process.join(timeout=1)
-            # Interpreter shutdown can also be joining this process.
-            if not cancelled and not process.is_alive():
-                process.close()
+        # Shutdown may already hold the child for joining. Let the process
+        # finaliser release its handle after the last owner drops its reference.
+        del process
 
 
 def prepare_faster_whisper_model(
@@ -223,16 +236,21 @@ def prepare_faster_whisper_model(
 ) -> str:
     """Return complete local files, isolating every required network download."""
     _check_download_cancellation(stop_requested)
-    from pathlib import Path
     from faster_whisper.utils import download_model
 
-    if Path(model_name).is_dir():
-        if _complete_faster_whisper_model(model_name):
-            return model_name
-        raise ModelDownloadError('incomplete', 'local model directory is missing required files')
+    try:
+        model_status = _stat_if_present(Path(model_name))
+    except OSError as error:
+        category = _download_error_category(error)
+        debug_log(f'Whisper configured model path check failed: {category}', 'voice')
+        raise ModelDownloadError(category, 'configured model path could not be checked') from None
+    if model_status is not None and S_ISDIR(model_status.st_mode):
+        if detail := _faster_whisper_file_error(model_name):
+            raise ModelDownloadError('incomplete', detail)
+        return model_name
     try:
         path = download_model(model_name, local_files_only=True)
-        if _complete_faster_whisper_model(path):
+        if _faster_whisper_file_error(path) is None:
             debug_log('Whisper model files available in local cache', 'voice')
             return path
     except Exception as error:
@@ -246,6 +264,7 @@ def prepare_faster_whisper_model(
         debug_log('Whisper download stopped during listener shutdown', 'voice')
         raise
     except ModelDownloadError as error:
+        _check_download_cancellation(stop_requested)
         debug_log(f'Whisper download failed: {error.category}', 'voice')
         if error.category == 'disk_space':
             print('  💡 Free space on the model cache drive, or choose a smaller Whisper model '

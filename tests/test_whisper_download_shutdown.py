@@ -123,3 +123,28 @@ def test_listener_stops_while_owned_whisper_download_is_active(
         assert not thread.is_alive()
         if child is not None:
             assert not child.is_running()
+
+
+def test_stop_takes_priority_over_worker_failure_report(monkeypatch, no_network, capsys):
+    from threading import Event
+
+    import faster_whisper.utils
+
+    from jarvis.listening import model_download
+
+    stopped = Event()
+
+    def missing_cache(*args, **kwargs):
+        raise FileNotFoundError("Owned fixture has no cached model")
+
+    def fail_after_stop(model_name, *, stop_requested):
+        stopped.set()
+        raise model_download.ModelDownloadError("network", "Owned worker failure")
+
+    monkeypatch.setattr(faster_whisper.utils, "download_model", missing_cache)
+    monkeypatch.setattr(model_download, "_run_download_worker", fail_after_stop)
+
+    with pytest.raises(model_download.ModelDownloadCancelled):
+        model_download.prepare_faster_whisper_model("small", stop_requested=stopped.is_set)
+
+    assert "Check your connection" not in capsys.readouterr().out
