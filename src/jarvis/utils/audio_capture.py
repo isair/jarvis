@@ -5,6 +5,8 @@ from contextlib import nullcontext
 from ..debug import debug_log
 from .audio_lock import portaudio_lock
 
+_SELECTED_INPUT_UNAVAILABLE = 'Selected microphone not found. Choose an available input in Settings.'
+
 
 def resolve_input_device(sounddevice, voice_device, devices=None):
     """Resolve one input index for every phase of a capture session."""
@@ -22,9 +24,20 @@ def resolve_input_device(sounddevice, voice_device, devices=None):
         debug_log(f"Resolved default microphone: {info.get('name', 'Unknown')} (index {info['index']})", 'audio')
         return {'device': info['index']}
     try:
-        return {'device': int(selected)}
+        index = int(selected)
     except ValueError:
         pass
+    else:
+        try:
+            if index < 0:
+                raise ValueError('Negative microphone index')
+            info = devices[index] if devices is not None else sounddevice.query_devices(index)
+            if (info.get('max_input_channels') or 0) <= 0:
+                raise ValueError('Selected device has no microphone input')
+        except Exception as exc:
+            debug_log(f'Configured microphone index unavailable: {type(exc).__name__}', 'audio')
+            raise ValueError(_SELECTED_INPUT_UNAVAILABLE) from exc
+        return {'device': index}
 
     if devices is None:
         devices = sounddevice.query_devices()
@@ -42,7 +55,7 @@ def resolve_input_device(sounddevice, voice_device, devices=None):
     if partial_match is not None:
         debug_log(f'Resolved microphone name to input index {partial_match} (partial match)', 'audio')
         return {'device': partial_match}
-    raise ValueError('Selected microphone not found. Choose an available input in Settings.')
+    raise ValueError(_SELECTED_INPUT_UNAVAILABLE)
 
 
 def _is_input_format_error(exc):

@@ -243,15 +243,33 @@ def test_stream_open_lock_policy_includes_retries(monkeypatch, serialise):
     assert not locked
 
 
-def test_missing_named_input_does_not_record_another_microphone(monkeypatch, capsys):
+@pytest.mark.parametrize('selected', ['Disconnected Headset', '-1', '0', '2'])
+def test_unavailable_input_does_not_record_another_microphone(monkeypatch, capsys, selected):
     obj = listener()
-    obj.cfg.voice_device = 'Disconnected Headset'
+    obj.cfg.voice_device = selected
     monkeypatch.setattr(capture.sd, 'query_devices', lambda: [
+        {'name': 'Speaker', 'max_input_channels': 0},
         {'name': 'Built-in Microphone', 'max_input_channels': 1},
     ])
     monkeypatch.setattr(capture.sd, 'InputStream', lambda **kwargs: pytest.fail('unexpected capture'))
+    obj._start_llm_warmup = lambda: pytest.fail('unexpected model warmup')
     obj.run()
-    assert 'Selected microphone not found' in capsys.readouterr().out
+    assert 'Choose an available input in Settings' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('selected', [None, '0', '1'])
+def test_listener_gives_settings_guidance_when_no_inputs_remain(monkeypatch, capsys, selected):
+    obj = listener()
+    obj.cfg.voice_device = selected
+    monkeypatch.setattr(capture.sd, 'query_devices', lambda: [
+        {'name': 'Speaker', 'max_input_channels': 0},
+    ])
+    monkeypatch.setattr(capture.sd, 'InputStream', lambda **kwargs: pytest.fail('unexpected capture'))
+    obj._start_llm_warmup = lambda: pytest.fail('unexpected model warmup')
+    obj.run()
+    output = capsys.readouterr().out
+    assert 'No microphone found' in output
+    assert 'Jarvis Settings' in output
 
 
 def test_capture_reports_configured_format_error_after_all_retries(monkeypatch):
@@ -304,7 +322,9 @@ def test_named_input_matching_supports_unicode_casefold():
     assert audio_capture.resolve_input_device(audio, chosen['name'].upper()) == {'device': 0}
 
 def test_numeric_input_index_zero_is_selected():
-    assert audio_capture.resolve_input_device(capture.sd, 0) == {'device': 0}
+    devices = [{'name': 'Owned Microphone', 'max_input_channels': 1}]
+    audio = SimpleNamespace(query_devices=lambda device: devices[device])
+    assert audio_capture.resolve_input_device(audio, 0) == {'device': 0}
 
 
 def test_utterance_finalisation_queues_transcription_without_blocking():
