@@ -598,6 +598,10 @@ If the HuggingFace model cache is corrupted (e.g. from an interrupted download),
 
 When HuggingFace returns HTTP 429 (Too Many Requests), both faster-whisper and MLX Whisper backends retry up to 4 times with exponential backoff (2s, 4s, 8s, 16s). Progress messages inform the user of each retry attempt. If all retries are exhausted, the user is advised to wait and restart.
 
+Stopping the listener during download backoff ends the wait and prevents the
+next preparation attempt. This also applies to faster-whisper retries for
+incomplete downloads.
+
 ## Future: Acoustic Echo Cancellation
 
 Currently, echo is handled at the transcript level via fuzzy text matching and the intent judge. True acoustic echo cancellation (AEC) would:
