@@ -11,6 +11,12 @@ from jarvis.listening import model_download
 
 pytestmark = pytest.mark.unit
 
+XET_RATE_LIMIT = (
+    "Data processing error: CAS service error : Reqwest Error: "
+    "HTTP status client error (429 Too Many Requests), domain: "
+    "https://example.invalid/owned-private-request"
+)
+
 
 def complete_model(path):
     path.mkdir(parents=True, exist_ok=True)
@@ -112,6 +118,28 @@ def test_successful_child_cannot_supply_incomplete_model(tmp_path, monkeypatch):
     assert 'private-snapshot' not in str(failure.value)
 
 
+@pytest.mark.parametrize("message,expected", [
+    ("HTTP 429", ("error", "rate_limit", "HTTP 429")),
+    (XET_RATE_LIMIT, ("error", "rate_limit", "HTTP 429")),
+    ("Could not read /owned/archive-429/model.bin", ("error", "download", "RuntimeError")),
+    ("Could not read /owned/HTTP status client error (429 Too Many Requests)/model.bin",
+     ("error", "download", "RuntimeError")),
+], ids=["legacy-status", "xet-status", "private-path", "status-in-path"])
+def test_download_child_classifies_legacy_status_without_returning_path(monkeypatch, message, expected):
+    from unittest.mock import MagicMock
+    import faster_whisper.utils
+
+    def fail_download(model_name):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(faster_whisper.utils, "download_model", fail_download)
+    connection = MagicMock()
+
+    model_download._download_worker(connection, "small")
+
+    assert connection.send.call_args.args == (expected,)
+
+
 def test_rate_limit_status_survives_wrapped_cache_error():
     from types import SimpleNamespace
     original = RuntimeError('remote request rejected')
@@ -138,6 +166,98 @@ def listener_for_loading(monkeypatch):
     listener.cfg.whisper_no_speech_threshold = 0.5
     monkeypatch.setattr(listener, '_start_llm_warmup', lambda: [])
     return listener, module
+
+
+@pytest.mark.parametrize("backend", ["faster-whisper", "mlx"])
+def test_native_model_error_with_429_in_its_path_does_not_back_off(monkeypatch, tmp_path, capsys, backend):
+    from types import SimpleNamespace
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.whisper_backend = backend
+    ready = complete_model(tmp_path / "archive-429")
+    waits = []
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=waits.append,
+    ))
+    monkeypatch.setattr(model_download, "prepare_faster_whisper_model", lambda name: str(ready))
+    monkeypatch.setattr(model_download, "prepare_mlx_model", lambda repo: str(ready))
+
+    def fail_load(*args, **kwargs):
+        raise RuntimeError(f"Unsupported model data in {ready}")
+
+    monkeypatch.setattr(module, "WhisperModel", fail_load)
+    monkeypatch.setattr(module, "MLX_WHISPER_AVAILABLE", True)
+    monkeypatch.setattr(module, "mlx_whisper", SimpleNamespace(transcribe=fail_load), raising=False)
+    listener.run()
+
+    output = capsys.readouterr().out
+    assert "Unsupported model data" in output
+    assert "Rate limited by HuggingFace" not in output
+    assert not waits
+    assert "Listening!" not in output
+
+
+def test_mlx_preparation_retries_a_wrapped_http_429(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+    import requests
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.whisper_backend = "mlx"
+    ready = complete_model(tmp_path / "owned-model")
+    waits = []
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=waits.append,
+    ))
+    monkeypatch.setattr(module, "MLX_WHISPER_AVAILABLE", True)
+    monkeypatch.setattr(module, "mlx_whisper", SimpleNamespace(
+        transcribe=lambda *args, **kwargs: {"text": "owned probe"},
+    ), raising=False)
+    response = requests.Response()
+    response.status_code = 429
+
+    def prepare(repo):
+        if not waits:
+            try:
+                raise requests.HTTPError("Upstream unavailable", response=response)
+            except requests.HTTPError as error:
+                raise RuntimeError("Could not initialise local model cache") from error
+        return str(ready)
+
+    monkeypatch.setattr(model_download, "prepare_mlx_model", prepare)
+    listener.run()
+
+    assert waits == [2]
+    assert "Rate limited by HuggingFace" in capsys.readouterr().out
+    assert listener._mlx_model_repo == str(ready)
+
+
+def test_mlx_xet_rate_limit_limits_retries_and_omits_url(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.whisper_backend = 'mlx'
+    waits = []
+    logged = []
+    monkeypatch.setattr(module, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(module, 'time', SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=waits.append,
+    ))
+    monkeypatch.setattr(module, 'MLX_WHISPER_AVAILABLE', True)
+    monkeypatch.setattr(module, 'debug_log', lambda message, category: logged.append(message))
+
+    def prepare(repo):
+        raise RuntimeError(XET_RATE_LIMIT)
+
+    monkeypatch.setattr(model_download, 'prepare_mlx_model', prepare)
+    listener.run()
+
+    assert waits == [2, 4, 8, 16]
+    output = capsys.readouterr().out
+    assert 'Please wait a few minutes and restart' in output
+    assert 'owned-private-request' not in output
+    assert all('owned-private-request' not in entry for entry in logged)
 
 
 def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, capsys):
@@ -500,6 +620,71 @@ def test_retry_stops_when_preparation_becomes_non_retryable(monkeypatch, capsys,
     output = capsys.readouterr().out
     assert 'terminal preparation failure' in output
     assert 'Listening!' not in output
+
+
+@pytest.mark.parametrize('failure', ['invalid model data', 'unsupported compute type'])
+def test_native_failure_after_rate_limit_uses_local_recovery(
+    tmp_path, monkeypatch, capsys, retry_listener, failure,
+):
+    from types import SimpleNamespace
+
+    listener, module, pause = retry_listener
+    listener.cfg.whisper_compute_type = 'float16'
+    ready = str(complete_model(tmp_path / 'archive-429'))
+    preparations = []
+
+    def prepare(name):
+        preparations.append(name)
+        if len(preparations) == 1:
+            raise model_download.ModelDownloadError('rate_limit', 'HTTP 429')
+        return ready
+
+    model = SimpleNamespace(
+        model=SimpleNamespace(device='cpu'),
+        transcribe=lambda *args, **kwargs: ([], SimpleNamespace(language='en')),
+    )
+
+    def load(path, *, compute_type, **kwargs):
+        if compute_type == listener.cfg.whisper_compute_type:
+            raise RuntimeError(f'{failure} in {path}')
+        return model
+
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', prepare)
+    monkeypatch.setattr(module, 'WhisperModel', load)
+    listener.run()
+
+    assert [call.args for call in pause.call_args_list] == [(2,)]
+    output = capsys.readouterr().out
+    if failure == 'invalid model data':
+        assert len(preparations) == 2
+        assert failure in output
+        assert 'Please wait a few minutes' not in output
+        assert 'Listening!' not in output
+    else:
+        assert len(preparations) == 3
+        assert "Using 'float32' compute type" in output
+        assert listener.model is model
+
+
+def test_retry_notice_uses_latest_preparation_failure(monkeypatch, capsys, retry_listener):
+    listener, module, pause = retry_listener
+    outcomes = iter([
+        model_download.ModelDownloadError('rate_limit', 'HTTP 429'),
+        model_download.ModelDownloadError('incomplete_download', 'partial cache'),
+        model_download.ModelDownloadError('cache_access', 'cache is read only'),
+    ])
+
+    def prepare(name):
+        raise next(outcomes)
+
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', prepare)
+    listener.run()
+
+    assert [call.args for call in pause.call_args_list] == [(2,), (4,)]
+    output = capsys.readouterr().out
+    assert 'Rate limited by HuggingFace, retrying in 2s' in output
+    assert 'Whisper download is incomplete, retrying in 4s' in output
+    assert 'cache is read only' in output
 
 
 @pytest.mark.parametrize('initial_failure', ['rate_limit', 'incomplete_download', 'corrupt_cache'])

@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 from . import whisper_capabilities
 from .echo_detection import EchoDetector
-from .model_download import ModelDownloadError
+from .model_download import ModelDownloadError, is_whisper_rate_limited
 from .state_manager import StateManager, ListeningState
 from ..utils.audio_lock import portaudio_lock
 from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input_device
@@ -2014,19 +2014,16 @@ class VoiceListener(threading.Thread):
                     print(f"     🎤 MLX Whisper '{model_name}' ready (Apple Silicon GPU)", flush=True)
                     break
                 except Exception as e:
-                    error_str = str(e).lower()
-                    is_rate_limited = (
-                        any(x in error_str for x in ["429", "too many requests", "rate limit"])
-                        or getattr(getattr(e, "response", None), "status_code", None) == 429
-                    )
+                    is_rate_limited = is_whisper_rate_limited(e)
                     if is_rate_limited and attempt < max_retries:
                         wait = 2 ** (attempt + 1)
-                        debug_log(f"rate limited loading MLX Whisper (attempt {attempt + 1}): {e}", "voice")
+                        debug_log(f"rate limited loading MLX Whisper (attempt {attempt + 1})", "voice")
                         print(f"  ⏳ Rate limited by HuggingFace, retrying in {wait}s ({attempt + 1}/{max_retries})...", flush=True)
                         time.sleep(wait)
                         continue
-                    debug_log(f"failed to initialise MLX Whisper: {e}", "voice")
-                    print(f"  ❌ Failed to initialise MLX Whisper: {e}", flush=True)
+                    detail = "HTTP 429" if is_rate_limited else str(e)
+                    debug_log(f"failed to initialise MLX Whisper: {detail}", "voice")
+                    print(f"  ❌ Failed to initialise MLX Whisper: {detail}", flush=True)
                     if is_rate_limited:
                         print("  💡 HuggingFace is rate limiting downloads. Please wait a few minutes and restart.", flush=True)
                     return
@@ -2077,13 +2074,48 @@ class VoiceListener(threading.Thread):
             for try_device, try_compute in configs_to_try:
                 try:
                     cpu_threads = (os.cpu_count() or 4) if try_device in ("cpu", "auto") else 0
-                    self.model = _load_faster_whisper_model(
-                        model_name, device=try_device, compute_type=try_compute,
-                        cpu_threads=cpu_threads,
-                    )
+                    max_retries = 4
+                    for attempt in range(max_retries + 1):
+                        try:
+                            self.model = _load_faster_whisper_model(
+                                model_name, device=try_device, compute_type=try_compute,
+                                cpu_threads=cpu_threads,
+                            )
+                            break
+                        except _WhisperModelMemoryError:
+                            raise
+                        except Exception as error:
+                            is_rate_limited = is_whisper_rate_limited(error)
+                            incomplete_download = (
+                                isinstance(error, ModelDownloadError)
+                                and error.category == 'incomplete_download'
+                            )
+                            if not (is_rate_limited or incomplete_download):
+                                if attempt and isinstance(error, ModelDownloadError):
+                                    print(f"  ❌ Failed to prepare Whisper model: {error}", flush=True)
+                                    return
+                                raise
+
+                            detail = "HTTP 429" if is_rate_limited else str(error)
+                            debug_log(f"retryable Whisper preparation failure: {detail}", "voice")
+                            if attempt == max_retries:
+                                print(f"  ❌ Failed to load Whisper model after {max_retries} retries: {detail}", flush=True)
+                                if is_rate_limited:
+                                    print("  💡 HuggingFace is rate limiting downloads. Please wait a few minutes and restart.", flush=True)
+                                else:
+                                    print("  💡 Check connectivity and free disk space, then restart to resume the download.", flush=True)
+                                return
+
+                            retry_num = attempt + 1
+                            wait = 2 ** retry_num
+                            retry_reason = ('Rate limited by HuggingFace' if is_rate_limited
+                                            else 'Whisper download is incomplete')
+                            print(f"  ⏳ {retry_reason}, retrying in {wait}s ({retry_num}/{max_retries})...", flush=True)
+                            time.sleep(wait)
                     self._apply_whisper_load_success(
                         model_name, try_device, try_compute,
                         device, compute, cpu_threads,
+                        context="download retry" if attempt else "",
                     )
                     used_device = try_device
                     used_compute = try_compute
@@ -2151,67 +2183,9 @@ class VoiceListener(threading.Thread):
                             print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
                             print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
                             continue
-                    # Check for rate limiting (HTTP 429) — check string and response status code
-                    # (HfHubHTTPError may carry the status on .response without "429" in str(e))
-                    is_rate_limited = (
-                        (isinstance(e, ModelDownloadError) and e.category == 'rate_limit')
-                        or any(x in error_str for x in ["429", "too many requests", "rate limit"])
-                        or getattr(getattr(e, "response", None), "status_code", None) == 429
-                    )
-
-                    incomplete_download = (
-                        isinstance(e, ModelDownloadError)
-                        and e.category == 'incomplete_download'
-                    )
-                    if is_rate_limited or incomplete_download:
-                        _max_retries = 4
-                        _backoff = 2
-                        retry_reason = ('Rate limited by HuggingFace' if is_rate_limited
-                                        else 'Whisper download is incomplete')
-                        debug_log(f"retryable Whisper preparation failure: {e}", "voice")
-                        retry_succeeded = False
-                        for retry_num in range(1, _max_retries + 1):
-                            wait = _backoff ** retry_num
-                            print(f"  ⏳ {retry_reason}, retrying in {wait}s ({retry_num}/{_max_retries})...", flush=True)
-                            time.sleep(wait)
-                            try:
-                                self.model = _load_faster_whisper_model(
-                                    model_name, device=try_device, compute_type=try_compute,
-                                    cpu_threads=cpu_threads,
-                                )
-                                self._apply_whisper_load_success(
-                                    model_name, try_device, try_compute,
-                                    device, compute, cpu_threads,
-                                    context="download retry",
-                                )
-                                used_device = try_device
-                                used_compute = try_compute
-                                last_error = None
-                                retry_succeeded = True
-                                break
-                            except _WhisperModelMemoryError:
-                                return
-                            except Exception as retry_e:
-                                debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
-                                last_error = retry_e
-                                if (isinstance(retry_e, ModelDownloadError)
-                                        and retry_e.category not in ('rate_limit', 'incomplete_download')):
-                                    print(f"  ❌ Failed to prepare Whisper model: {retry_e}", flush=True)
-                                    return
-                        if retry_succeeded:
-                            break
-                        debug_log(f"gave up after {_max_retries} download retries", "voice")
-                        print(f"  ❌ Failed to load Whisper model after {_max_retries} retries: {last_error}", flush=True)
-                        if is_rate_limited:
-                            print("  💡 HuggingFace is rate limiting downloads. Please wait a few minutes and restart.", flush=True)
-                        else:
-                            print("  💡 Check connectivity and free disk space, then restart to resume the download.", flush=True)
-                        return
-                    else:
-                        # For other errors (model not found, etc.), don't try fallbacks
-                        debug_log(f"failed to initialise faster-whisper: {e}", "voice")
-                        print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
-                        return
+                    debug_log(f"failed to initialise faster-whisper: {e}", "voice")
+                    print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
+                    return
 
             if last_error is not None:
                 debug_log(f"failed to initialise faster-whisper with any config: {last_error}", "voice")
