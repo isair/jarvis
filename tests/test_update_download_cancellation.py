@@ -136,13 +136,14 @@ def test_deferred_install_does_not_run_after_cancel(tmp_path, monkeypatch, qapp)
 @pytest.mark.parametrize('stage,heading,message', [
     ('downloaded', 'Preparing Update', 'Preparing the installer...'),
     ('handed off', 'Restarting to Update', 'The installer will run after Jarvis closes.'),
+    ('rejected', 'Update Failed', 'Error: Could not prepare the installer. Try again or update manually.'),
 ])
-def test_update_dialog_reports_installation_as_pending(tmp_path, qapp, stage, heading, message):
+def test_update_dialog_reports_handoff_status(tmp_path, qapp, stage, heading, message):
     pending = []
     dialog = update_dialog.UpdateProgressDialog(SimpleNamespace(asset_id=1))
     try:
         with (
-            patch.object(update_dialog, 'install_update', return_value=True),
+            patch.object(update_dialog, 'install_update', return_value=stage != 'rejected'),
             patch.object(update_dialog, 'save_installed_asset_id'),
             patch.object(
                 update_dialog.QTimer,
@@ -151,10 +152,12 @@ def test_update_dialog_reports_installation_as_pending(tmp_path, qapp, stage, he
             ),
         ):
             dialog._on_completed(str(tmp_path / 'bundle.zip'))
-            if stage == 'handed off':
+            if stage != 'downloaded':
                 pending.pop(0)()
             assert dialog.title_label.text() == heading
             assert dialog.status_label.text() == message
+            if stage == 'rejected':
+                assert not pending, 'A rejected installer must not schedule a restart'
     finally:
         dialog.deleteLater()
 

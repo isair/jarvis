@@ -456,10 +456,10 @@ its staging directory removed. Cancelled downloads ignore queued progress,
 errors, completion and deferred installation callbacks. HTTP responses are
 closed on success, failure and cancellation. After successful installer
 handoff, the downloaded archive is removed while the installer retains its
-separate extracted staging. The restart completes; window close and Escape
-cannot cancel it. The download dialogue shows installer preparation and then
-the pending restart. The platform installer applies the update after the
-current app exits.
+separate extracted staging. The progress dialogue shows installer preparation
+and then the pending restart. After handoff, window close and Escape leave
+the restart scheduled. The platform installer waits for the current app to
+exit before attempting to apply the update and relaunch Jarvis.
 
 ### Update Flow (Windows/Linux)
 
