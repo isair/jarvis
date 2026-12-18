@@ -75,11 +75,41 @@ def test_child_failures_are_bounded_and_report_their_category(monkeypatch, worke
     assert time.monotonic() - start < 5
 
 
+def test_timed_out_worker_can_be_joined_by_concurrent_shutdown(monkeypatch):
+    import multiprocessing
+
+    context = multiprocessing.get_context('spawn')
+    receiver, sender = context.Pipe(duplex=False)
+    existing_children = set(multiprocessing.active_children())
+    shutdown_children = []
+
+    def poll_until_timeout(_timeout):
+        # Model shutdown taking its child snapshot while the download is in flight.
+        shutdown_children.extend(set(multiprocessing.active_children()) - existing_children)
+        return False
+
+    monkeypatch.setattr(receiver, 'poll', poll_until_timeout)
+    monkeypatch.setattr(context, 'Pipe', lambda *, duplex: (receiver, sender))
+    monkeypatch.setattr(model_download, '_download_worker', stalled_worker)
+
+    with pytest.raises(model_download.ModelDownloadError, match='download timeout'):
+        model_download._run_download_worker('small')
+
+    child, = shutdown_children
+    assert child not in multiprocessing.active_children()
+    child.join(timeout=1)
+    assert child.exitcode is not None
+
+
 def test_successful_child_cannot_supply_incomplete_model(tmp_path, monkeypatch):
+    snapshot = complete_model(tmp_path / 'private-snapshot')
+    (snapshot / 'tokenizer.json').unlink()
     monkeypatch.setattr(model_download, '_download_worker', successful_worker, raising=False)
     with pytest.raises(model_download.ModelDownloadError) as failure:
-        model_download._run_download_worker(str(tmp_path), timeout_sec=5)
+        model_download._run_download_worker(str(snapshot), timeout_sec=5)
     assert failure.value.category == 'incomplete'
+    assert 'tokenizer.json' in str(failure.value)
+    assert 'private-snapshot' not in str(failure.value)
 
 
 def test_rate_limit_status_survives_wrapped_cache_error():
@@ -223,7 +253,7 @@ def test_cpu_recovery_reports_allocation_failure(tmp_path, monkeypatch, capsys):
 
 def test_local_directory_cannot_trigger_tokeniser_download(tmp_path, monkeypatch):
     model = complete_model(tmp_path / 'local')
-    (model / 'tokenizer.json').unlink()
+    (model / 'tokenizer.json').write_bytes(b'')
     import faster_whisper.utils
     def forbidden_download(*args, **kwargs):
         pytest.fail('An incomplete local directory must not access the Hub')
@@ -231,6 +261,8 @@ def test_local_directory_cannot_trigger_tokeniser_download(tmp_path, monkeypatch
     with pytest.raises(model_download.ModelDownloadError) as failure:
         model_download.prepare_faster_whisper_model(str(model))
     assert failure.value.category == 'incomplete'
+    assert 'tokenizer.json' in str(failure.value)
+    assert str(model) not in str(failure.value)
 
 
 def test_local_directory_is_available_with_no_worker(tmp_path, monkeypatch):
@@ -311,7 +343,85 @@ def test_partial_cache_fallback_remains_retryable(tmp_path, monkeypatch):
             pass
     connection = Result()
     model_download._download_worker(connection, 'small')
-    assert connection.value[0:2] == ('error', 'incomplete_download')
+    status, category, detail = connection.value
+    assert (status, category) == ('error', 'incomplete_download')
+    assert all(name in detail for name in ('config.json', 'tokenizer.json', 'vocabulary.*'))
+    assert 'model.bin' not in detail
+    assert str(partial) not in detail
+
+
+def test_unreadable_snapshot_does_not_report_missing_vocabulary(tmp_path, monkeypatch):
+    import errno
+    import faster_whisper.utils
+
+    snapshot = complete_model(tmp_path / 'private-cache')
+
+    def deny_snapshot_scan(scan):
+        def scan_directory(path='.'):
+            if not isinstance(path, int) and os.fsdecode(path) == str(snapshot):
+                raise PermissionError(errno.EACCES, 'Synthetic scan denial', str(snapshot))
+            return scan(path)
+
+        return scan_directory
+
+    monkeypatch.setattr(os, 'scandir', deny_snapshot_scan(os.scandir))
+    monkeypatch.setattr(os, 'listdir', deny_snapshot_scan(os.listdir))
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', lambda name: str(snapshot))
+    connection = MagicMock()
+    model_download._download_worker(connection, 'small')
+    status, category, detail = connection.send.call_args.args[0]
+    assert (status, category) == ('error', 'incomplete_download')
+    assert detail == 'required model files could not be checked'
+
+
+def test_unreadable_required_file_does_not_report_a_missing_file(tmp_path, monkeypatch):
+    import errno
+    import faster_whisper.utils
+
+    snapshot = complete_model(tmp_path / 'private-snapshot')
+    tokeniser = snapshot / 'tokenizer.json'
+    stat, is_file = Path.stat, Path.is_file
+
+    def deny_tokeniser_stat(path, *args, **kwargs):
+        if path == tokeniser:
+            raise PermissionError(errno.EACCES, 'Synthetic stat denial', str(path))
+        return stat(path, *args, **kwargs)
+
+    def suppress_lookup_error(path):
+        # Python 3.14's file predicate suppresses filesystem errors.
+        return path != tokeniser and is_file(path)
+
+    monkeypatch.setattr(Path, 'stat', deny_tokeniser_stat)
+    monkeypatch.setattr(Path, 'is_file', suppress_lookup_error)
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', lambda name: str(snapshot))
+    connection = MagicMock()
+    model_download._download_worker(connection, 'small')
+    assert connection.send.call_args.args[0] == (
+        'error', 'incomplete_download', 'required model files could not be checked',
+    )
+
+
+def test_unreadable_explicit_model_path_is_private_and_does_not_download(tmp_path, monkeypatch):
+    import errno
+    import faster_whisper.utils
+
+    snapshot = complete_model(tmp_path / 'private-model')
+    stat = Path.stat
+
+    def deny_snapshot_stat(path, *args, **kwargs):
+        if path == snapshot:
+            raise PermissionError(errno.EACCES, 'Synthetic root stat denial', str(path))
+        return stat(path, *args, **kwargs)
+
+    def forbid_download(*args, **kwargs):
+        pytest.fail('An unreadable local path must not be sent to the Hub')
+
+    monkeypatch.setattr(Path, 'stat', deny_snapshot_stat)
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', forbid_download)
+    with pytest.raises(model_download.ModelDownloadError) as failure:
+        model_download.prepare_faster_whisper_model(str(snapshot))
+    assert failure.value.category == 'cache_access'
+    assert str(snapshot) not in str(failure.value)
 
 
 @pytest.mark.parametrize('cached', [True, False])
