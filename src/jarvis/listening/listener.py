@@ -143,6 +143,44 @@ def _get_mic_permission_hint() -> str:
     else:
         return "`pactl list sources` or audio settings for your desktop environment"
 
+def _report_windows_mic_recovery(error: Exception) -> None:
+    """Guide recovery for a Windows probe or continuous input opening failure."""
+    message = str(error).casefold()
+    # PortAudio's unanticipated host error can include a native Windows code.
+    portaudio_code = error.args[1] if len(error.args) > 1 else None
+    host_error = error.args[2] if portaudio_code == -9999 and len(error.args) > 2 else ()
+    host_code = host_error[1] if isinstance(host_error, tuple) and len(host_error) == 3 else None
+    # E_ACCESSDENIED can be returned as a signed or unsigned HRESULT.
+    windows_denied = isinstance(host_code, int) and (host_code & 0xFFFFFFFF) == 0x80070005
+    access_denied = isinstance(error, PermissionError) or windows_denied or any(
+        detail in message for detail in (
+            "access denied", "access is denied", "permission denied", "unapproved",
+        )
+    )
+    debug_log(f"microphone startup failed (access denied: {access_denied})", "voice")
+    if access_denied:
+        print("     🔒 MICROPHONE ACCESS DENIED", flush=True)
+        print("        Open Windows Settings → Privacy & security → Microphone.", flush=True)
+        print("        Enable Microphone access and Let apps access your microphone.", flush=True)
+        print("        Enable Let desktop apps access your microphone, then restart Jarvis.", flush=True)
+        return
+
+    if "device" in message and ("in use" in message or "busy" in message):
+        print("     💡 If another app is using the microphone, close it and try again.", flush=True)
+    print(
+        "     💡 Test the selected microphone in Windows Sound settings, "
+        "or choose an available input in Jarvis Settings and restart Jarvis.",
+        flush=True,
+    )
+    # MME code 1 is a generic error, so the cause can still be permission-related.
+    if portaudio_code == -9999 and host_code in (None, 0, 1):
+        print(
+            "     🔒 If the problem persists, also check "
+            "Privacy & security → Microphone in Windows Settings.",
+            flush=True,
+        )
+
+
 def _resample(audio, src_rate: int, dst_rate: int):
     """Resample a 1-D float32 numpy array from *src_rate* to *dst_rate*.
 
@@ -392,15 +430,33 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
         return False
 
 
+class _WhisperModelMemoryError(RuntimeError):
+    """Local model allocation failed after file preparation."""
+
+
 def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: str,
                                cpu_threads: int):
     """Load complete local files after isolated preparation on every load path."""
     from .model_download import prepare_faster_whisper_model
 
     path = prepare_faster_whisper_model(model_name)
-    print(f"     🎤 Loading Whisper '{model_name}' (device={device}, compute={compute_type})...", flush=True)
-    return WhisperModel(path, device=device, compute_type=compute_type,
-                        cpu_threads=cpu_threads, local_files_only=True)
+    model_label = "local model" if path == model_name else f"'{model_name}'"
+    print(f"     🎤 Loading Whisper {model_label} (device={device}, compute={compute_type})...", flush=True)
+    try:
+        return WhisperModel(path, device=device, compute_type=compute_type,
+                            cpu_threads=cpu_threads, local_files_only=True)
+    except (MemoryError, RuntimeError) as error:
+        if not isinstance(error, MemoryError) and not str(error).lower().startswith(
+            "mkl_malloc: failed to allocate memory"
+        ):
+            raise
+        debug_log("faster-whisper model memory allocation failed", "voice")
+        detail = (
+            "Could not allocate memory for Whisper. Close other applications or choose "
+            "a smaller Whisper model in Settings, then restart Jarvis."
+        )
+        print(f"  ❌ Failed to load Whisper model: {detail}", flush=True)
+        raise _WhisperModelMemoryError(detail) from None
 
 
 @contextmanager
@@ -1911,50 +1967,8 @@ class VoiceListener(threading.Thread):
                     print("     Continuing anyway — voice input may not work.", flush=True)
                 elif mic_error[0] is not None:
                     error = mic_error[0]
-                    message = str(error).casefold()
-                    # PortAudio's unanticipated host error can include a native Windows code.
-                    portaudio_code = error.args[1] if len(error.args) > 1 else None
-                    host_error = (
-                        error.args[2] if portaudio_code == -9999 and len(error.args) > 2 else ()
-                    )
-                    host_code = host_error[1] if isinstance(host_error, tuple) and len(host_error) == 3 else None
-                    # E_ACCESSDENIED can be returned as a signed or unsigned HRESULT.
-                    windows_denied = isinstance(host_code, int) and (host_code & 0xFFFFFFFF) == 0x80070005
-                    access_denied = isinstance(error, PermissionError) or windows_denied or any(
-                        detail in message for detail in (
-                            "access denied", "access is denied", "permission denied", "unapproved",
-                        )
-                    )
-                    debug_log(f"microphone startup failed (access denied: {access_denied})", "voice")
                     print(f"  ❌ Microphone startup check failed: {error}", flush=True)
-                    if access_denied:
-                        print("", flush=True)
-                        print("  ┌─────────────────────────────────────────────────────────┐", flush=True)
-                        print("  │  🔒 MICROPHONE ACCESS DENIED                           │", flush=True)
-                        print("  │                                                         │", flush=True)
-                        print("  │  Check these settings:                                 │", flush=True)
-                        print("  │  1. Open Windows Settings                              │", flush=True)
-                        print("  │  2. Go to Privacy & security → Microphone              │", flush=True)
-                        print("  │  3. Turn ON 'Microphone access'                        │", flush=True)
-                        print("  │  4. Turn ON 'Let apps access your microphone'          │", flush=True)
-                        print("  │  5. Turn ON 'Let desktop apps access your microphone'  │", flush=True)
-                        print("  │                                                         │", flush=True)
-                        print("  │  Then restart Jarvis.                                  │", flush=True)
-                        print("  └─────────────────────────────────────────────────────────┘", flush=True)
-                        print("", flush=True)
-                    else:
-                        print(
-                            "     💡 Test the selected microphone in Windows Sound settings, "
-                            "or choose an available input in Jarvis Settings and restart Jarvis.",
-                            flush=True,
-                        )
-                        # MME code 1 is a generic error, so the cause can still be permission-related.
-                        if portaudio_code == -9999 and host_code in (None, 0, 1):
-                            print(
-                                "     🔒 If the problem persists, also check "
-                                "Privacy & security → Microphone in Windows Settings.",
-                                flush=True,
-                            )
+                    _report_windows_mic_recovery(error)
                     return
                 elif mic_ok.is_set():
                     print("  ✅ Microphone stream startup OK (signal levels checked after capture starts)", flush=True)
@@ -2098,6 +2112,8 @@ class VoiceListener(threading.Thread):
                     used_compute = try_compute
                     last_error = None
                     break
+                except _WhisperModelMemoryError:
+                    return
                 except Exception as e:
                     last_error = e
                     error_str = str(e).lower()
@@ -2141,6 +2157,8 @@ class VoiceListener(threading.Thread):
                                 used_compute = try_compute
                                 last_error = None
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 last_error = retry_e
                                 debug_log(f"retry after cache clear also failed: {retry_e}", "voice")
@@ -2194,6 +2212,8 @@ class VoiceListener(threading.Thread):
                                 last_error = None
                                 retry_succeeded = True
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
                                 last_error = retry_e
@@ -2306,6 +2326,11 @@ class VoiceListener(threading.Thread):
         if open_error is not None:
             error_msg = str(open_error).lower()
             debug_log(f"failed to open input stream: {open_error}", "voice")
+
+            if sys.platform == "win32":
+                print(f"  ❌ Failed to open microphone: {open_error}", flush=True)
+                _report_windows_mic_recovery(open_error)
+                return
 
             # Provide helpful error messages for common issues
             if "access" in error_msg or "permission" in error_msg:
@@ -2764,6 +2789,8 @@ class VoiceListener(threading.Thread):
                 detected = getattr(_info, "language", None)
                 filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list)
                 text = " ".join(seg.text for seg in filtered_segments).strip()
+        except _WhisperModelMemoryError:
+            return "", None, ()
         except Exception as e:
             debug_log(f"transcription error: {e}", "voice")
             if sys.platform == 'win32':

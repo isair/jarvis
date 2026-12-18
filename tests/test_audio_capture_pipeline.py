@@ -833,6 +833,59 @@ def test_windows_microphone_startup_reports_relevant_recovery(monkeypatch, capsy
     assert irrelevant_hint not in output
 
 
+@pytest.mark.parametrize(
+    'error, expected_hints, irrelevant_hint',
+    [
+        (
+            RuntimeError('Error opening InputStream: Invalid device', -9996),
+            ('Windows Sound settings', 'Jarvis Settings'),
+            'Microphone access denied',
+        ),
+        (
+            RuntimeError('Unanticipated host error', -9999, (1, -2147024891, 'Odmowa dostępu')),
+            ('Privacy & security',),
+            'Windows Sound settings',
+        ),
+        (
+            RuntimeError('Unanticipated host error', -9999, (0, 1, 'Undefined external error')),
+            ('Windows Sound settings', 'Privacy & security'),
+            'MICROPHONE ACCESS DENIED',
+        ),
+        (
+            RuntimeError('Input device busy'),
+            ('another app is using the microphone', 'Windows Sound settings'),
+            'Microphone access denied',
+        ),
+    ],
+    ids=['invalid-device', 'native-access-denied', 'opaque-host-error', 'busy-device'],
+)
+def test_windows_capture_open_reports_relevant_recovery(monkeypatch, capsys, error, expected_hints, irrelevant_hint):
+    from test_whisper_pre_download import listener_for_loading
+
+    obj, _ = listener_for_loading(monkeypatch)
+    obj.cfg.voice_device = 'Test microphone'
+
+    def open_stream(audio, rate, frame_ms, device, *, callback=None, serialise=True):
+        if callback is not None:
+            raise error
+        return SimpleNamespace(start=lambda: None, stop=lambda: None, close=lambda: None), rate, 1
+
+    monkeypatch.setattr(capture, 'sys', SimpleNamespace(platform='win32'))
+    monkeypatch.setattr(capture, 'open_input_stream', open_stream)
+    monkeypatch.setattr(capture, '_load_faster_whisper_model', lambda *args, **kwargs: object())
+    monkeypatch.setattr(obj, '_decode_faster_whisper', lambda audio: None)
+
+    obj.run()
+
+    output = capsys.readouterr().out
+    assert 'Microphone stream startup OK' in output
+    assert str(error) in output
+    for hint in expected_hints:
+        assert hint in output
+    assert irrelevant_hint not in output
+    assert 'Listening!' not in output
+
+
 @pytest.fixture(autouse=True)
 def cached_whisper_files(monkeypatch):
     """Model-loading tests use synthetic local files and never access the Hub."""
