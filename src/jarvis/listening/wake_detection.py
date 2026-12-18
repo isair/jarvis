@@ -112,4 +112,4 @@ def is_stop_command_echo(text: str, tts_text: str, stop_commands: List[str], fuz
         control = _normalise_control_text(command)
         if control and difflib.SequenceMatcher(a=heard, b=control).ratio() >= fuzzy_ratio:
             return False
-    return heard in spoken
+    return f" {heard} " in f" {spoken} "
