@@ -1904,6 +1904,31 @@ class TestListeningWindowVisibility:
         assert tray.toggle_action.text() == "▶️ Turn On"
         fake_state.set_state.assert_called_once_with(JarvisState.ASLEEP)
 
+    @pytest.mark.parametrize("show_diary_dialog", [False, True])
+    def test_subprocess_shutdown_keeps_chat_stopped_when_status_poll_fires(
+            self, qapp, monkeypatch, show_diary_dialog):
+        from types import MethodType
+
+        from desktop_app.app import JarvisSystemTray
+
+        tray, _ = self._tray_for_stop_subprocess(monkeypatch)
+        tray.chat_window = None
+        tray._chat_cancel_fn = None
+        tray._chat_control_fn = None
+        tray._chat_daemon_status = "running"
+        tray._set_chat_daemon_status = MethodType(JarvisSystemTray._set_chat_daemon_status, tray)
+        tray._sync_voice_pause_controls = MagicMock()
+        tray.app.processEvents.side_effect = tray.check_daemon_status
+
+        tray.stop_daemon(show_diary_dialog=show_diary_dialog)
+        tray.show_chat()
+        try:
+            assert tray.daemon_process is None
+            assert not tray.chat_window.input_widget.isEnabled()
+            assert tray.chat_window._status_label.text().strip() == "Start Listening from the tray to use chat."
+        finally:
+            tray.chat_window.close()
+
     def test_stop_daemon_subprocess_does_not_hide_windows(self, qapp, monkeypatch):
         tray, fake_dialog = self._tray_for_stop_subprocess(monkeypatch)
         tray.stop_daemon(show_diary_dialog=True)

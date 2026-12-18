@@ -551,7 +551,7 @@ class ChatWindow(QMainWindow):
 
         self._query_in_flight = False
         # Whether the transcript has been seeded from the daemon's hot window.
-        # Seeded once on first show so re-opening never duplicates turns.
+        # Seeded once while ready and visible so reopening never duplicates turns.
         self._hot_window_seeded = False
         self.set_daemon_available(daemon_available)
         self.input_widget.setFocus()
@@ -683,6 +683,8 @@ class ChatWindow(QMainWindow):
         self._refresh_status_label()
         self._refresh_send_button()
         self._refresh_header_status()
+        if self.isVisible():
+            self._seed_hot_window()
 
     # --- Daemon callback slots (run on the main thread via signals) -----
 
@@ -959,25 +961,23 @@ class ChatWindow(QMainWindow):
 
     # --- Lifecycle ------------------------------------------------------
 
+    def _seed_hot_window(self) -> None:
+        if self._hot_window_seeded or not self._daemon_available:
+            return
+        self._hot_window_seeded = True
+        try:
+            for msg in get_hot_window_messages():
+                role = msg.get("role")
+                content = msg.get("content")
+                if role == "user" and content:
+                    self._append_user(content)
+                elif role == "assistant" and content:
+                    self._append_assistant(content)
+        except Exception as exc:
+            debug_log(f"hot window replay failed: {exc}", "chat")
+
     def showEvent(self, event: QShowEvent) -> None:
-        # On first show we seed the transcript from the daemon's hot window,
-        # so a user who has been talking by voice sees their recent turns
-        # instead of a blank panel. Seeding runs only once per instance:
-        # re-showing (from the tray or after a hide) must never duplicate
-        # turns. Fails silently when the daemon accessor is unavailable
-        # (e.g. subprocess mode) — the window just opens blank.
-        if not self._hot_window_seeded:
-            self._hot_window_seeded = True
-            try:
-                for msg in get_hot_window_messages():
-                    role = msg.get("role")
-                    content = msg.get("content")
-                    if role == "user" and content:
-                        self._append_user(content)
-                    elif role == "assistant" and content:
-                        self._append_assistant(content)
-            except Exception as exc:
-                debug_log(f"hot window replay failed: {exc}", "chat")
+        self._seed_hot_window()
         super().showEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:

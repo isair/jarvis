@@ -132,3 +132,61 @@ def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeyp
     assert delivered.wait(3)
     assert original_wait(timeout_sec=3), 'Owned late query did not drain'
     assert late == [None], 'A stopped daemon admitted another reply'
+
+
+@pytest.mark.parametrize("stopped_during_preflight", [False, True])
+def test_chat_readiness_identifies_a_live_conversation(
+    monkeypatch, mock_config, tmp_path, runtime, stopped_during_preflight,
+):
+    mock_config.db_path = str(tmp_path / "owned-chat.db")
+    mock_config.location_enabled = False
+    mock_config.dictation_enabled = False
+    mock_config.mcps = {"owned": {}}
+    preflight_finished = Event()
+    completed = Event()
+    replies = []
+    monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "owned.lock"))
+    monkeypatch.setattr(daemon, "load_settings", lambda: mock_config)
+    monkeypatch.setattr(daemon, "_install_signal_handlers", lambda: None)
+    monkeypatch.setattr(daemon, "_check_and_update_diary", lambda *a, **kw: None)
+    monkeypatch.setattr(daemon, "_global_tts_engine", None)
+    monkeypatch.setattr(daemon, "_warm_profile_graph_listener", None)
+    monkeypatch.setattr("jarvis.tools.external.mcp_runtime.shutdown_runtime", lambda: None)
+
+    def preflight(*args, **kwargs):
+        assert not replies
+        preflight_finished.set()
+        if stopped_during_preflight:
+            daemon.request_stop()
+        return {}, {}
+
+    def reply(*, db, dialogue_memory, text, **kwargs):
+        assert preflight_finished.is_set()
+        assert isinstance(dialogue_memory, DialogueMemory)
+        assert db.conn.execute("SELECT 1").fetchone()[0] == 1
+        return text
+
+    def complete(value):
+        replies.append(value)
+        completed.set()
+
+    def chat_ready():
+        assert preflight_finished.is_set()
+        daemon.submit_text_query("Owned first query", on_complete=complete)
+        assert completed.wait(3)
+        daemon.request_stop()
+
+    voice = SimpleNamespace(
+        start=lambda: None, stop=lambda: None, join=lambda **kw: None, is_alive=lambda: False,
+    )
+    tts = SimpleNamespace(enabled=False, stop=lambda: None)
+    monkeypatch.setattr(daemon, "initialize_mcp_tools", preflight)
+    monkeypatch.setattr(daemon, "VoiceListener", lambda *a, **kw: voice)
+    monkeypatch.setattr(daemon, "create_tts_engine", lambda **kw: tts)
+    monkeypatch.setattr("jarvis.reply.engine.run_reply_engine", reply)
+    monkeypatch.setattr(daemon, "time", SimpleNamespace(time=time.time, sleep=lambda _: daemon.request_stop()))
+
+    daemon.main(on_chat_ready=chat_ready)
+
+    assert preflight_finished.is_set()
+    assert replies == ([] if stopped_during_preflight else ["Owned first query"])
