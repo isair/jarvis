@@ -8,7 +8,9 @@ changing runtime globals. Smoke initialisation follows the same ownership
 rule and raises on contention. An in-process caller can supply an event owned
 by its daemon run. The lock owner observes the shutdown event from admission
 through shutdown. The caller can also cancel admission before its shutdown
-callbacks are ready. A smoke run raises if admission is cancelled.
+callbacks are ready. A smoke run raises if admission is cancelled. A refused
+entry reports no shutdown. An admitted run captures its shutdown outcome
+before releasing the lock.
 
 The default file is `jarvis_daemon.lock` under macOS Application Support/Jarvis,
 Windows LOCALAPPDATA/Jarvis or Unix ~/.jarvis. `JARVIS_DAEMON_LOCK` overrides

@@ -860,8 +860,8 @@ def main(
     *,
     stop_event: threading.Event | None = None,
     startup_cancel_event: threading.Event | None = None,
-) -> None:
-    """Main daemon entry point.
+) -> bool:
+    """Main daemon entry point, returning whether this run shut down gracefully.
 
     The per-user OS lock covers initialisation, the event loop and cleanup.
     Contenders return before any runtime globals or stop flags are changed.
@@ -888,10 +888,11 @@ def main(
         debug_log("daemon start refused: another daemon holds the lock", "jarvis")
         if smoke_test:
             raise RuntimeError("Another Jarvis daemon is already running; smoke initialisation was not performed")
-        return
+        return False
     try:
         _global_stop_event = stop_event
         _run_daemon(smoke_test, startup_cancel_event=startup_cancel_event)
+        return is_stop_requested()
     finally:
         _global_voice_listener = None
         _global_stop_event = None

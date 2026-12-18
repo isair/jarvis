@@ -1765,13 +1765,11 @@ class DaemonThread(KeepAliveWorker):
                 self.log_signals.new_log.emit("🚀 Jarvis daemon started\n")
                 self.log_signals.new_log.emit("📋 Initializing daemon components...\n")
 
-                daemon_main(
+                stopped = daemon_main(
                     stop_event=self._stop_event,
                     startup_cancel_event=self._startup_cancel_event,
                 )
-
-                from jarvis.daemon import is_stop_requested
-                if is_stop_requested():
+                if stopped or self._stop_event.is_set() or self._startup_cancel_event.is_set():
                     self.log_signals.new_log.emit("✅ Daemon stopped gracefully\n")
                 else:
                     self.log_signals.new_log.emit("⚠️ Daemon exited unexpectedly\n")
