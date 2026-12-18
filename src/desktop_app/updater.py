@@ -349,6 +349,7 @@ def check_for_updates(channel: Optional[UpdateChannel] = None) -> UpdateStatus:
                 latest_release=None,
             )
 
+        newer_releases.sort(key=lambda release: parse_version(release.version), reverse=True)
         return UpdateStatus(
             update_available=True,
             current_version=current_version,

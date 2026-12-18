@@ -435,6 +435,9 @@ The desktop app includes an auto-update mechanism:
 
 Updates are only available in bundled mode (PyInstaller builds).
 
+The stable channel offers the highest newer version with a compatible installer
+and lists the corresponding changelogs in descending version order.
+
 ### Platform-Specific Update Installation
 
 | Platform | Strategy |
