@@ -175,6 +175,8 @@ Connect MCP servers for browser automation, Home Assistant, GitHub, databases an
 - 📥 **Whisper download failures:** Faster-whisper downloads have a five-minute limit. Restart Jarvis after a crash or timeout to resume the download and keep using cached models offline. For incomplete models, Logs names the required files that are missing or empty.
 - 🎤 **Whisper cache errors:** Jarvis attempts one clean download recovery per startup. If it fails, check connectivity and free disk space, then follow the printed cache guidance and restart. Device fallbacks retain files downloaded during recovery.
 
+- 💾 **Whisper cannot allocate memory:** Close other applications or choose a smaller Whisper model in Settings, then restart Jarvis.
+
 <details>
 <summary><strong>No default microphone found</strong></summary>
 

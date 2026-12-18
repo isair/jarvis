@@ -154,6 +154,43 @@ def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, cap
     assert 'Listening!' not in output
 
 
+@pytest.mark.parametrize('memory_failure', ['mkl', 'python'])
+@pytest.mark.parametrize('explicit_model', [False, True])
+def test_model_allocation_failure_gives_recovery_guidance(
+    tmp_path, monkeypatch, capsys, memory_failure, explicit_model,
+):
+    listener, module = listener_for_loading(monkeypatch)
+    cache = complete_model(tmp_path / 'private-model')
+    if explicit_model:
+        listener.cfg.whisper_model = str(cache)
+
+        def forbidden_download(*args, **kwargs):
+            pytest.fail('A complete configured local model must stay offline')
+
+        monkeypatch.setattr('faster_whisper.utils.download_model', forbidden_download)
+    else:
+        monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', lambda name: str(cache))
+    configured_model = listener.cfg.whisper_model
+
+    def fail_model_load(*args, **kwargs):
+        if memory_failure == 'mkl':
+            raise RuntimeError(f'mkl_malloc: failed to allocate memory ({cache})')
+        raise MemoryError(str(cache))
+
+    monkeypatch.setattr(module, 'WhisperModel', fail_model_load)
+    listener.run()
+
+    output = capsys.readouterr().out
+    assert 'Failed to load Whisper model' in output
+    assert 'allocate memory' in output
+    assert 'smaller Whisper model in Settings' in output
+    assert 'restart Jarvis' in output
+    assert str(cache) not in output
+    assert 'Listening!' not in output
+    assert listener.cfg.whisper_model == configured_model
+    assert (cache / 'model.bin').read_bytes() == b'{}'
+
+
 def test_listener_passes_complete_path_and_forbids_network_loading(tmp_path, monkeypatch):
     import numpy as np
     from types import SimpleNamespace
@@ -192,6 +229,26 @@ def test_runtime_cpu_recovery_uses_isolated_local_model(tmp_path, monkeypatch):
         return SimpleNamespace(transcribe=transcribe, model=SimpleNamespace(device='cpu'))
     monkeypatch.setattr(module, 'WhisperModel', load)
     assert listener._transcribe_audio(np.zeros(16000)) == ('recovered speech', 'en', ())
+
+
+def test_cpu_recovery_reports_allocation_failure(tmp_path, monkeypatch, capsys):
+    import numpy as np
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener._whisper_device = 'cuda'
+    listener.model = MagicMock()
+    listener.model.transcribe.side_effect = RuntimeError('CUDA runtime failed')
+    cache = complete_model(tmp_path / 'private-cpu-model')
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', lambda name: str(cache))
+
+    def fail_cpu_load(*args, **kwargs):
+        raise MemoryError(str(cache))
+
+    monkeypatch.setattr(module, 'WhisperModel', fail_cpu_load)
+    assert listener._transcribe_audio(np.zeros(16000)) == ('', None, ())
+    output = capsys.readouterr().out
+    assert output.count('smaller Whisper model in Settings') == 1
+    assert str(cache) not in output
 
 
 def test_local_directory_cannot_trigger_tokeniser_download(tmp_path, monkeypatch):
@@ -443,6 +500,42 @@ def test_retry_stops_when_preparation_becomes_non_retryable(monkeypatch, capsys,
     output = capsys.readouterr().out
     assert 'terminal preparation failure' in output
     assert 'Listening!' not in output
+
+
+@pytest.mark.parametrize('initial_failure', ['rate_limit', 'incomplete_download', 'corrupt_cache'])
+def test_startup_does_not_retry_or_discard_cache_after_allocation_failure(
+    tmp_path, monkeypatch, capsys, retry_listener, initial_failure,
+):
+    listener, module, _pause = retry_listener
+    monkeypatch.setattr('huggingface_hub.constants.HF_HUB_CACHE', str(tmp_path))
+    original = complete_model(tmp_path / 'models--Test--whisper' / 'snapshots' / 'original')
+    restored = tmp_path / 'models--Test--whisper' / 'snapshots' / 'restored'
+    first = (str(original) if initial_failure == 'corrupt_cache'
+             else model_download.ModelDownloadError(initial_failure, 'initial preparation failure'))
+    outcomes = iter([first, str(restored)])
+
+    def prepare(name):
+        try:
+            outcome = next(outcomes)
+        except StopIteration:
+            pytest.fail('Allocation failure must stop further model preparation')
+        if isinstance(outcome, Exception):
+            raise outcome
+        return str(complete_model(Path(outcome)))
+
+    def load(path, **options):
+        if path == str(original):
+            raise RuntimeError(f"Unable to open file 'model.bin' in model '{original}'")
+        raise MemoryError(str(restored))
+
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', prepare)
+    monkeypatch.setattr(module, 'WhisperModel', load)
+    listener.run()
+    output = capsys.readouterr().out
+    assert output.count('smaller Whisper model in Settings') == 1
+    assert 'manually deleting' not in output
+    assert 'Listening!' not in output
+    assert (restored / 'model.bin').read_bytes() == b'{}'
 
 
 def test_cache_recovery_stops_after_download_child_failure(tmp_path, monkeypatch, capsys):
