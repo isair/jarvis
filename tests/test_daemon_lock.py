@@ -53,7 +53,7 @@ def test_second_main_is_refused_without_reviving_a_stopping_daemon(tmp_path, mon
     from jarvis import daemon
     monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "jarvis_daemon.lock"))
     ran = []
-    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False: ran.append(smoke_test))
+    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False, **_: ran.append(smoke_test))
 
     held = acquire_daemon_lock()  # a first daemon, mid-shutdown
     monkeypatch.setattr(daemon, "_global_stop_requested", False)
@@ -124,7 +124,7 @@ sys.stdin.read()
 def test_exception_in_daemon_releases_lock(tmp_path, monkeypatch):
     from jarvis import daemon
     monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "daemon.lock"))
-    def fail(smoke_test=False):
+    def fail(smoke_test=False, **_):
         raise RuntimeError("startup failed")
     monkeypatch.setattr(daemon, "_run_daemon", fail)
     with pytest.raises(RuntimeError, match="startup failed"):
@@ -140,7 +140,7 @@ def test_smoke_initialisation_cannot_revive_active_daemon(tmp_path, monkeypatch)
     monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "daemon.lock"))
     held = acquire_daemon_lock()
     ran = []
-    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False: ran.append(smoke_test))
+    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False, **_: ran.append(smoke_test))
     monkeypatch.setattr(daemon, "_global_stop_requested", True)
     try:
         with pytest.raises(RuntimeError, match="already running"):
@@ -170,3 +170,47 @@ def test_pid_write_failure_releases_ownership(tmp_path, monkeypatch):
     handle = acquire_daemon_lock(path)
     assert handle is not None
     release_daemon_lock(handle)
+
+
+@pytest.mark.unit
+def test_refused_stop_event_cannot_cancel_the_current_daemon(tmp_path, monkeypatch):
+    from threading import Event
+    from jarvis import daemon
+
+    monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "jarvis_daemon.lock"))
+    monkeypatch.setattr(daemon, "_global_stop_requested", False)
+    owned = Event()
+    refused = Event()
+    refused.set()
+
+    def run(smoke_test, **_):
+        daemon.main(stop_event=refused)
+        assert not daemon.is_stop_requested(), "The refused run cancelled the current owner"
+        owned.set()
+        assert daemon.is_stop_requested(), "The current owner's event was ignored"
+
+    monkeypatch.setattr(daemon, "_run_daemon", run)
+    daemon.main(stop_event=owned)
+    assert not daemon.is_stop_requested(), "The retired owner's event leaked into another run"
+
+
+@pytest.mark.unit
+def test_smoke_does_not_report_initialisation_when_owner_already_stopped(tmp_path, monkeypatch):
+    from threading import Event
+    from jarvis import daemon
+
+    monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "jarvis_daemon.lock"))
+    monkeypatch.setattr(daemon, "_global_stop_requested", False)
+    stopped = Event()
+    stopped.set()
+
+    def unexpected_settings():
+        pytest.fail("A stopped smoke run attempted to initialise")
+
+    monkeypatch.setattr(daemon, "load_settings", unexpected_settings)
+    with pytest.raises(RuntimeError, match="initialisation was cancelled"):
+        daemon.main(smoke_test=True, stop_event=stopped)
+
+    held = acquire_daemon_lock()
+    assert held is not None
+    release_daemon_lock(held)

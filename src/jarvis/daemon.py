@@ -52,6 +52,7 @@ def _start_tts_engine(tts) -> None:
 # Global instances for coordination between modules
 _global_dialogue_memory: Optional[DialogueMemory] = None
 _global_stop_requested: bool = False
+_global_stop_event: threading.Event | None = None
 _warm_profile_graph_listener = None  # registered callback, kept for shutdown unregister
 _global_tts_engine = None  # TTS engine reference for face animation polling
 _global_dictation_engine = None  # Dictation engine reference for history UI
@@ -112,7 +113,7 @@ def set_voice_listening_paused(paused: bool) -> Optional[bool]:
     if not isinstance(paused, bool):
         raise ValueError("Voice pause requires a Boolean")
     voice = _global_voice_listener
-    if voice is None or _global_stop_requested or not voice.is_alive() or voice._should_stop:
+    if voice is None or is_stop_requested() or not voice.is_alive() or voice._should_stop:
         return None
     voice.set_capture_paused('user', paused)
     return voice.is_capture_paused('user')
@@ -623,7 +624,8 @@ def wait_for_chat_worker(timeout_sec: float = 5.0) -> bool:
 
 def is_stop_requested() -> bool:
     """Check if a stop has been requested."""
-    return _global_stop_requested
+    stop_event = _global_stop_event
+    return _global_stop_requested or (stop_event is not None and stop_event.is_set())
 
 
 def get_tts_engine():
@@ -853,8 +855,13 @@ def _check_and_update_diary(
         _notify("complete", False)
 
 
-def main(smoke_test: bool = False) -> None:
-    """Main daemon entry point.
+def main(
+    smoke_test: bool = False,
+    *,
+    stop_event: threading.Event | None = None,
+    startup_cancel_event: threading.Event | None = None,
+) -> bool:
+    """Main daemon entry point, returning whether this run shut down gracefully.
 
     The per-user OS lock covers initialisation, the event loop and cleanup.
     Contenders return before any runtime globals or stop flags are changed.
@@ -863,8 +870,11 @@ def main(smoke_test: bool = False) -> None:
         smoke_test: If True, initialise all components, print a success
             marker, and return without entering the main event loop.
             Used by CI smoke tests to verify the build is not broken.
+        stop_event: Shutdown signal owned by an in-process caller for this run.
+        startup_cancel_event: Admission signal for a worker whose shutdown
+            callbacks may still be getting ready.
     """
-    global _global_voice_listener
+    global _global_voice_listener, _global_stop_event
     from .daemon_lock import acquire_daemon_lock, lock_holder_pid, release_daemon_lock
 
     lock = acquire_daemon_lock()
@@ -878,15 +888,22 @@ def main(smoke_test: bool = False) -> None:
         debug_log("daemon start refused: another daemon holds the lock", "jarvis")
         if smoke_test:
             raise RuntimeError("Another Jarvis daemon is already running; smoke initialisation was not performed")
-        return
+        return False
     try:
-        _run_daemon(smoke_test)
+        _global_stop_event = stop_event
+        _run_daemon(smoke_test, startup_cancel_event=startup_cancel_event)
+        return is_stop_requested()
     finally:
         _global_voice_listener = None
+        _global_stop_event = None
         release_daemon_lock(lock)
 
 
-def _run_daemon(smoke_test: bool = False) -> None:
+def _run_daemon(
+    smoke_test: bool = False,
+    *,
+    startup_cancel_event: threading.Event | None = None,
+) -> None:
     """Initialise and run the daemon while holding its single-instance lock."""
     global _global_dialogue_memory, _global_stop_requested, _global_tts_engine, _global_dictation_engine
     global _global_task_manager
@@ -895,6 +912,12 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     # The lock prevents contenders from resetting a stopping runtime.
     _global_stop_requested = False
+    if is_stop_requested() or (startup_cancel_event is not None and startup_cancel_event.is_set()):
+        request_stop()
+        debug_log("daemon stopped before initialisation", "jarvis")
+        if smoke_test:
+            raise RuntimeError("Daemon smoke initialisation was cancelled")
+        return
 
     _install_signal_handlers()
 
@@ -1264,7 +1287,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     try:
         # Main daemon loop
-        while not _global_stop_requested:
+        while not is_stop_requested():
             time.sleep(1.0)
             now = time.time()
 
@@ -1275,7 +1298,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
         # Keep voice thread alive (unless stop requested)
         if voice_thread is not None:
-            while voice_thread.is_alive() and not _global_stop_requested:
+            while voice_thread.is_alive() and not is_stop_requested():
                 time.sleep(0.5)
                 _check_and_update_diary(db, cfg, verbose=False)
 

@@ -51,11 +51,16 @@ def test_submission_cannot_start_after_shutdown_wins_admission(monkeypatch, runt
     assert started == ([] if stop_during_admission else ['Owned query'])
 
 
-@pytest.mark.parametrize('smoke,exit_mode', [(False, 'requested'), (False, 'interrupt'), (False, 'error'), (True, 'requested')])
+@pytest.mark.parametrize('smoke,exit_mode', [
+    (False, 'requested'), (False, 'interrupt'), (False, 'error'),
+    (True, 'requested'), (False, 'owner_event'),
+])
 def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeypatch, mock_config, tmp_path, runtime, smoke, exit_mode):
     entered, release, finished, closed = Event(), Event(), Event(), Event()
     early_close, early_diary, usable = Event(), Event(), Event()
+    owned_stop = Event()
     completed, errors = [], []
+    monkeypatch.setenv('JARVIS_DAEMON_LOCK', str(tmp_path / 'owned.lock'))
     mock_config.db_path = str(tmp_path / 'owned.db')
     mock_config.location_enabled = False
     mock_config.dictation_enabled = False
@@ -81,6 +86,8 @@ def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeyp
         assert entered.wait(3)
         if exit_mode == 'requested':
             daemon.request_stop()
+        elif exit_mode == 'owner_event':
+            owned_stop.set()
 
     def save_diary(*args, **kwargs):
         if entered.is_set() and not finished.is_set(): early_diary.set()
@@ -97,14 +104,21 @@ def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeyp
         def interrupted_sleep(seconds):
             if exit_mode == 'interrupt':
                 raise KeyboardInterrupt
+            if exit_mode == 'owner_event':
+                raise AssertionError('Daemon loop ran after its owner requested Stop')
             raise RuntimeError('Owned daemon loop failure')
         monkeypatch.setattr(daemon, 'time', SimpleNamespace(time=time.time, sleep=interrupted_sleep))
     original_wait = daemon.wait_for_chat_worker
     monkeypatch.setattr(daemon, 'wait_for_chat_worker', lambda **kw: original_wait(timeout_sec=0.01))
 
     def run():
-        try: daemon._run_daemon(smoke_test=smoke)
-        except Exception as error: errors.append(error)
+        try:
+            if exit_mode == 'owner_event':
+                daemon.main(stop_event=owned_stop)
+            else:
+                daemon._run_daemon(smoke_test=smoke)
+        except Exception as error:
+            errors.append(error)
     owner = Thread(target=run)
     owner.start()
     try:
