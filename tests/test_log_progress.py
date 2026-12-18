@@ -57,6 +57,7 @@ def test_ready_dismisses_preparation_card_and_preserves_log(qapp, ready_message)
     window.append_log(ready_message + '\n')
     assert window.download_card.isHidden()
     assert ready_message in window.log_display.toPlainText()
+    window.append_log('🚀 Jarvis daemon started\n')
     window.append_log('📥 Checking Whisper model files (first run may download a large model)...\n')
     assert not window.download_card.isHidden()
     window.close()
@@ -431,6 +432,81 @@ def test_faster_whisper_loading_then_input_failure_ends_progress(
                            'Model files ready · loading into memory and warming up', '%p%']
         assert 'Owned microphone cannot open' in window.log_display.toPlainText()
         assert window.download_bar.format() == 'Interrupted'
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize('message', [
+    '❌ Voice listening unavailable because audio processing could not load.',
+    '❌ Audio system not available - sounddevice failed to load',
+    '❌ No microphone found. Please connect a microphone.',
+    '❌ Audio system error: Owned PortAudio device query failed',
+    '❌ Selected microphone not found. Choose an available input in Settings.',
+    '❌ System default microphone unavailable. Choose an available input in Jarvis Settings.',
+    '❌ Microphone permission check failed: Owned recording device failed',
+    '❌ Microphone startup check failed: Owned recording device failed',
+    '❌ MLX Whisper not available. Install with: pip install mlx-whisper',
+    '❌ faster-whisper not available. Install with: pip install faster-whisper',
+    '❌ Speech recognition unavailable because faster-whisper could not load.',
+    '❌ Daemon runtime error: Owned model loader failed',
+    '❌ Daemon setup error: Owned setup failed',
+    '⏸️ Daemon interrupted',
+    '⏸️ Jarvis daemon stopped',
+])
+def test_terminal_voice_messages_end_an_active_progress_wait(qapp, message):
+    from desktop_app.app import LogViewerWindow
+
+    window = LogViewerWindow()
+    try:
+        window.append_log('weights.npz: 40%|xxxx| 4M/10M [00:04<00:06, 1MB/s]\n')
+        window.append_log(f'⚠️ Retry diagnostic includes {message}\n')
+        assert window.download_bar.format() == '%p%'
+        assert window._progress_timer.isActive()
+        window.append_log(f'  {message}\n')
+        assert not window.download_card.isHidden()
+        assert window.download_bar.format() == 'Interrupted'
+        assert not window._progress_timer.isActive()
+        assert message in window.log_display.toPlainText()
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize('needs_preparation', [False, True])
+def test_live_cpu_recovery_does_not_restart_startup_progress(
+        qapp, monkeypatch, capsys, tmp_path, needs_preparation):
+    from types import SimpleNamespace
+    import numpy as np
+    from desktop_app.app import LogViewerWindow
+    from jarvis.listening import listener as voice, model_download
+    from test_whisper_runtime_recovery import listener_with_model, successful_decode
+
+    def broken_decode(*args, **kwargs):
+        raise RuntimeError('CUDA failed with error invalid device ordinal')
+
+    def prepare_model(name):
+        if needs_preparation:
+            print('  📥 Checking Whisper model files (first run may download a large model)...')
+        return str(tmp_path)
+
+    listener = listener_with_model(monkeypatch, 'cuda', broken_decode)
+    monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', prepare_model)
+    monkeypatch.setattr(voice, 'WhisperModel', lambda *a, **kw: SimpleNamespace(
+        model=SimpleNamespace(device='cpu'), transcribe=successful_decode,
+    ))
+
+    window = LogViewerWindow()
+    try:
+        window.append_log('🎙️  Listening! Try:\n')
+        assert listener._transcribe_audio(np.zeros(16000)) == ('hello Jarvis', 'en', ())
+        window.append_log(capsys.readouterr().out)
+        assert '(runtime recovery)' in window.log_display.toPlainText()
+        assert window.download_card.isHidden()
+        assert not window._progress_timer.isActive()
+
+        window.append_log('🚀 Jarvis daemon started\n')
+        window.append_log("     🎤 Loading Whisper 'small' (device=cpu, compute=int8)...\n")
+        assert not window.download_card.isHidden()
+        assert window.download_title.text() == '🎤 Preparing speech recognition'
     finally:
         window.close()
 
