@@ -529,6 +529,12 @@ LLM startup messages report warmup probe results, not role readiness. Chat, judg
 
 MLX Whisper prepares files through Hugging Face's snapshot cache before loading the model. The desktop displays the Hub's native per-file byte progress rather than an outer file-count bar. Existing caching, authentication, offline cache fallback and transfer resume remain owned by the Hub. The resulting local path is used for both warmup and subsequent transcription so the in-memory MLX model is reused.
 
+Once Stop reaches the listener, it exits at the next MLX startup boundary,
+including after an active download, native warmup or status message finishes.
+Only an active listener starts another preparation attempt, enters a retry
+wait, announces readiness or proceeds to audio input. The listener checks
+again just before opening the input stream for normal capture.
+
 Startup distinguishes checking/downloading model files, loading into memory and warming up, and model readiness. Starting the listener thread is not reported as voice readiness. A failed download does not emit a loading or ready message.
 
 ### Isolated faster-whisper downloads
