@@ -1275,6 +1275,7 @@ class LogViewerWindow(QMainWindow):
         self._download_times = {}
         self._last_progress_at = 0.0
         self._progress_detail = ""
+        self._voice_progress_phase = 'starting'
         self._progress_timer = QTimer(self)
         self._progress_timer.setInterval(1000)
         self._progress_timer.timeout.connect(self._refresh_download_status)
@@ -1293,9 +1294,29 @@ class LogViewerWindow(QMainWindow):
     def append_log(self, text: str) -> None:
         """Keep transfer updates in a card and important events in the timeline."""
         for line in clean_log(text).replace('\r', '\n').splitlines():
-            if not line.strip():
+            message = line.strip()
+            if not message:
                 continue
-            progress = parse_progress(line)
+            daemon_ended = message.startswith((
+                '❌ Daemon runtime error:',
+                '❌ Daemon setup error:',
+                '⚠️ Daemon exited unexpectedly',
+                '👋 Daemon stopped',
+                '✅ Daemon stopped gracefully',
+                '⏸️ Daemon interrupted',
+                '⏸️ Jarvis daemon stopped',
+            ))
+            if message == '🚀 Jarvis daemon started':
+                self._voice_progress_phase = 'starting'
+            elif daemon_ended:
+                self._voice_progress_phase = 'stopped'
+            elif self._voice_progress_phase == 'stopped':
+                self._append_event(line)
+                continue
+            elif message == '🎙️  Listening! Try:':
+                self._voice_progress_phase = 'listening'
+
+            progress = None if daemon_ended else parse_progress(line)
             if progress:
                 previous = self._downloads.get(progress.name)
                 self._downloads[progress.name] = progress
@@ -1323,7 +1344,8 @@ class LogViewerWindow(QMainWindow):
                     self._progress_timer.stop()
                     self.download_card.hide()
                 continue
-            if line.startswith('📥 Checking Whisper model files'):
+            if (self._voice_progress_phase == 'starting'
+                    and message.startswith('📥 Checking Whisper model files')):
                 self._downloads.clear()
                 self._download_times.clear()
                 self.download_card.show()
@@ -1334,7 +1356,7 @@ class LogViewerWindow(QMainWindow):
                 self.download_detail.setText(self._progress_detail)
                 self._last_progress_at = time.monotonic()
                 self._progress_timer.start()
-            elif line.startswith('🎤 Loading Whisper into memory'):
+            elif self._voice_progress_phase == 'starting' and message.startswith('🎤 Loading Whisper '):
                 self._progress_timer.stop()
                 self.download_card.show()
                 self.download_title.setText('🎤 Preparing speech recognition')
@@ -1342,13 +1364,33 @@ class LogViewerWindow(QMainWindow):
                 self.download_bar.setRange(0, 0)
                 self._progress_detail = 'Model files ready · loading into memory and warming up'
                 self.download_detail.setText(self._progress_detail)
-            elif ('MLX Whisper' in line and 'ready (Apple Silicon GPU)' in line
-                  or line.strip() == '🎙️  Listening! Try:'):
+            elif (message == '🎙️  Listening! Try:'
+                  or (message.startswith("🎤 MLX Whisper '")
+                      and message.endswith("' ready (Apple Silicon GPU)"))):
                 self._progress_timer.stop()
                 self.download_card.hide()
-            if any(message in line for message in (
-                'Download failed', 'Download error', 'Failed to initialise MLX Whisper',
-                'Daemon exited unexpectedly', 'Daemon stopped',
+            if daemon_ended or message.startswith((
+                '❌ Voice listening unavailable because audio processing could not load.',
+                '❌ Audio system not available - sounddevice failed to load',
+                '❌ Audio system error:',
+                '❌ No microphone found.',
+                '❌ Selected microphone not found.',
+                '❌ System default microphone unavailable.',
+                '❌ Microphone permission check failed:',
+                '❌ Microphone startup check failed:',
+                '❌ MLX Whisper not available.',
+                '❌ faster-whisper not available.',
+                '❌ Speech recognition unavailable because faster-whisper could not load.',
+                '❌ Failed to load Whisper model',
+                '❌ Failed to prepare Whisper model:',
+                '❌ Microphone access denied',
+                '❌ Microphone is being used by another application',
+                '❌ Failed to open microphone:',
+                '❌ Failed to start audio recording:',
+                '❌ Failed to start recording:',
+                '❌ Failed to initialise MLX Whisper:',
+                '❌ Download failed:',
+                '❌ Download error:',
             )):
                 self._progress_timer.stop()
                 self._downloads.clear()
@@ -1419,8 +1461,13 @@ class LogViewerWindow(QMainWindow):
             debug_log(f'Issue report settings unavailable: {type(exc).__name__}', 'desktop')
         log_content = self.log_display.toPlainText()
         if not self.download_card.isHidden():
-            percentage = f"{self.download_bar.value()}% · " if self.download_bar.maximum() else ''
-            log_content += f"\n{self.download_title.text()}: {percentage}{self.download_detail.text()}\n"
+            if self.download_bar.format() == 'Interrupted':
+                status = 'Interrupted · '
+            elif self.download_bar.maximum():
+                status = f"{self.download_bar.value()}% · "
+            else:
+                status = ''
+            log_content += f"\n{self.download_title.text()}: {status}{self.download_detail.text()}\n"
         logs = _truncate_logs_for_report(scrub_secrets(log_content), 5000)
         debug_log('Issue report composer opened for local review', 'desktop')
         dialog = IssueReportDialog(logs, version=version, metadata=metadata, parent=self)
@@ -3195,6 +3242,8 @@ class JarvisSystemTray:
                         3000
                     )
 
+                    if not self._daemon_stop_expected:
+                        self.log_signals.new_log.emit("⚠️ Daemon exited unexpectedly\n")
                     debug_log("daemon process ended unexpectedly", "desktop")
 
         self._sync_voice_pause_controls()

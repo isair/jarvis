@@ -1874,8 +1874,8 @@ class TestListeningWindowVisibility:
         assert tray.is_listening is False
         fake_state.set_state.assert_called_once_with(JarvisState.ASLEEP)
 
-    def test_check_daemon_status_subprocess_crash_puts_face_asleep(self, qapp, monkeypatch):
-        """An unexpected subprocess exit also puts the face back to sleep."""
+    def test_check_daemon_status_subprocess_crash_clears_progress_and_puts_face_asleep(self, qapp, monkeypatch):
+        """An unexpected subprocess exit resets the tray and interrupts progress."""
         import desktop_app.app as app_mod
         from PyQt6.QtGui import QAction
 
@@ -1886,9 +1886,10 @@ class TestListeningWindowVisibility:
         fake_proc = MagicMock()
         fake_proc.poll.return_value = 1  # process exited with an error
         tray.daemon_process = fake_proc
-        tray.log_viewer = MagicMock()
+        tray.log_viewer = app_mod.LogViewerWindow()
         tray.face_window = MagicMock()
-        tray.log_signals = MagicMock()
+        tray.log_signals = app_mod.LogSignals()
+        tray.log_signals.new_log.connect(tray.log_viewer.append_log)
         tray.tray_icon = MagicMock()
         tray.toggle_action = QAction("⏻ Turn Off")
         tray.status_action = MagicMock()
@@ -1899,10 +1900,24 @@ class TestListeningWindowVisibility:
         tray._initialise_voice_pause_controls()
 
         fake_state, JarvisState = self._patch_face_state(monkeypatch)
-        tray.check_daemon_status()
-        assert tray.is_listening is False
-        assert tray.toggle_action.text() == "▶️ Turn On"
-        fake_state.set_state.assert_called_once_with(JarvisState.ASLEEP)
+        try:
+            tray.log_viewer.append_log('  📥 Checking Whisper model files...\n')
+            assert tray.log_viewer._progress_timer.isActive()
+
+            tray.check_daemon_status()
+
+            assert tray.is_listening is False
+            assert tray.toggle_action.text() == "▶️ Turn On"
+            fake_state.set_state.assert_called_once_with(JarvisState.ASLEEP)
+            assert 'Daemon exited unexpectedly' in tray.log_viewer.log_display.toPlainText()
+            assert tray.log_viewer.download_bar.format() == 'Interrupted'
+            assert not tray.log_viewer._progress_timer.isActive()
+
+            tray.log_viewer.append_log('weights.npz: 40%|xxxx| 4M/10M [00:04<00:06, 1MB/s]\n')
+            assert tray.log_viewer.download_bar.format() == 'Interrupted'
+            assert not tray.log_viewer._progress_timer.isActive()
+        finally:
+            tray.log_viewer.close()
 
     def test_stop_daemon_subprocess_does_not_hide_windows(self, qapp, monkeypatch):
         tray, fake_dialog = self._tray_for_stop_subprocess(monkeypatch)
