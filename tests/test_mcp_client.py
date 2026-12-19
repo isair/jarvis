@@ -402,23 +402,28 @@ def test_invalid_later_tool_page_does_not_expose_response_values(monkeypatch, sh
 
 @pytest.mark.unit
 @pytest.mark.parametrize("persistent", [True, False], ids=["persistent", "one-shot"])
+@pytest.mark.parametrize("valid_page", [True, False], ids=["valid-page", "invalid-page"])
 def test_discovery_rejects_a_page_returned_after_the_deadline(
-    monkeypatch, shutdown_persistent_runtime, persistent,
+    monkeypatch, shutdown_persistent_runtime, persistent, valid_page,
 ):
     import time
+    import traceback
     from types import SimpleNamespace
 
     from mcp.types import ListToolsResult, Tool
     from jarvis.tools.external import mcp_client
 
     delay = 0.0
+    raw_value = "owned fixture value"
 
     async def list_page(cursor):
         nonlocal delay
         if cursor is None:
             return ListToolsResult(tools=[], nextCursor="second")
         delay = 2
-        return ListToolsResult(tools=[Tool(name="late", inputSchema={"type": "object"})])
+        if valid_page:
+            return ListToolsResult(tools=[Tool(name="late", inputSchema={"type": "object"})])
+        return ListToolsResult.model_validate({"tools": [], "nextCursor": [raw_value]})
 
     clock = SimpleNamespace(monotonic=lambda: time.monotonic() + delay)
     monkeypatch.setattr(mcp_client, "time", clock, raising=False)
@@ -426,11 +431,12 @@ def test_discovery_rejects_a_page_returned_after_the_deadline(
     _patch_mcp_doubles(monkeypatch, *doubles)
     client = mcp_client.MCPClient({"fixture": {"command": "fixture", "timeout_sec": 1}})
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(TimeoutError) as error:
         if persistent:
             client.list_tools("fixture")
         else:
             asyncio.run(client.list_tools_async("fixture"))
+    assert raw_value not in "".join(traceback.format_exception(error.value))
 
 
 @pytest.mark.unit

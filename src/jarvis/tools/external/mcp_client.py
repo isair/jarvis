@@ -32,9 +32,11 @@ async def _list_tool_pages(session: ClientSession, *, deadline: float) -> Any:
         try:
             page = await session.list_tools() if cursor is None else await session.list_tools(cursor=cursor)
         except ValidationError:
-            remaining_time()
-            raise RuntimeError("MCP tool discovery received an invalid page") from None
+            page = None
+        # Report the deadline or invalid page outside the SDK validation traceback.
         remaining_time()
+        if page is None:
+            raise RuntimeError("MCP tool discovery received an invalid page")
         return page
 
     with fail_after(remaining_time()):
