@@ -1065,11 +1065,10 @@ class _ModelFetchWorker(KeepAliveWorker):
 
     def __init__(self, base_url: str, api_key: str):
         super().__init__()
-        self._base_url = base_url
-        self._api_key = api_key
+        self.inputs = (base_url, api_key)
 
     def run(self):
-        models = OpenAICompatiblePage._fetch_models(self._base_url, self._api_key)
+        models = OpenAICompatiblePage._fetch_models(*self.inputs)
         self.done.emit(bool(models), models)
 
 
@@ -1096,16 +1095,14 @@ class _CapabilityWorker(KeepAliveWorker):
 
     def __init__(self, base_url: str, api_key: str, chat_model: str, embed_model: str):
         super().__init__()
-        self._base_url = base_url
-        self._api_key = api_key
-        self._chat_model = chat_model
-        self._embed_model = embed_model
+        self.inputs = (base_url, api_key, chat_model, embed_model)
 
     def run(self):
+        base_url, api_key, chat_model, embed_model = self.inputs
         try:
             from jarvis.llm import OpenAICompatibleBackend, ServerCapabilities
-            backend = OpenAICompatibleBackend(self._base_url, api_key=self._api_key or None)
-            caps = backend.check_capabilities(self._chat_model, self._embed_model or None)
+            backend = OpenAICompatibleBackend(base_url, api_key=api_key or None)
+            caps = backend.check_capabilities(chat_model, embed_model or None)
         except Exception:
             from jarvis.llm import ServerCapabilities
             caps = ServerCapabilities()
@@ -1144,6 +1141,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         self._fetch_worker = None
         self._discovery_worker = None
         self._cap_worker = None
+        self._capability_inputs = None
 
         layout = QVBoxLayout()
         layout.setSpacing(14)
@@ -1333,6 +1331,10 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         self._fast_model_combo.currentTextChanged.connect(self._refresh_memory_display)
         self._embed_model_combo.currentTextChanged.connect(self._refresh_memory_display)
         self._base_url_input.textChanged.connect(self._refresh_memory_display)
+        self._base_url_input.textChanged.connect(self._invalidate_capabilities)
+        self._api_key_input.textChanged.connect(self._invalidate_capabilities)
+        self._chat_model_combo.currentTextChanged.connect(self._invalidate_capabilities)
+        self._embed_model_combo.currentTextChanged.connect(self._invalidate_capabilities)
         self._use_ollama_embed.toggled.connect(self._refresh_memory_display)
         self._openai_link_cb.toggled.connect(self._refresh_memory_display)
 
@@ -1565,21 +1567,44 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             self._fast_model_combo.setCurrentText("")
         self.completeChanged.emit()
 
+    def _clear_capabilities(self):
+        self._capability_inputs = None
+        self._use_ollama_embed.setVisible(False)
+        self._use_ollama_embed.setChecked(False)
+
+    def _show_unverified_connection(self):
+        self._clear_capabilities()
+        self._connect_status.setText("⚠️ Connection details changed. Click Connect to verify.")
+
+    def _invalidate_capabilities(self, *_):
+        if self._capability_inputs is not None and self._capability_inputs != self._read_inputs()[:4]:
+            self._show_unverified_connection()
+
     def _on_connect(self):
-        base_url = (self._base_url_input.text() or "").strip()
+        base_url, api_key, _, _, _ = self._read_inputs()
         if not base_url:
             self._connect_status.setText("⚠️ Enter a base URL first.")
             return
+        self._discovery_worker = None
         self._connect_btn.setEnabled(False)
         self._connect_status.setText("⏳ Connecting…")
-        worker = _ModelFetchWorker(base_url, (self._api_key_input.text() or "").strip())
+        worker = _ModelFetchWorker(base_url, api_key)
         worker.done.connect(self._on_models_fetched)
         self._fetch_worker = worker  # keep a reference so it isn't GC'd
         worker.start()
 
     def _on_models_fetched(self, reached: bool, models: list):
+        worker = self.sender()
+        if worker is None or worker is not self._fetch_worker:
+            return
+        self._fetch_worker = None
+        if worker.inputs != self._read_inputs()[:2]:
+            self._connect_btn.setEnabled(True)
+            self._show_unverified_connection()
+            return
         self._populate_models(models)
         if not (reached and models):
+            self._clear_capabilities()
             self._connect_btn.setEnabled(True)
             self._connect_status.setText(
                 "⚠️ Couldn't load models. Check the URL/key and that the server "
@@ -1600,21 +1625,26 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         self.completeChanged.emit()
 
     def _start_capability_probe(self):
-        base = (self._base_url_input.text() or "").strip()
-        chat = (self._chat_model_combo.currentText() or "").strip()
+        base, api_key, chat, embed, _ = self._read_inputs()
         if not (base and chat):
             self._connect_btn.setEnabled(True)
             return
         self._connect_btn.setEnabled(False)
-        worker = _CapabilityWorker(
-            base, (self._api_key_input.text() or "").strip(),
-            chat, (self._embed_model_combo.currentText() or "").strip())
+        worker = _CapabilityWorker(base, api_key, chat, embed)
         worker.done.connect(self._on_capabilities)
         self._cap_worker = worker  # keep a reference so it isn't GC'd
         worker.start()
 
     def _on_capabilities(self, caps):
+        worker = self.sender()
+        if worker is None or worker is not self._cap_worker:
+            return
+        self._cap_worker = None
         self._connect_btn.setEnabled(True)
+        if worker.inputs != self._read_inputs()[:4]:
+            self._show_unverified_connection()
+            return
+        self._capability_inputs = worker.inputs
         self._connect_status.setText(self._capability_summary(caps))
         # Offer the Ollama-embeddings split only when the server clearly works
         # for chat but cannot embed.
@@ -1633,7 +1663,8 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             return ("⚠️ Couldn't get a response with that model. Check the URL, "
                     "key, and that the model id is loaded on the server.")
         mark = lambda ok: "✅" if ok else "⚠️"
-        parts = [f"{mark(caps.chat)} Chat", f"{mark(caps.tools)} Tool calling"]
+        parts = [f"{mark(caps.chat)} Chat",
+                 "✅ Tool calling" if caps.tools else "⚠️ Tool calling unverified"]
         parts.append("✅ Embeddings" if caps.embeddings
                      else "⚠️ No embeddings (memory uses keyword search)")
         return "   ".join(parts)
@@ -1654,6 +1685,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
                          default=(embed_models[0] if embed_models else ""))
         self._fill_combo(self._fast_model_combo, models, blank=True,
                          default=self._preferred_fast_default(models))
+        self._invalidate_capabilities()
         self._refresh_memory_display()
 
     def _fill_combo(self, combo, items, *, blank: bool, default: str):
@@ -1688,7 +1720,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             self._openai_link_cb.setChecked(False)
             self._fast_label.setVisible(True)
             self._fast_model_combo.setVisible(True)
-        self._use_ollama_embed.setVisible(False)
+        self._clear_capabilities()
         self._connect_status.setText("")
         self._refresh_memory_runtime()
         self._refresh_memory_display()
@@ -1704,6 +1736,10 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         worker.start()
 
     def _on_discovered(self, found: list):
+        worker = self.sender()
+        if worker is None or worker is not self._discovery_worker:
+            return
+        self._discovery_worker = None
         if not found:
             self._connect_status.setText("")  # nothing running; user enters details
             return

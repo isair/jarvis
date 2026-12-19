@@ -32,6 +32,8 @@ class _StubServer:
     def __init__(self, *, tools=True, embeddings=True):
         self.tools = tools
         self.embeddings = embeddings
+        self.tool_message = None
+        self.hybrid_tool_response = False
         self.calls: list[tuple[str, dict, dict]] = []  # (path, headers, body)
         server = self  # close over for the handler
 
@@ -73,21 +75,26 @@ class _StubServer:
                         self.wfile.write(b"data: [DONE]\n\n")
                         return
                     if req.get("tools"):
+                        offered = req["tools"][0]["function"]
+                        arguments = {} if offered.get("parameters") else {"location": "London"}
                         # OpenAI returns tool-call arguments as a JSON *string*.
-                        msg = {
+                        msg = server.tool_message if server.tool_message is not None else {
                             "role": "assistant",
                             "content": "",
                             "tool_calls": [{
                                 "id": "c1", "type": "function",
                                 "function": {
-                                    "name": "getWeather",
-                                    "arguments": "{\"location\": \"London\"}",
+                                    "name": offered["name"],
+                                    "arguments": json.dumps(arguments),
                                 },
                             }],
                         }
                     else:
                         msg = {"role": "assistant", "content": "Hello from stub"}
-                    self._send({"choices": [{"message": msg, "finish_reason": "stop"}]})
+                    if req.get("tools") and server.hybrid_tool_response:
+                        self._send({"message": msg})
+                    else:
+                        self._send({"choices": [{"message": msg, "finish_reason": "stop"}]})
                 elif self.path.endswith("/embeddings"):
                     if not server.embeddings:
                         self._send({"error": "embeddings not supported"}, status=404)
@@ -241,6 +248,40 @@ class TestCheckCapabilities:
             assert caps.tools is False
         finally:
             srv.stop()
+
+    @pytest.mark.parametrize("message", [
+        {"role": "assistant", "content": "pong"},
+        {"role": "assistant", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "different", "arguments": "{}"}},
+        ]},
+        {"role": "assistant", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "ping", "arguments": "{"}},
+        ]},
+        {"role": "assistant", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "ping", "arguments": json.dumps("{}")}},
+        ]},
+    ], ids=["plain-text", "unoffered-tool", "malformed-arguments", "encoded-string-scalar"])
+    def test_tool_capability_requires_a_valid_call_to_the_probe_tool(self, stub, message):
+        from jarvis.llm import OpenAICompatibleBackend
+
+        stub.tool_message = message
+        caps = OpenAICompatibleBackend(stub.base_url).check_capabilities(
+            "stub-chat", "stub-embed", timeout_sec=3,
+        )
+
+        assert caps.reachable and caps.chat and caps.embeddings
+        assert caps.tools is False
+
+    def test_hybrid_tool_response_accepts_one_encoded_argument_object(self, stub):
+        from jarvis.llm import OpenAICompatibleBackend
+
+        stub.hybrid_tool_response = True
+        caps = OpenAICompatibleBackend(stub.base_url).check_capabilities(
+            "stub-chat", "stub-embed", timeout_sec=3,
+        )
+
+        assert caps.reachable and caps.chat and caps.embeddings
+        assert caps.tools is True
 
     def test_server_without_embeddings(self):
         from jarvis.llm import OpenAICompatibleBackend
