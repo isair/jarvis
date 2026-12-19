@@ -65,6 +65,18 @@ def test_slow_clean_exit_retains_reported_result(
         assert outcome.value.category == "rate_limit"
 
 
+def test_ready_result_has_a_separate_exit_grace(
+    complete_snapshot, no_surviving_worker, monkeypatch,
+):
+    monkeypatch.setenv("JARVIS_TEST_WHISPER_RESULT", "ready")
+    monkeypatch.setattr(model_download, "_download_worker", _slow_clean_worker)
+    monkeypatch.setattr(model_download, "_WORKER_EXIT_GRACE_SEC", 0.1)
+
+    with pytest.raises(model_download.ModelDownloadError) as outcome:
+        model_download._run_download_worker(str(complete_snapshot), timeout_sec=12)
+    assert outcome.value.category == "worker_exit"
+
+
 def test_ready_result_does_not_extend_download_deadline(
     complete_snapshot, no_surviving_worker, monkeypatch,
 ):
