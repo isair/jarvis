@@ -73,7 +73,10 @@ def test_restart_without_servers_clears_the_previous_catalogue(
     assert discoveries == [["fixture"]]
 
 
-def test_failed_start_reaps_the_discovered_mcp_server(restart_config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure_stage", ["dialogue", "listener"])
+def test_failed_start_reaps_the_discovered_mcp_server(
+    restart_config, tmp_path, monkeypatch, failure_stage,
+):
     marker = tmp_path / "server-pid.txt"
     script = r'''import json
 import os
@@ -110,15 +113,47 @@ for line in sys.stdin:
         assert server.is_running()
         raise RuntimeError("owned startup failure")
 
-    monkeypatch.setattr(daemon, "DialogueMemory", fail_after_discovery)
+    class OwnedTaskService:
+        stopped = False
+
+        def submit(self, prompt):
+            return "owned-task"
+
+        def shutdown(self, *, wait):
+            assert wait
+            assert server is not None and server.is_running()
+            assert daemon._chat_query_lock.acquire(blocking=False)
+            daemon._chat_query_lock.release()
+            self.stopped = True
+
+    task_service = OwnedTaskService()
+    if failure_stage == "dialogue":
+        monkeypatch.setattr(daemon, "DialogueMemory", fail_after_discovery)
+    else:
+        restart_config.background_tasks_enabled = True
+        monkeypatch.setattr(daemon, "_create_task_service", lambda *args: task_service)
+
+        def fail_listener(*args):
+            assert daemon.submit_task("Queue an owned test task") == "owned-task"
+            fail_after_discovery()
+
+        monkeypatch.setattr(daemon, "VoiceListener", fail_listener)
+
     try:
         with pytest.raises(RuntimeError, match="owned startup failure"):
             daemon.main(smoke_test=True)
+        if failure_stage == "listener":
+            assert task_service.stopped
+            with pytest.raises(RuntimeError, match="Task service is not ready"):
+                daemon.submit_task("Try a second owned test task")
         assert server is not None
         assert not server.is_running()
         assert registry.get_cached_mcp_tools() == {}
         assert registry.refresh_mcp_tools(verbose=False) == ({}, {})
     finally:
         mcp_runtime.shutdown_runtime()
+        if daemon._warm_profile_graph_listener is not None:
+            from jarvis.memory.graph import unregister_graph_mutation_listener
+            unregister_graph_mutation_listener(daemon._warm_profile_graph_listener)
         if daemon._global_db is not None:
             daemon._global_db.close()

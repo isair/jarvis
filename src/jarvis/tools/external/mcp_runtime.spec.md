@@ -93,8 +93,9 @@ KeyboardInterrupt, SystemExit and cancellation propagate through discovery.
 
 Daemon startup initialises the catalogue from its active MCP configuration.
 An empty configuration clears the saved server settings and tools without
-starting a server. If the daemon fails after discovery, it clears the
-catalogue and closes persistent sessions before releasing the daemon lock.
+starting a server. If the daemon fails after discovery, it stops the task
+service before clearing the catalogue and closing persistent sessions. This
+cleanup finishes before the daemon lock is released.
 
 Each server entry in `config.mcps` is a dict consumed by
 `MCPClient._connect_stdio`. The runtime additionally honours:
