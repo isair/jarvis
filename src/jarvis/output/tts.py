@@ -185,8 +185,8 @@ def _download_piper_voice(voice_name: str, progress_callback: Optional[Callable[
         return str(onnx_path)
 
     except Exception as exc:
-        label = 'download failed' if isinstance(exc, requests.RequestException) else 'download error'
-        log(f"  ❌ Piper {label}: {_piper_download_failure(exc)}")
+        label = 'Download failed' if isinstance(exc, requests.RequestException) else 'Download error'
+        log(f"  ❌ {label} for Piper voice ({_piper_download_failure(exc)})")
         return None
 
 
