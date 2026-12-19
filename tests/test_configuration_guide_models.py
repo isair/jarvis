@@ -22,7 +22,7 @@ def test_manual_setup_pulls_the_recommended_models(heading, model_budget_mb):
     guide = CONFIGURATION_GUIDE.read_text(encoding='utf-8')
     _, section_heading, section = guide.partition(f'\n##### {heading}\n')
     assert section_heading, f'No separate commands for {heading.lower()}'
-    commands = re.search(r'^\x60{3}[^\n]*\n(.*?)^\x60{3}$', section, re.MULTILINE | re.DOTALL)
+    commands = re.search(r'^```[^\n]*\n(.*?)^```$', section, re.MULTILINE | re.DOTALL)
     assert commands, f'No download commands for {heading.lower()}'
 
     downloads = []
