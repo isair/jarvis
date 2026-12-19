@@ -212,18 +212,18 @@ else:
     _assert_ok(result)
 
 
-@pytest.mark.unit
-def test_headless_linux_bundle_supplies_pynput_xorg_backend(monkeypatch, tmp_path):
+@pytest.fixture
+def linux_desktop_analysis(monkeypatch, tmp_path):
     import runpy
     from types import ModuleType
 
     class AnalysisReached(Exception):
         pass
 
-    bundled_modules = []
+    options = {}
 
     def capture_analysis(*_args, **kwargs):
-        bundled_modules.extend(kwargs['hiddenimports'])
+        options.update(kwargs)
         raise AnalysisReached
 
     hooks = ModuleType('PyInstaller.utils.hooks')
@@ -242,9 +242,52 @@ def test_headless_linux_bundle_supplies_pynput_xorg_backend(monkeypatch, tmp_pat
 
     with pytest.raises(AnalysisReached):
         runpy.run_path(str(ROOT / 'jarvis_desktop.spec'), init_globals={'Analysis': capture_analysis})
+    return options
 
+
+@pytest.mark.unit
+def test_headless_linux_bundle_supplies_pynput_xorg_backend(linux_desktop_analysis):
     assert {
         'pynput._util.xorg',
         'pynput.keyboard._xorg',
         'pynput.mouse._xorg',
-    }.issubset(bundled_modules)
+    }.issubset(linux_desktop_analysis['hiddenimports'])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    'frozen, bundled, configured, system_library, use_bundle',
+    [
+        pytest.param(True, True, True, None, True, id='bundled-fallback'),
+        pytest.param(True, True, True, 'system-portaudio.so', False, id='system-lookup'),
+        pytest.param(True, True, False, None, False, id='missing-alsa-config'),
+        pytest.param(True, False, True, None, False, id='missing-bundled-library'),
+        pytest.param(False, True, True, None, False, id='source-launch'),
+    ],
+)
+def test_linux_bundle_resolves_portaudio_without_replacing_system_lookup(
+    linux_desktop_analysis, monkeypatch, tmp_path, frozen, bundled, configured,
+    system_library, use_bundle,
+):
+    import ctypes.util
+    import runpy
+
+    bundle = tmp_path / 'bundle'
+    bundle.mkdir()
+    portaudio = bundle / 'libportaudio.so.2'
+    if bundled:
+        portaudio.touch()
+    alsa_config = tmp_path / 'alsa.conf'
+    if configured:
+        alsa_config.touch()
+
+    monkeypatch.setattr(sys, 'frozen', frozen, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(bundle), raising=False)
+    monkeypatch.setenv('ALSA_CONFIG_PATH', str(alsa_config))
+    system_libraries = {'portaudio': system_library, 'asound': 'system-asound.so'}
+    monkeypatch.setattr(ctypes.util, 'find_library', system_libraries.get)
+    for hook in linux_desktop_analysis['runtime_hooks']:
+        runpy.run_path(str(ROOT / hook))
+
+    assert ctypes.util.find_library('portaudio') == (str(portaudio) if use_bundle else system_library)
+    assert ctypes.util.find_library('asound') == 'system-asound.so'

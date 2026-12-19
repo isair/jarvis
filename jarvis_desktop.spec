@@ -268,6 +268,10 @@ _excludes = [
 if not hiddenimports_mlx:
     _excludes.append('scipy')
 
+runtime_hooks = ['src/desktop_app/rthook_onnxruntime.py']
+if sys.platform.startswith('linux'):
+    runtime_hooks.append('src/desktop_app/rthook_portaudio.py')
+
 a = Analysis(
     ['src/desktop_app/app.py'],
     pathex=[str(src_path)],
@@ -276,7 +280,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[str(project_root / 'installer' / 'hooks')],
     hooksconfig={},
-    runtime_hooks=['src/desktop_app/rthook_onnxruntime.py'],
+    runtime_hooks=runtime_hooks,
     excludes=_excludes,
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

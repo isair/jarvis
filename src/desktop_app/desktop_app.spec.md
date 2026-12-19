@@ -560,6 +560,8 @@ content and the report-issue body, so these aborts become diagnosable.
 
 ## Speech packaging
 
+- Frozen Linux builds use normal system lookup for PortAudio, with the bundled
+  library as a fallback when ALSA configuration is available.
 - Desktop builds include faster-whisper's local speech detector assets. The installed engine's Turbo capability remains available in the frozen executable.
 - The speech runtime uses faster-whisper 1.2.1 with PyAV 11 or 12. Recognition and speech detection run locally.
 
