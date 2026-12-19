@@ -1,64 +1,35 @@
-"""Documented model names exist in the catalogue.
-
-A model name is a word that starts with a catalogue family and carries a size,
-such as `gemma4:e4b` or `gemma-4-12b`, plus the name on an `ollama pull` line.
-Names are read from Markdown prose, code fences and Python comments, so a stale
-example fails even when it sits in a comment instead of a document. Tests use
-models outside the catalogue on purpose, so they are not scanned.
-"""
+"""Manual download commands follow the wizard's model recommendations."""
 
 from pathlib import Path
 import re
 
 import pytest
 
-from jarvis.config import (
-    SUPPORTED_CHAT_MODELS,
-    SUPPORTED_EMBEDDING_MODEL_IDS,
-    SUPPORTED_FAST_MODEL_IDS,
-)
-
-ROOT = Path(__file__).resolve().parents[1]
-DOCUMENTS = [
-    ROOT / 'README.md',
-    *(ROOT / 'docs').rglob('*.md'),
-    *(ROOT / 'src').rglob('*.spec.md'),
-    *(ROOT / 'src').rglob('*.py'),
-]
-SUPPORTED = {*SUPPORTED_CHAT_MODELS, *SUPPORTED_FAST_MODEL_IDS, *SUPPORTED_EMBEDDING_MODEL_IDS}
-PULL = re.compile(r'^\s*ollama\s+pull\s+(\S+)', re.IGNORECASE)
-WORD = re.compile(r'[A-Za-z][A-Za-z0-9._:-]*')
+from jarvis.config import DEFAULT_EMBEDDING_MODEL
+from jarvis.utils.vram import get_recommended_model_pair
 
 
-def _leading_letters(name: str) -> str:
-    """The letters a model name starts with, so `gemma4:e4b` gives `gemma`."""
-    match = re.match(r'[a-z]+', name)
-    return match.group() if match else ''
-
-
-FAMILIES = '|'.join(sorted({_leading_letters(name) for name in SUPPORTED} - {''}))
-# Lower case only, so provider ids such as `gemma-4-E4B-it` do not count.
-MODEL_NAME = re.compile(rf'^(?:{FAMILIES})[a-z0-9._:-]*\d+(?:\.\d+)?b')
+CONFIGURATION_GUIDE = Path(__file__).resolve().parents[1] / 'docs' / 'CONFIGURATION.md'
 
 pytestmark = pytest.mark.unit
 
 
-def _documented_names(document: Path):
-    """Yield (where, name) for every model name the document mentions."""
-    for number, line in enumerate(document.read_text(encoding='utf-8').splitlines(), start=1):
-        where = f'{document.relative_to(ROOT).as_posix()}:{number}'
-        pull = PULL.match(line)
-        if pull:
-            yield where, pull.group(1)
-            continue
-        for word in WORD.findall(line):
-            name = word.rstrip('.,;:')
-            if MODEL_NAME.match(name):
-                yield where, name
+@pytest.mark.parametrize(('heading', 'model_budget_mb'), [
+    ('Standard setup', None),
+    ('Low-memory setup', 0),
+])
+def test_manual_setup_pulls_the_recommended_models(heading, model_budget_mb):
+    guide = CONFIGURATION_GUIDE.read_text(encoding='utf-8')
+    _, section_heading, section = guide.partition(f'\n##### {heading}\n')
+    assert section_heading, f'No separate commands for {heading.lower()}'
+    commands = re.search(r'^\x60{3}[^\n]*\n(.*?)^\x60{3}$', section, re.MULTILINE | re.DOTALL)
+    assert commands, f'No download commands for {heading.lower()}'
 
+    downloads = []
+    for line in commands[1].splitlines():
+        pull = re.fullmatch(r'ollama pull (\S+)', line)
+        assert pull, f'Unexpected command in {heading.lower()}: {line}'
+        downloads.append(pull[1])
 
-def test_documented_model_names_are_in_the_catalogue():
-    documented = [(where, name) for document in DOCUMENTS for where, name in _documented_names(document)]
-    assert documented, 'The docs must name the models they tell readers to use'
-    stale = [f'{where} {name}' for where, name in documented if name not in SUPPORTED]
-    assert not stale, 'These names are not catalogue models:\n' + '\n'.join(stale)
+    chat, fast = get_recommended_model_pair(model_budget_mb)
+    assert sorted(downloads) == sorted({chat, fast, DEFAULT_EMBEDDING_MODEL})

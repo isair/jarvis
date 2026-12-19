@@ -396,7 +396,7 @@ LLM routing strategy and its prompts are independent of this cache.
 
 ## Size-aware auto switches
 
-Driven by `detect_model_size(model_name) → SMALL (≤7.5B) | LARGE (>7.5B)` — uses a regex to extract the parameter count from the model name, handles MoE (`8x7b`) as LARGE, and defaults bare `gemma4` names (no size tag) to SMALL while sized variants follow the threshold (for example `qwen3.8:27b` is LARGE):
+Driven by `detect_model_size(model_name) → SMALL (≤7.5B) | LARGE (>7.5B)` — uses a regex to extract the parameter count from the model name, handles MoE (`8x7b`) as LARGE, and defaults bare `gemma4` names (no size tag) to SMALL while sized variants (e.g. `gemma4:12b`) follow the threshold:
 
 | Feature | SMALL | LARGE |
 |---------|-------|-------|

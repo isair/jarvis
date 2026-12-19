@@ -17,19 +17,34 @@ By default Jarvis runs everything locally through [Ollama](https://ollama.com): 
 
 Pick the provider after speech recognition in the Setup Wizard, or under **⚙️ Settings → 🔌 LLM Provider**. No JSON editing required. On the OpenAI-compatible page the wizard does the legwork for you: it auto-detects running local servers, offers a one-click preset for your app, and when you press **Connect** it loads the server's model list and checks the chosen model for chat, tool calling, and embeddings, so you know it works before you finish setup.
 
-To prepare Ollama by hand before you open the wizard:
+#### Prepare Ollama manually
+
+[Install Ollama for your platform](https://ollama.com/download). On Windows you can also install it with WinGet.
 
 ```powershell
-winget install --id Ollama.Ollama -e --accept-package-agreements --accept-source-agreements
+winget install --id Ollama.Ollama --exact
 ```
 
-```bash
-ollama pull gemma4:e4b          # chat
-ollama pull gemma4:e2b          # fast
-ollama pull nomic-embed-text    # embeddings
+Start Ollama and run one of the following sets of commands in a terminal. On Windows, open a new terminal after installation if the `ollama` command is unavailable.
+
+##### Standard setup
+
+```text
+ollama pull gemma4:e4b
+ollama pull gemma4:e2b
+ollama pull nomic-embed-text
 ```
 
-The `winget` line is for Windows. Open a new terminal window after the install, so the `ollama` command is available. On macOS and Linux, install Ollama from [ollama.com](https://ollama.com) first, then run the `ollama pull` lines. On a machine with very little memory, pull `qwen3.5:0.8b` for chat instead of `gemma4:e4b`. The wizard lists it as the low-VRAM model. Setup then skips the pages that are already done.
+Choose **Ollama** in Jarvis setup, with Gemma 4 E4B for chat and Gemma 4 E2B for fast tasks. Follow the wizard's memory guidance if those selections exceed your budget.
+
+##### Low-memory setup
+
+```text
+ollama pull qwen3.5:0.8b
+ollama pull nomic-embed-text
+```
+
+Choose **Ollama** in Jarvis setup and select Qwen 3.5 0.8B for both chat and fast tasks. The wizard uses the same local model for both roles and recognises the installed models.
 
 Both provider paths include a model-memory budget. Ollama uses its known model estimates; the OpenAI-compatible page lets you edit estimates because servers usually expose model names but not their memory needs. A server on another machine has a separate budget from Whisper on this machine. Estimates are guidance, not a guarantee: quantisation, context length and concurrent workloads affect actual use.
 
@@ -143,7 +158,7 @@ Both thresholds are exposed in the Settings window under *Whisper*.
 <details>
 <summary><strong>Voice Interface (Advanced)</strong></summary>
 
-**LLM Intent Judge** - Jarvis uses a small LLM for intelligent voice intent classification (echo detection, query extraction, stop commands). On the default Ollama setup this is `gemma4:e2b`, installed during setup. If a separate fast model does not fit in memory, setup uses the chat model for both roles instead. On an OpenAI-compatible provider the judge uses your served chat model instead, so there is nothing extra to install. The intent judge cannot be disabled but gracefully falls back to simpler text matching if the LLM server is unavailable.
+**LLM Intent Judge** - Jarvis uses the fast model to tell whether speech is addressed to it and to recognise stop commands. The Ollama wizard recommends a model pair based on the memory budget and can use one model for both roles. With an OpenAI-compatible provider, leaving the fast model empty uses the chat model for both roles. If the LLM server is unavailable, voice listening falls back to simpler text matching.
 
 **Tool Router** - When `"tool_selection_strategy": "llm"` (the default), Jarvis asks the fast model to pick which tools are relevant for each query, shrinking the tool catalogue the chat model sees. It's already warm and small enough not to stall the turn. Other strategies: `"keyword"` (fast, no LLM), `"embedding"` (nomic-embed-text), `"all"` (no filtering).
 
