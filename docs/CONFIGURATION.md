@@ -30,6 +30,19 @@ Tested local servers (all run on your own machine):
 | LocalAI | `http://localhost:8080/v1` | Feature support depends on the backend model. |
 | vLLM | `http://localhost:8000/v1` | Tool calling depends on the model. |
 | oMLX (Apple Silicon) | varies | No embeddings endpoint, so memory uses keyword search unless you route embeddings to Ollama (below). |
+| [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) (Apple Silicon) | `http://127.0.0.1:8000/v1` | Chat and tool calling verified with Rapid-MLX 1.2.1 and Qwen 3.5 4B MLX 4-bit. |
+
+#### Rapid-MLX
+
+With the [Qwen 3.5 4B MLX 4-bit model](https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit) downloaded, start Rapid-MLX on loopback with telemetry disabled.
+
+```bash
+rapid-mlx --no-telemetry serve /path/to/Qwen3.5-4B-MLX-4bit --host 127.0.0.1 --port 8000 --disable-model-downloads
+```
+
+In Jarvis setup, choose **OpenAI-compatible**, enter `http://127.0.0.1:8000/v1`, and select the model reported by the server. If you choose another port, enter it in the URL as well.
+
+This chat-only setup uses keyword memory search. You can configure a separate local embedding backend such as Ollama, or [enable embeddings in Rapid-MLX](https://github.com/raullenchai/Rapid-MLX/blob/v1.2.1/docs/guides/embeddings.md).
 
 For experimental Bonsai 2 chat with separate fast and embedding models, see the [local serving guide](BONSAI.md).
 
