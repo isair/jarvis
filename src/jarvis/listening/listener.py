@@ -392,15 +392,33 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
         return False
 
 
+class _WhisperModelMemoryError(RuntimeError):
+    """Local model allocation failed after file preparation."""
+
+
 def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: str,
                                cpu_threads: int):
     """Load complete local files after isolated preparation on every load path."""
     from .model_download import prepare_faster_whisper_model
 
     path = prepare_faster_whisper_model(model_name)
-    print(f"     🎤 Loading Whisper '{model_name}' (device={device}, compute={compute_type})...", flush=True)
-    return WhisperModel(path, device=device, compute_type=compute_type,
-                        cpu_threads=cpu_threads, local_files_only=True)
+    model_label = "local model" if path == model_name else f"'{model_name}'"
+    print(f"     🎤 Loading Whisper {model_label} (device={device}, compute={compute_type})...", flush=True)
+    try:
+        return WhisperModel(path, device=device, compute_type=compute_type,
+                            cpu_threads=cpu_threads, local_files_only=True)
+    except (MemoryError, RuntimeError) as error:
+        if not isinstance(error, MemoryError) and not str(error).lower().startswith(
+            "mkl_malloc: failed to allocate memory"
+        ):
+            raise
+        debug_log("faster-whisper model memory allocation failed", "voice")
+        detail = (
+            "Could not allocate memory for Whisper. Close other applications or choose "
+            "a smaller Whisper model in Settings, then restart Jarvis."
+        )
+        print(f"  ❌ Failed to load Whisper model: {detail}", flush=True)
+        raise _WhisperModelMemoryError(detail) from None
 
 
 @contextmanager
@@ -1105,12 +1123,15 @@ class VoiceListener(threading.Thread):
         )
         transferred = False
 
-        def release_query(outcome=None):
+        def release_query():
             if owner is not None:
                 released = manager.release_state(owner)
                 debug_log(f'Voice thinking cleanup: released={released}', 'voice')
 
-        def on_complete():
+        def on_terminal(outcome):
+            release_query()
+            if failed or outcome != 'completed':
+                return
             with self._audio_state_lock:
                 if self._transcription_is_current(generation):
                     self.activate_hot_window()
@@ -1140,8 +1161,7 @@ class VoiceListener(threading.Thread):
                 return
             if reply and self.tts is not None and self.tts.enabled:
                 debug_log(f'Queueing voice output ({len(reply)} chars)', 'voice')
-                self.tts.speak(reply, completion_callback=None if failed else on_complete,
-                               terminal_callback=release_query)
+                self.tts.speak(reply, terminal_callback=on_terminal)
                 transferred = True
         finally:
             self._stop_thinking_tune()
@@ -2071,6 +2091,8 @@ class VoiceListener(threading.Thread):
                     used_compute = try_compute
                     last_error = None
                     break
+                except _WhisperModelMemoryError:
+                    return
                 except Exception as e:
                     last_error = e
                     error_str = str(e).lower()
@@ -2114,6 +2136,8 @@ class VoiceListener(threading.Thread):
                                 used_compute = try_compute
                                 last_error = None
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 last_error = retry_e
                                 debug_log(f"retry after cache clear also failed: {retry_e}", "voice")
@@ -2167,6 +2191,8 @@ class VoiceListener(threading.Thread):
                                 last_error = None
                                 retry_succeeded = True
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
                                 last_error = retry_e
@@ -2737,6 +2763,8 @@ class VoiceListener(threading.Thread):
                 detected = getattr(_info, "language", None)
                 filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list)
                 text = " ".join(seg.text for seg in filtered_segments).strip()
+        except _WhisperModelMemoryError:
+            return "", None, ()
         except Exception as e:
             debug_log(f"transcription error: {e}", "voice")
             if sys.platform == 'win32':

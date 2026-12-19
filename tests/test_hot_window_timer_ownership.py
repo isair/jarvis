@@ -237,6 +237,80 @@ def test_delayed_expiry_cannot_publish_idle_over_a_new_follow_up(window, monkeyp
     assert 'Returning to wake word mode' not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize('activity_state', [
+    activity.JarvisState.THINKING,
+    activity.JarvisState.SPEAKING,
+    activity.JarvisState.DICTATING,
+    activity.JarvisState.DICTATION_PROCESSING,
+])
+def test_pending_follow_up_preserves_protected_activity(window, activity_state):
+    manager, timers = window
+    face = activity.get_jarvis_state()
+    face.set_state(activity.JarvisState.IDLE)
+    manager.schedule_hot_window_activation()
+    face.set_state(activity_state)
+
+    timers[-1].elapse()
+    assert manager.is_hot_window_active()
+    assert face.state is activity_state
+    timers[-1].elapse()
+    assert manager.get_state() == state_manager.ListeningState.WAKE_WORD
+    assert face.state is activity_state
+
+
+@pytest.mark.parametrize('route,latest_state', [
+    ('timer', activity.JarvisState.SPEAKING),
+    ('manual', activity.JarvisState.LISTENING),
+    ('poll', activity.JarvisState.DICTATING),
+])
+def test_follow_up_expiry_preserves_newer_activity(window, monkeypatch, route, latest_state):
+    manager, timers = window
+    face = activity.get_jarvis_state()
+    now = 100.0
+    monkeypatch.setattr(state_manager, 'time', SimpleNamespace(time=lambda: now))
+    manager.schedule_hot_window_activation()
+    timers[-1].elapse()
+    assert face.state is activity.JarvisState.LISTENING
+    face.set_state(latest_state)
+
+    if route == 'timer':
+        timers[-1].elapse()
+    elif route == 'manual':
+        manager.expire_hot_window()
+    else:
+        now += manager.hot_window_seconds
+        assert manager.check_hot_window_expiry()
+    assert manager.get_state() == state_manager.ListeningState.WAKE_WORD
+    assert face.state is latest_state
+
+
+def test_echo_reactivation_publishes_listening_until_its_expiry(window):
+    manager, timers = window
+    face = activity.get_jarvis_state()
+    manager.schedule_hot_window_activation()
+    timers[-1].elapse()
+    timers[-1].elapse()
+    assert face.state is activity.JarvisState.IDLE
+
+    manager.reset_hot_window_expiry()
+    assert manager.is_hot_window_active()
+    assert face.state is activity.JarvisState.LISTENING
+    timers[-1].elapse()
+    assert face.state is activity.JarvisState.IDLE
+
+
+def test_stopping_follow_up_releases_its_activity(window):
+    manager, timers = window
+    face = activity.get_jarvis_state()
+    manager.schedule_hot_window_activation()
+    timers[-1].elapse()
+    assert face.state is activity.JarvisState.LISTENING
+
+    manager.stop()
+    assert not manager.is_hot_window_active()
+    assert face.state is activity.JarvisState.IDLE
+
+
 def test_slow_activation_notification_keeps_configured_deadline(window, monkeypatch):
     manager, timers = window
     clock = [100.0]

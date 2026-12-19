@@ -1,6 +1,4 @@
 """Echo timing and follow-up ownership follow actual local speech playback."""
-from threading import Event
-
 import pytest
 from jarvis import activity
 from jarvis.output import tts as speech
@@ -87,26 +85,42 @@ def test_stale_playback_finish_cannot_end_a_newer_echo_window(playback):
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed', 'error'])
 def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outcome):
-    listener, engine = playback
+    from threading import Timer
+    from types import SimpleNamespace
+
+    from jarvis.listening import state_manager
     from jarvis.reply import engine as reply
 
-    face = activity.get_jarvis_state()
-    listening = Event()
-    publish = face.set_state
+    listener, engine = playback
+    window = listener.state_manager
+    timers = []
+    now = 100.0
 
-    def observe_publication(state):
-        publish(state)
-        if state is activity.JarvisState.LISTENING:
-            listening.set()
+    def defer_timer(delay, callback):
+        timer = Timer(delay, callback)
+        timer.start = lambda: timers.append(timer)
+        return timer
 
-    monkeypatch.setattr(face, 'set_state', observe_publication)
+    monkeypatch.setattr(state_manager, 'threading', SimpleNamespace(Timer=defer_timer))
+    monkeypatch.setattr(state_manager, 'time', SimpleNamespace(time=lambda: now))
+
+    playback_admission = []
+
+    def observe_start(request, duration):
+        listener.on_playback_started(request, duration)
+        playback_admission.append(('start', window.was_speech_during_hot_window(0)))
+
+    def observe_finish(request, outcome):
+        playback_admission.append(('finish', window.was_speech_during_hot_window(0)))
+        listener.on_playback_finished(request, outcome)
+
+    engine.set_playback_callbacks(observe_start, observe_finish)
 
     def respond(*args, **kwargs):
         if outcome == 'error':
             raise RuntimeError('Owned reply failure')
         return 'first'
     monkeypatch.setattr(reply, 'run_reply_engine', respond)
-    listener.state_manager.echo_tolerance = 0
     requests = []
     speak = engine.speak
     def submit(*args, **kwargs):
@@ -117,18 +131,34 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     if outcome == 'failed':
         monkeypatch.setattr(engine, '_speak_once', lambda request: False)
     listener._dispatch_query('question', generation=listener._capture_generation, language=None)
-    assert not listener.state_manager.was_speech_during_hot_window(0.0)
+    assert not window.was_speech_during_hot_window(0)
     if outcome == 'cancelled':
         requests[0].cancel()
     engine._run()
+    state = activity.get_jarvis_state()
+    assert all(not admitted for _, admitted in playback_admission), playback_admission
+    assert not window.is_hot_window_active()
+    assert state.state is activity.JarvisState.IDLE
+    assert window.was_speech_during_hot_window(0) is (outcome == 'completed')
+
     if outcome == 'completed':
-        assert listening.wait(2), 'Follow-up listening was not published'
-        assert listener.state_manager.is_hot_window_active()
-        assert face.state is activity.JarvisState.LISTENING
-    else:
-        assert not listener.state_manager.was_speech_during_hot_window(0.0)
-        assert not listening.is_set()
-        assert face.state is activity.JarvisState.IDLE
+        assert playback_admission == [('start', False), ('finish', False)]
+        activation, = timers
+        timers.clear()
+        assert activation.interval == pytest.approx(window.echo_tolerance)
+        now += activation.interval
+        activation.run()
+        assert window.is_hot_window_active()
+        assert state.state is activity.JarvisState.LISTENING
+
+        expiry, = timers
+        timers.clear()
+        assert expiry.interval == pytest.approx(window.hot_window_seconds)
+        now += expiry.interval
+        expiry.run()
+        assert not window.is_hot_window_active()
+        assert state.state is activity.JarvisState.IDLE
+    assert not timers
 
 
 def test_rejected_acknowledgement_releases_presence_without_a_thinking_tune(playback):
@@ -244,3 +274,28 @@ def test_delayed_preparation_stop_remains_bound_to_its_captured_request(playback
         release_second.set()
         worker.join(3)
         assert not worker.is_alive()
+
+
+def test_immediate_follow_up_starts_after_playback_releases_activity(playback, monkeypatch):
+    from threading import Timer
+    from types import SimpleNamespace
+
+    from jarvis.listening import state_manager
+    from jarvis.reply import engine as reply
+
+    listener, engine = playback
+    window = listener.state_manager
+    window.echo_tolerance = 0
+
+    def schedule(delay, callback):
+        timer = Timer(delay, callback)
+        timer.start = timer.run if delay == 0 else lambda: None
+        return timer
+
+    monkeypatch.setattr(state_manager, 'threading', SimpleNamespace(Timer=schedule))
+    monkeypatch.setattr(reply, 'run_reply_engine', lambda *args, **kwargs: 'first')
+    listener._dispatch_query('question', generation=listener._capture_generation, language=None)
+    engine._run()
+
+    assert window.is_hot_window_active()
+    assert activity.get_jarvis_state().state is activity.JarvisState.LISTENING
