@@ -553,6 +553,11 @@ content and the report-issue body, so these aborts become diagnosable.
 | Crash logs | `~/Library/Logs/Jarvis/` | `%LOCALAPPDATA%\Jarvis\` | `~/.jarvis/` |
 | Instance lock | `~/Library/Application Support/Jarvis/` | `%LOCALAPPDATA%\Jarvis\` | `~/.jarvis/` |
 
+## Linux release packaging
+
+The x64 release build uses Ubuntu 24.04. Packaging checks the glibc
+requirements of each bundled ELF file against the build baseline of 2.39.
+
 ## Dictation packaging
 
 - Linux desktop builds explicitly include the `pynput` Xorg backends so the
