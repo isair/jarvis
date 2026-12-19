@@ -21,15 +21,20 @@ leave in the repo. Use ``-s`` to see the report table.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field
+from functools import partial
 import json
 import os
-import time
 from pathlib import Path
+import statistics
+from threading import Event
+import time
+from time import perf_counter
 
 import pytest
-import requests
 
+from jarvis.llm import http
 from jarvis.llm.model_names import missing_ollama_models
 from tests.performance.timing_recorder import TimingRecorder
 
@@ -57,11 +62,11 @@ PIPELINE_QUERIES = [
 
 def _ollama_reachable() -> bool:
     try:
-        resp = requests.get(f"{OLLAMA_URL}/api/tags", timeout=2)
-        if resp.status_code != 200:
-            return False
-        models = [m.get("name", "") for m in resp.json().get("models", [])]
-        return not missing_ollama_models([PERF_MODEL], models)
+        with http.get(f"{OLLAMA_URL}/api/tags", timeout=2, allow_redirects=False) as resp:
+            if resp.status_code != 200:
+                return False
+            models = [m.get("name", "") for m in resp.json().get("models", [])]
+            return not missing_ollama_models([PERF_MODEL], models)
     except Exception:
         return False
 
@@ -79,8 +84,9 @@ def require_performance_model():
 def _make_cfg():
     from evals.helpers import MockConfig
     cfg = MockConfig()
-    cfg.ollama_base_url = OLLAMA_URL
-    cfg.ollama_chat_model = PERF_MODEL
+    cfg.ollama_base_url = cfg.llm_base_url = OLLAMA_URL
+    cfg.ollama_chat_model = cfg.llm_chat_model = PERF_MODEL
+    cfg.llm_provider = "ollama"
     cfg.fast_model = PERF_MODEL
     # Use the model-size defaults for optional digests.
     cfg.memory_digest_enabled = None
@@ -91,7 +97,9 @@ def _make_cfg():
     return cfg
 
 
-def _write_report(rec: TimingRecorder, name: str, *, failure_type: str | None) -> Path:
+def _write_report(
+    rec: TimingRecorder, name: str, *, failure_type: str | None, first_audio: _SpokenTimings | None = None,
+) -> Path:
     PERF_REPORT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     path = PERF_REPORT_DIR / f"{name}-{stamp}.json"
@@ -116,12 +124,14 @@ def _write_report(rec: TimingRecorder, name: str, *, failure_type: str | None) -
             for c in rec.calls
         ],
     }
+    if first_audio is not None:
+        payload["first_audio"] = first_audio.to_dict()
     path.write_text(json.dumps(payload, indent=2))
     return path
 
 
 @contextmanager
-def _record_benchmark(name: str, title: str):
+def _record_benchmark(name: str, title: str, *, first_audio: _SpokenTimings | None = None):
     """Write observed call metadata even when a benchmark request raises."""
     recorder = TimingRecorder()
     failure_type = None
@@ -134,7 +144,7 @@ def _record_benchmark(name: str, title: str):
     finally:
         try:
             recorder.print_report(title=title)
-            path = _write_report(recorder, name, failure_type=failure_type)
+            path = _write_report(recorder, name, failure_type=failure_type, first_audio=first_audio)
             print(f"   📄 saved: {path}")
         except Exception as report_error:
             if failure_type is None:
@@ -247,3 +257,183 @@ def test_pipeline_timings_by_context():
                 f"enrichment extractor should share the router model chain "
                 f"(enrichment={enrich_models}, router={router_models})"
             )
+
+
+@pytest.fixture
+def performance_voice_path():
+    configured = os.environ.get("JARVIS_PERF_PIPER_MODEL_PATH")
+    if not configured:
+        pytest.skip("🔊 Set JARVIS_PERF_PIPER_MODEL_PATH to benchmark spoken replies")
+    voice = Path(configured).expanduser()
+    if not voice.is_file() or not Path(f"{voice}.json").is_file():
+        pytest.skip("🔊 The benchmark needs a local Piper voice and its companion JSON")
+    return voice
+
+
+def _validate_benchmark_voice(voice: Path) -> None:
+    """Require the local eSpeak path for the English benchmark prompts."""
+    try:
+        config = json.loads(Path(f"{voice}.json").read_text())
+        phonemiser = config.get("phoneme_type", "espeak")
+        language = config["espeak"]["voice"].lower().split("-", 1)[0]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        raise ValueError("🔊 A valid English eSpeak Piper voice is required") from None
+    if phonemiser != "espeak" or language != "en":
+        raise ValueError("🔊 A valid English eSpeak Piper voice is required")
+
+
+@dataclass
+class _SpokenSample:
+    started_at: float
+    first_audio_sec: float | None = None
+    outcome: str = "reply_failed"
+
+
+@dataclass
+class _SpokenTimings:
+    voice: str
+    samples: list[_SpokenSample] = field(default_factory=list)
+
+    def observe_audio(self, buffer) -> None:
+        sample = self.samples[-1]
+        if sample.first_audio_sec is None and buffer.any():
+            sample.first_audio_sec = perf_counter() - sample.started_at
+
+    def to_dict(self) -> dict:
+        completed = [sample.first_audio_sec for sample in self.samples
+                     if sample.outcome == "completed" and sample.first_audio_sec is not None]
+        if len(completed) > 1:
+            p95 = statistics.quantiles(completed, n=100, method="inclusive")[94]
+        else:
+            p95 = completed[0] if completed else None
+        return {
+            "voice": self.voice,
+            "mean_sec": statistics.mean(completed) if completed else None,
+            "p50_sec": statistics.median(completed) if completed else None,
+            "p95_sec": p95,
+            "samples": [{"outcome": sample.outcome, "first_audio_sec": sample.first_audio_sec}
+                        for sample in self.samples],
+        }
+
+
+def _install_virtual_piper_output(monkeypatch, timings: _SpokenTimings) -> None:
+    """Drain real Piper buffers in memory without opening an audio device."""
+    import numpy as np
+    import sounddevice
+
+    class VirtualOutput:
+        def __init__(self, *, samplerate, channels, dtype, blocksize, callback):
+            self.active = False
+            self.callback = callback
+            self.buffer = np.zeros((blocksize, channels), dtype=dtype)
+            self.block_limit = (samplerate * 120 + blocksize - 1) // blocksize
+
+        def start(self):
+            self.active = True
+            for _ in range(self.block_limit):
+                try:
+                    self.callback(self.buffer, len(self.buffer), None, None)
+                except sounddevice.CallbackAbort:
+                    break
+                except sounddevice.CallbackStop:
+                    timings.observe_audio(self.buffer)
+                    break
+                timings.observe_audio(self.buffer)
+            else:
+                raise RuntimeError("Virtual playback exceeded two minutes of audio")
+            self.active = False
+
+        def close(self):
+            self.active = False
+
+        abort = close
+
+    monkeypatch.setattr(sounddevice, "OutputStream", VirtualOutput)
+
+
+def test_spoken_pipeline_timings(performance_voice_path, monkeypatch, tmp_path):
+    """Measure dispatch through spoken rendering to Piper's first audible buffer."""
+    home = tmp_path / "benchmark-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    from jarvis import activity
+    from jarvis.config import get_default_config
+    from jarvis.memory.conversation import DialogueMemory
+    from jarvis.memory.db import Database
+    from jarvis.output import tts
+    from jarvis.reply import engine
+    from jarvis.tools import registry
+
+    timings = _SpokenTimings(performance_voice_path.stem)
+    _install_virtual_piper_output(monkeypatch, timings)
+    monkeypatch.setattr(activity, "_get_jarvis_state_file", lambda: str(tmp_path / "spoken-activity"))
+    monkeypatch.setattr(activity, "_jarvis_state_instance", None)
+
+    # Initial routing, tool discovery and execution share the benchmark catalogue.
+    local_tools = {name: registry.BUILTIN_TOOLS[name] for name in ("stop", "toolSearchTool")}
+    monkeypatch.setattr(registry, "BUILTIN_TOOLS", local_tools)
+    monkeypatch.setattr(engine, "BUILTIN_TOOLS", local_tools)
+
+    def missing_voice(*args, **kwargs):
+        raise FileNotFoundError("The benchmark requires its local Piper voice")
+
+    monkeypatch.setattr(tts, "_download_piper_voice", missing_voice)
+    cfg = _make_cfg()
+    cfg.db_path = str(tmp_path / "graph.db")
+    shipped_settings = get_default_config()
+    cfg.llm_tools_timeout_sec = shipped_settings["llm_tools_timeout_sec"]
+    cfg.planner_timeout_sec = shipped_settings["planner_timeout_sec"]
+    cfg.llm_chat_timeout_sec = shipped_settings["llm_chat_timeout_sec"]
+    cfg.mcps = {}
+    cfg.skills_enabled = False
+    cfg.location_enabled = False
+    speech = tts.PiperTTS(model_path=str(performance_voice_path))
+    queries = ("hello", "what's 2 plus 3?", "name the first three planets from the Sun")
+    title = f"Spoken reply timings: {len(queries)} queries × {PERF_RUNS} runs on {PERF_MODEL}"
+    with _record_benchmark("spoken", title, first_audio=timings) as rec:
+        _validate_benchmark_voice(performance_voice_path)
+        try:
+            speech.start()
+            assert speech.enabled, "🔊 Piper could not load the configured benchmark voice"
+            for query in queries:
+                for _ in range(PERF_RUNS):
+                    with closing(Database(":memory:", sqlite_vss_path=None)) as db:
+                        dialogue = DialogueMemory(inactivity_timeout=300, max_interactions=20)
+                        reply = partial(engine.run_reply_engine, db, cfg, None, query, dialogue,
+                                        language="en", quiet=True, spoken_output=True)
+                        _measure_spoken_reply(reply, speech, timings)
+            _assert_usable_samples(rec)
+        finally:
+            speech.stop()
+            worker = speech._thread
+            assert worker is None or not worker.is_alive(), "🔊 Benchmark speech worker did not exit"
+
+
+def _measure_spoken_reply(request_reply, speech, timings: _SpokenTimings):
+    finished = Event()
+    terminal = []
+
+    def complete(outcome):
+        terminal.append(outcome)
+        finished.set()
+
+    sample = _SpokenSample(started_at=perf_counter())
+    timings.samples.append(sample)
+    reply = request_reply()
+    if not isinstance(reply, str) or not reply.strip():
+        sample.outcome = "empty_reply"
+        raise AssertionError("⚠️ Benchmark produced an empty spoken reply")
+
+    sample.outcome = "submission_failed"
+    request = speech.speak(reply, terminal_callback=complete)
+    if not finished.wait(timeout=120):
+        sample.outcome = "timed_out"
+        request.cancel()
+        raise AssertionError("🔊 Benchmark speech did not finish")
+    sample.outcome = terminal[0]
+    assert sample.outcome == "completed", f"🔊 Benchmark speech ended with {sample.outcome}"
+    if sample.first_audio_sec is None:
+        sample.outcome = "silent"
+        raise AssertionError("🔊 Benchmark produced no audible samples")
