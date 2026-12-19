@@ -543,6 +543,8 @@ replacement or a tokeniser.
 Network preparation runs in a multiprocessing spawn child, compatible with the
 desktop's frozen-process bootstrap. It has a five-minute timeout, is terminated
 and reaped on failure, and returns a validated local path or a classified error.
+A reported result is used only when the parent observes a clean child exit
+within five seconds of receiving the result and within the preparation deadline.
 HTTP and connection failures try the local cache without another network
 request. Complete cached files remain usable. The incomplete-download category
 reports fixed filenames or the vocabulary pattern for missing or empty files,
