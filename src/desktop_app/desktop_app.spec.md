@@ -553,6 +553,11 @@ content and the report-issue body, so these aborts become diagnosable.
 | Crash logs | `~/Library/Logs/Jarvis/` | `%LOCALAPPDATA%\Jarvis\` | `~/.jarvis/` |
 | Instance lock | `~/Library/Application Support/Jarvis/` | `%LOCALAPPDATA%\Jarvis\` | `~/.jarvis/` |
 
+## Dictation packaging
+
+- Linux desktop builds explicitly include the `pynput` Xorg backends so the
+  build can collect them without an active X11 display.
+
 ## Speech packaging
 
 - Desktop builds include faster-whisper's local speech detector assets. The installed engine's Turbo capability remains available in the frozen executable.

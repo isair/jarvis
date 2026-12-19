@@ -178,3 +178,73 @@ listener._run()
     _assert_ok(result)
     assert 'audio processing' in result.stdout.lower()
     assert 'PortAudio' not in result.stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    'import_failure, expected',
+    [
+        ('ModuleNotFoundError("No module named pynput", name="pynput")', 'pynput is not installed'),
+        ('ModuleNotFoundError("Synthetic dependency detail", name="Xlib")', 'keyboard backend'),
+        ('ImportError("Synthetic display detail")', 'keyboard backend'),
+    ],
+)
+def test_dictation_startup_distinguishes_missing_pynput_from_a_broken_backend(import_failure, expected):
+    extra = r'''
+sys.platform = "linux"
+try:
+    m.DictationEngine(lambda: None, lambda: None, lambda: None, history=object())
+except RuntimeError as error:
+    message = str(error)
+    print(message)
+    assert {expected!r} in message, message
+    assert "Synthetic" not in message, message
+    if {expected!r} == "keyboard backend":
+        assert "X11" in message, message
+        assert "not installed" not in message, message
+else:
+    raise AssertionError("Dictation started without a keyboard backend")
+'''.format(expected=expected)
+    result = _run(
+        'jarvis.dictation.dictation_engine', dep='pynput',
+        error=import_failure, attr='pynput_keyboard', extra=extra,
+    )
+    _assert_ok(result)
+
+
+@pytest.mark.unit
+def test_headless_linux_bundle_supplies_pynput_xorg_backend(monkeypatch, tmp_path):
+    import runpy
+    from types import ModuleType
+
+    class AnalysisReached(Exception):
+        pass
+
+    bundled_modules = []
+
+    def capture_analysis(*_args, **kwargs):
+        bundled_modules.extend(kwargs['hiddenimports'])
+        raise AnalysisReached
+
+    hooks = ModuleType('PyInstaller.utils.hooks')
+    hooks.collect_data_files = lambda *_args, **_kwargs: []
+    hooks.collect_submodules = lambda *_args, **_kwargs: []
+    for name in ('PyInstaller', 'PyInstaller.utils', 'piper', 'PyQt6'):
+        monkeypatch.setitem(sys.modules, name, None if name in {'piper', 'PyQt6'} else ModuleType(name))
+    monkeypatch.setitem(sys.modules, hooks.__name__, hooks)
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.delenv('DISPLAY', raising=False)
+    monkeypatch.chdir(tmp_path)
+    installer = tmp_path / 'installer'
+    installer.mkdir()
+    source = ROOT / 'installer' / 'mlx_bundle.py'
+    (installer / source.name).write_bytes(source.read_bytes())
+
+    with pytest.raises(AnalysisReached):
+        runpy.run_path(str(ROOT / 'jarvis_desktop.spec'), init_globals={'Analysis': capture_analysis})
+
+    assert {
+        'pynput._util.xorg',
+        'pynput.keyboard._xorg',
+        'pynput.mouse._xorg',
+    }.issubset(bundled_modules)

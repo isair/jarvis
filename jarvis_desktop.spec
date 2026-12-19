@@ -235,6 +235,14 @@ hiddenimports = [
     'blinker',
 ] + hiddenimports_mlx
 
+# Collect the dynamically loaded Xorg modules on headless Linux builders.
+if sys.platform.startswith('linux'):
+    hiddenimports.extend([
+        'pynput._util.xorg',
+        'pynput.keyboard._xorg',
+        'pynput.mouse._xorg',
+    ])
+
 # SciPy is required by the Apple Silicon speech backend.
 _excludes = [
     # Exclude heavy packages to keep bundle size reasonable
