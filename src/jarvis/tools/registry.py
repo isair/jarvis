@@ -80,8 +80,11 @@ def initialize_mcp_tools(
     global _mcp_tools_cache, _mcp_config_cache
 
     with _mcp_tools_cache_lock:
-        _mcp_tools_cache, errors = discover_mcp_tools(mcps_config, stop_requested=stop_requested)
+        tools, errors = discover_mcp_tools(mcps_config, stop_requested=stop_requested)
+        if stop_requested is not None and stop_requested():
+            raise CancelledError
         _mcp_config_cache = mcps_config or {}
+        _mcp_tools_cache = tools
 
         if verbose and _mcp_tools_cache:
             debug_log(f"MCP tools cache initialized with {len(_mcp_tools_cache)} tools", "mcp")

@@ -368,6 +368,24 @@ def test_discovery_poll_rejects_success_after_the_total_deadline(monkeypatch, re
         mcp_runtime._wait_for_discovery(future, timeout, lambda: False)
 
 
+def test_discovery_rejects_a_success_returned_after_its_deadline(monkeypatch):
+    timeout = mcp_runtime._DISCOVERY_STOP_POLL_SEC * 2
+    elapsed = 0.0
+    future = concurrent.futures.Future()
+    result = future.result
+
+    def finish_before_the_waiter_resumes(timeout=None):
+        nonlocal elapsed
+        elapsed = mcp_runtime._DISCOVERY_STOP_POLL_SEC * 3
+        future.set_result('late owned response')
+        return result(timeout)
+
+    monkeypatch.setattr(mcp_runtime, 'time', SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(future, 'result', finish_before_the_waiter_resumes)
+    with pytest.raises(TimeoutError):
+        mcp_runtime._wait_for_discovery(future, timeout, lambda: False)
+
+
 def test_discovery_poll_checks_stop_after_collecting_a_completed_result(monkeypatch):
     future = concurrent.futures.Future()
     result = future.result
@@ -384,6 +402,71 @@ def test_discovery_poll_checks_stop_after_collecting_a_completed_result(monkeypa
     timeout = mcp_runtime._DISCOVERY_STOP_POLL_SEC * 2
     with pytest.raises(concurrent.futures.CancelledError):
         mcp_runtime._wait_for_discovery(future, timeout, stop.is_set)
+
+
+@pytest.mark.parametrize('retire_worker', [False, True], ids=['stop-request', 'worker-retirement'])
+def test_stopped_discovery_does_not_list_tools_waiting_in_the_queue(
+        startup_runtime, monkeypatch, retire_worker):
+    runtime, _ = startup_runtime
+    cfg = _cfg('ready')
+    assert runtime.list_tools('ready', cfg) == ('ready', 0)
+    with runtime._workers_lock:
+        worker = runtime._workers['ready']
+    entered, release, queued, stop = (threading.Event() for _ in range(4))
+    served = []
+    request_thread = None
+    list_tools = mcp_client.ClientSession.list_tools
+    schedule = runtime._loop.call_soon_threadsafe
+
+    async def hold_first_list(session):
+        if not entered.is_set():
+            entered.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+        served.append(session.stream.name)
+        return await list_tools(session)
+
+    def schedule_and_mark(callback, *args, **kwargs):
+        handle = schedule(callback, *args, **kwargs)
+        if threading.current_thread() is request_thread:
+            queued.set()
+        return handle
+
+    def discover():
+        nonlocal request_thread
+        request_thread = threading.current_thread()
+        return runtime.list_tools('ready', cfg, stop_requested=stop.is_set)
+
+    monkeypatch.setattr(mcp_client.ClientSession, 'list_tools', hold_first_list)
+    monkeypatch.setattr(runtime._loop, 'call_soon_threadsafe', schedule_and_mark)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(runtime.list_tools, 'ready', cfg)
+        try:
+            assert entered.wait(3)
+            pending = pool.submit(discover)
+            assert queued.wait(3)
+            if retire_worker:
+                shutdown = pool.submit(runtime.shutdown)
+                deadline = time.monotonic() + 3
+                while worker.alive and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert not worker.alive
+                release.set()
+            else:
+                stop.set()
+            with pytest.raises(concurrent.futures.CancelledError):
+                pending.result(timeout=3)
+        finally:
+            release.set()
+        assert first.result(timeout=3) == ('ready', 0)
+        if retire_worker:
+            shutdown.result(timeout=4)
+
+    if retire_worker:
+        assert served == ['ready']
+    else:
+        assert runtime.list_tools('ready', cfg) == ('ready', 0)
+        assert served == ['ready', 'ready']
 
 
 def test_late_failure_does_not_discard_a_replacement_sessions_state(startup_runtime, monkeypatch):

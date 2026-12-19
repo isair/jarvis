@@ -22,7 +22,7 @@ resident for the daemon's lifetime.
   (`JarvisMCPRuntime`). All MCP I/O happens on this loop.
 - Per server, a `_ServerWorker` task lives on that loop. The task
   holds `stdio_client(...)` and `ClientSession(...)` open and consumes
-  `(kind, payload, future)` tuples from an `asyncio.Queue`.
+  `(kind, payload, future, stop_requested)` tuples from an `asyncio.Queue`.
 - Callers (registry → `MCPClient.list_tools` / `invoke_tool`) submit
   requests via `runtime.invoke(...)` / `runtime.list_tools(...)`. Each
   call hops request admission onto the loop with `call_soon_threadsafe(...)`
@@ -89,11 +89,13 @@ server does not remove tools discovered from healthy servers. Global client
 construction failures use the same diagnostic policy. Shutdown signals such as
 KeyboardInterrupt, SystemExit and cancellation propagate through discovery.
 Stopping the daemon during startup interrupts pending server initialisation or
-tool listing and ends discovery before starting the next server. The daemon
-closes the persistent runtime before exiting startup. Stop or worker retirement
-skips executable lookup when it has not yet started. If lookup is already in
-progress, discovery abandons its result before creating the transport. Polling
-for Stop preserves the discovery timeout.
+tool listing and ends discovery before starting the next server. It clears
+the startup catalogue and closes the persistent runtime before releasing the
+daemon lock. Stop or worker retirement skips pending executable lookup and
+prevents transport entry if it has not started. A lookup already in progress
+cannot admit its result after Stop. Queued discovery requests check Stop and
+worker retirement before listing tools. Discovery rejects results observed
+after the stage deadline.
 
 ## Configuration
 

@@ -3,6 +3,7 @@
 import os
 import sys
 import time
+from concurrent.futures import CancelledError
 from threading import Thread
 from types import SimpleNamespace
 
@@ -68,8 +69,10 @@ def test_stop_during_owned_stdio_discovery(tmp_path, mock_config, monkeypatch, p
     ):
         monkeypatch.setattr(daemon, name, None)
     monkeypatch.setattr(daemon, '_global_stop_requested', False)
-    monkeypatch.setattr(registry, '_mcp_config_cache', {})
-    monkeypatch.setattr(registry, '_mcp_tools_cache', {})
+    monkeypatch.setattr(registry, '_mcp_config_cache', {'retired': {'command': 'retired'}})
+    monkeypatch.setattr(registry, '_mcp_tools_cache', {
+        'retired__tool': registry.ToolSpec('retired__tool', 'Owned retired tool'),
+    })
     monkeypatch.setattr(mcp_runtime, '_runtime', None)
     monkeypatch.setattr(timer, '_manager_instance', None)
     monkeypatch.setattr(timer, '_alarm_registry_instance', timer.AlarmRegistry())
@@ -111,6 +114,8 @@ def test_stop_during_owned_stdio_discovery(tmp_path, mock_config, monkeypatch, p
         assert not (next_server / 'pid').exists(), 'The daemon started the next MCP server after Stop'
         assert not voice_started, 'The daemon started voice after Stop'
         assert not failures
+        assert registry.get_cached_mcp_tools() == {}
+        assert not registry.is_mcp_cache_initialized()
         lock = acquire_daemon_lock()
         assert lock is not None, 'Cancelled startup still holds the instance lock'
         release_daemon_lock(lock)
@@ -123,3 +128,22 @@ def test_stop_during_owned_stdio_discovery(tmp_path, mock_config, monkeypatch, p
         if child is not None:
             assert not child.is_running()
         assert not failures
+
+
+
+def test_cancelled_discovery_does_not_publish_a_completed_catalogue(monkeypatch):
+    monkeypatch.setattr(registry, '_mcp_config_cache', {})
+    monkeypatch.setattr(registry, '_mcp_tools_cache', {})
+    stopped = False
+
+    def discover(config, *, stop_requested):
+        nonlocal stopped
+        assert config == {'owned': {'command': 'owned'}}
+        stopped = True
+        return {'owned__late': registry.ToolSpec('owned__late', 'Owned result')}, {}
+
+    monkeypatch.setattr(registry, 'discover_mcp_tools', discover)
+    with pytest.raises(CancelledError):
+        registry.initialize_mcp_tools({'owned': {'command': 'owned'}}, stop_requested=lambda: stopped)
+    assert registry.get_cached_mcp_tools() == {}
+    assert not registry.is_mcp_cache_initialized()

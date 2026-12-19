@@ -86,9 +86,11 @@ def _wait_for_discovery(
             if time.monotonic() >= deadline:
                 raise
             result = future.result()
-        if not stop_requested():
-            return result
-        break
+        if stop_requested():
+            break
+        if time.monotonic() >= deadline:
+            raise concurrent.futures.TimeoutError
+        return result
     raise concurrent.futures.CancelledError
 
 
@@ -382,9 +384,9 @@ class _ServerWorker:
     """Holds a single stdio session open and dispatches tool calls.
 
     The worker task lives on the runtime's background loop. Callers from
-    other threads enqueue ``(kind, payload, future)`` tuples (where
-    ``kind`` is ``"call"`` or ``"list"``); the task pulls them off the
-    queue and resolves each future with the result (or exception).
+    other threads enqueue requests with a future for the result.
+    Discovery requests can carry a Stop predicate that is checked
+    against the worker's lifetime before the request is sent.
     """
 
     def __init__(
@@ -487,8 +489,10 @@ class _ServerWorker:
                             return
                         if cmd is None:
                             return
-                        kind, payload, fut = cmd
+                        kind, payload, fut, request_stopped = cmd
                         try:
+                            if request_stopped is not None and (not self.alive or request_stopped()):
+                                raise concurrent.futures.CancelledError
                             if kind == "call":
                                 tool_name, arguments = payload
                                 res = await session.call_tool(
@@ -527,7 +531,7 @@ class _ServerWorker:
                         break
                     if cmd is None:
                         continue
-                    _, _, fut = cmd
+                    _, _, fut, _ = cmd
                     if not fut.done():
                         fut.set_exception(
                             _WorkerDeadError(
@@ -589,7 +593,7 @@ class _ServerWorker:
                     f"MCP server '{self._server_name}' retired before request admission"
                 ))
                 return
-            queue.put_nowait((kind, payload, fut))
+            queue.put_nowait((kind, payload, fut, stop_requested))
 
         try:
             self._loop.call_soon_threadsafe(enqueue)

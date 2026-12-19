@@ -959,6 +959,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
         from .tools.external.mcp_runtime import shutdown_runtime
 
         debug_log("daemon stopped during startup before starting voice", "jarvis")
+        initialize_mcp_tools({}, verbose=False)
         shutdown_runtime()
         timer_manager.shutdown(timeout_sec=None)
         db.close()

@@ -112,12 +112,16 @@ def _resolve_command(command: str, search_path: str) -> str:
 class _StdioConnection:
     """Own the transport's log through setup, cancellation and teardown."""
 
-    def __init__(self, inner_cm, errlog) -> None:
+    def __init__(self, inner_cm, errlog, stop_requested: Callable[[], bool] | None) -> None:
         self._cm = inner_cm
         self._errlog = errlog
+        self._stop_requested = stop_requested
 
     async def __aenter__(self):
         try:
+            if self._stop_requested is not None and self._stop_requested():
+                debug_log("MCP transport entry cancelled before opening stdio", "mcp")
+                raise CancelledError
             return await self._cm.__aenter__()
         except BaseException:
             self._close_log()
@@ -195,7 +199,7 @@ class MCPClient:
         except BaseException:
             devnull.close()
             raise
-        return _StdioConnection(inner, errlog=devnull)
+        return _StdioConnection(inner, errlog=devnull, stop_requested=stop_requested)
 
     @asynccontextmanager
     async def _session(self, server_name: str):
