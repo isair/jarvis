@@ -87,7 +87,7 @@ core defects actionable while scope decisions are considered.
 
 When the active problem needs a change:
 
-1. Establish the reproduction and read related `*.spec.md` files. Use TDD for
+1. Establish the reproduction and read applicable `spec-*` skills and references. Use TDD for
    code changes: demonstrate failing observable behaviour before implementing
    the general solution. Follow the repository's privacy, language and single
    source of truth requirements.

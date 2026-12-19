@@ -1,6 +1,6 @@
 """Behaviour tests for the text-chat submission path in the daemon.
 
-These verify the contract in ``src/desktop_app/chat_window.spec.md``:
+These verify the contract in ``spec-chat-window``:
 
 - ``submit_text_query`` runs the reply engine with ``tts=None`` and the shared
   global dialogue memory (one conversation for voice + text).

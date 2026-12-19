@@ -6,7 +6,7 @@
 
 ## Implementation
 
-- Before work, find and read related `*.spec.md` files beside the code (`git ls-files '*.spec.md'`). Follow them exactly. Get user confirmation before deviating and update affected specs together. Recheck specs after corrections.
+- Follow applicable specification skills exactly. Get user confirmation before deviating, update affected contracts together and recheck them after corrections.
 - Keep core independent of desktop and Qt. Use the same history and redaction for chat and voice. Never speak text-chat replies. Use one config resolver and one source for model catalogues and capabilities. Each LLM context declares its tier. Update `docs/llm_contexts.md` in the same PR for any call, model, timeout, limit, prompt source, gate or data-flow change.
 - Tools define usage and return raw data without LLM processing. `src/jarvis/system_prompt.py` owns formatting and personality. Avoid hardcoded language patterns. For recurring small-model denials (denial-template mirroring), label injected context with the exact concept denied, e.g. “information the user has shared in prior conversations”.
 - Log only key decisions with `debug_log` from `src/jarvis/debug.py`. Indent CLI output and lead meaningful lines with emojis, except in Windows `.bat` files.
@@ -37,6 +37,7 @@
 ## Maintaining AGENTS.md and skills
 
 - Keep only decision-changing rules in `AGENTS.md`. Put repo-specific rules above `---` and portable ones below, including when asked to remember something. Revise in place and prune stale or duplicate rules.
+- Before work, read `spec-*` skills matching the task or paths. Keep behaviour contracts there. Use targeted `paths` globs and link longer references from `SKILL.md`. Link each skill folder into both `.agents/skills/` and `.claude/skills/` via one source and a relative symlink.
 - Put repeatable workflows in skills. Extend an existing skill where possible. In `<name>/SKILL.md`, match YAML `name` to the folder and state purpose and triggers in `description`. State the goal, permissions and stopping conditions. Link optional detail where needed.
 - Check callers and links. Preserve exceptions and approval boundaries. Test decisions with a realistic request and a similar one outside scope.
 

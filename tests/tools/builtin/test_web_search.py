@@ -574,7 +574,7 @@ class TestWebSearchTool:
         query, the console must still print the bot-challenge warning AND the
         Wikipedia success line — both, not just the latter.
 
-        Spec says (web_search.spec.md line 175-178): "Rate-limit detection
+        Spec says (spec-web-search): "Rate-limit detection
         fires regardless of fallback availability: the 🚧 … line is printed
         … even if a fallback then rescues the query."
 

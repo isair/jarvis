@@ -393,7 +393,7 @@ def submit_text_query(
     Runs ``run_reply_engine`` on a worker thread with ``tts=None`` and the
     shared global dialogue memory, so text and voice are one conversation.
     Results are delivered via the per-call callbacks (bundled mode) and/or
-    ``__CHAT__:`` IPC events (subprocess mode). See ``chat_window.spec.md``.
+    ``__CHAT__:`` IPC events (subprocess mode). See ``spec-chat-window``.
 
     A second submission while one is running is rejected with a ``busy``
     event rather than queued. A running query can be cancelled with

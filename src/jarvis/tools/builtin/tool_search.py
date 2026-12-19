@@ -2,7 +2,7 @@
 
 Wraps ``select_tools`` so the chat model can re-run the router with a
 refined query when the initial routing was too narrow. See
-``src/jarvis/tools/builtin/tool_search.spec.md``.
+``spec-tool-search``.
 """
 
 from __future__ import annotations

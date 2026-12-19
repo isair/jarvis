@@ -1,6 +1,6 @@
 """Behaviour tests for the ChatWindow (text chat interface).
 
-These verify the contract in ``src/desktop_app/chat_window.spec.md``:
+These verify the contract in ``spec-chat-window``:
 
 - The window has a transcript area, an input box, a send button, and a stop
   button (visible only while a query is in flight).

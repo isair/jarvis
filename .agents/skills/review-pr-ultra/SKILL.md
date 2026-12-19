@@ -78,7 +78,7 @@ Focus: What's missing.
 - Missing test coverage for new/changed code paths
 - Missing error handling for failure modes
 - Undocumented behaviour changes (README, specs, CHANGELOG)
-- Spec drift: do changes contradict any spec files?
+- Check for drift against applicable base-branch `spec-*` skills and their references.
 - Missing migration steps or configuration updates
 - Edge cases not addressed in the implementation
 

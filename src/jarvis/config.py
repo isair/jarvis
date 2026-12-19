@@ -107,7 +107,7 @@ class Settings:
     sqlite_vss_path: str | None
 
     # LLM & AI Models
-    # Provider-aware fields (see src/jarvis/llm/llm.spec.md). The
+    # Provider-aware fields (see spec-llm). The
     # `ollama_*` fields below are kept as aliases so any caller still
     # reading them keeps working when the provider is Ollama.
     llm_provider: str  # "ollama" | "openai_compatible"
@@ -206,7 +206,7 @@ class Settings:
     echo_tolerance: float
 
     # Fast tier — the small, warm, low-latency model behind the real-time
-    # classification passes (the Model tiers table in llm.spec.md is the
+    # classification passes (the Model tiers table in spec-llm is the
     # authoritative context list).
     # Always resolved at config load: an explicit user value wins; unset
     # resolves to the small Ollama default on the Ollama chat path and to
@@ -655,7 +655,7 @@ def get_default_config() -> Dict[str, Any]:
         "tool_selection_strategy": "llm",
         # Cap the number of toolSearchTool invocations per reply.
         "tool_search_max_calls": 3,
-        # Task-list planner (see src/jarvis/reply/planner.spec.md). Runs on
+        # Task-list planner (see spec-planner). Runs on
         # the chat model; the fast tier resolves its steps for small models.
         "planner_enabled": True,
         "planner_timeout_sec": 3.0,
@@ -837,7 +837,7 @@ def load_settings() -> Settings:
     echo_tolerance = float(merged.get("echo_tolerance", 0.3))
 
     # Fast tier — the small, warm model behind the real-time classification
-    # passes (see the Model tiers table in llm.spec.md for the context
+    # passes (see the Model tiers table in spec-llm for the context
     # list). An explicit value wins; the
     # automatic default is the small Ollama pull on the Ollama chat path and
     # the active chat model on an OpenAI-compatible provider, where that
