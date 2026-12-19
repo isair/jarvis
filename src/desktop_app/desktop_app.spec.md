@@ -128,9 +128,10 @@ The central controller that manages:
   active chat/embedding models, and configured MCP server count. The assistant
   state reflects confirmed voice pauses, pending changes and unconfirmed voice
   state. The dialog refreshes the assistant state when it opens after the
-  background checks finish. An exited daemon is Stopped with no PID while the
-  tray finishes shutdown. The dialog is informational and never starts or
-  stops services.
+  background checks finish. An owned daemon shows Stopping with its PID
+  while it is alive during shutdown, including after the tray's wait expires.
+  An exited daemon shows Stopped with no PID. The dialog is informational
+  and never starts or stops services.
 
 ### Windows
 

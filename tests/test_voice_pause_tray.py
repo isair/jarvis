@@ -162,6 +162,7 @@ def offline_runtime_status(pause_tray, monkeypatch, mock_config, tmp_path):
     monkeypatch.setattr(config, "load_settings", lambda: mock_config)
     monkeypatch.setattr(setup_wizard, "check_ollama_server", lambda: (False, None))
     pause_tray._ollama_runtime_ownership = None
+    pause_tray._daemon_stuck = False
     pause_tray.daemon_process.pid = 123
     pause_tray.daemon_process.poll = Mock(return_value=None)
     return pause_tray
@@ -248,3 +249,39 @@ def test_runtime_dialog_reports_exit_before_the_tray_retires_its_owner(
     assert shown[0].daemon_state == "Stopped"
     assert shown[0].daemon_pid is None
     assert tray.is_listening  # The periodic tray callback has yet to run.
+
+
+def test_runtime_dialog_tracks_a_worker_after_shutdown_wait_expires(
+    offline_runtime_status, monkeypatch,
+):
+    from desktop_app import app as app_mod
+
+    tray = offline_runtime_status
+    tray.is_bundled = True
+    tray.daemon_process = None
+    worker = SimpleNamespace(isFinished=Mock(return_value=False), wait=Mock(return_value=False))
+    tray.daemon_thread = worker
+    tray.toggle_action = QAction()
+    tray.update_icon = Mock()
+    tray._set_chat_daemon_status = Mock()
+    tray._set_face_asleep = Mock()
+    monkeypatch.setattr(daemon, "request_stop", lambda: None)
+    tray._sync_voice_pause_controls()
+    before_stop = tray.collect_runtime_status()
+    assert before_stop.daemon_pid is not None
+
+    tray.stop_daemon(show_diary_dialog=False)
+    shown = []
+    monkeypatch.setattr(
+        app_mod, "RuntimeStatusDialog",
+        lambda snapshot: SimpleNamespace(exec=lambda: shown.append(snapshot)),
+    )
+
+    tray._show_runtime_status_dialog(before_stop)
+    assert shown[-1].daemon_state == "Stopping"
+    assert shown[-1].daemon_pid == before_stop.daemon_pid
+
+    worker.isFinished.return_value = True
+    tray._show_runtime_status_dialog(before_stop)
+    assert shown[-1].daemon_state == "Stopped"
+    assert shown[-1].daemon_pid is None

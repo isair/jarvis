@@ -139,7 +139,7 @@ def _background_tasks_enabled() -> bool:
 
 def _runtime_daemon_details(
     *,
-    is_listening: bool,
+    daemon_active: bool,
     is_bundled: bool,
     daemon_process,
     daemon_thread,
@@ -147,12 +147,12 @@ def _runtime_daemon_details(
 ) -> tuple[str, str, Optional[int]]:
     """Describe the current assistant lifecycle and daemon identity."""
     pid = None
-    if is_listening:
-        if daemon_process is not None:
-            pid = getattr(daemon_process, "pid", None)
-        elif is_bundled and daemon_thread is not None:
+    if daemon_active:
+        if is_bundled and daemon_thread is not None:
             pid = os.getpid()
-    state = running_state if is_listening else "Stopped"
+        elif not is_bundled and daemon_process is not None:
+            pid = getattr(daemon_process, "pid", None)
+    state = running_state if daemon_active else "Stopped"
     mode = "bundled" if is_bundled else "subprocess"
     return state, mode, pid
 
@@ -213,7 +213,7 @@ def _collect_runtime_status_snapshot(
         mcp_count = len(mcps) if isinstance(mcps, dict) else 0
 
     daemon_state, daemon_mode, daemon_pid = _runtime_daemon_details(
-        is_listening=is_listening,
+        daemon_active=is_listening,
         is_bundled=is_bundled,
         daemon_process=daemon_process,
         daemon_thread=daemon_thread,
@@ -2189,7 +2189,8 @@ class JarvisSystemTray:
         else:
             owner_alive = process is not None and process.poll() is None
         owns_voice_status = owner is not None and owner is self._voice_pause_owner
-        if self._daemon_stop_expected:
+        stopping = self._daemon_stop_expected or self._daemon_stuck
+        if stopping:
             running_state = "Stopping"
         elif owns_voice_status and self._voice_pause_request_id is not None:
             running_state = "Voice change pending"
@@ -2201,7 +2202,7 @@ class JarvisSystemTray:
             running_state = "Listening"
 
         state, mode, pid = _runtime_daemon_details(
-            is_listening=self.is_listening and owner_alive,
+            daemon_active=owner_alive and (self.is_listening or stopping),
             is_bundled=bundled,
             daemon_process=process,
             daemon_thread=worker,
