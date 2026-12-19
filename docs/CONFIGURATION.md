@@ -415,7 +415,7 @@ Get API key at [composio.dev](https://composio.dev)
 
 **Mac is still warm after quitting** - If Jarvis starts Ollama for you, quitting Jarvis also stops that owned Ollama runtime. If Ollama was already running before Jarvis opened, Jarvis leaves it running so it does not interrupt your other local AI tools.
 
-**Windows: App won't start** - Extract full zip first, check Windows Defender
+**Windows: App won't start** - Extract the full archive before running the installer. If Windows reports an application policy block, see [Windows Application Control](#windows-application-control).
 
 **macOS: "App can't be opened"** - Right-click → Open, or System Settings → Privacy & Security → Allow
 
@@ -424,3 +424,9 @@ Get API key at [composio.dev](https://composio.dev)
 **Jarvis keeps deflecting on questions it answered before** - small models can record their own past failures into the diary, which then primes future sessions to repeat them. New writes are scrubbed automatically; to clean historical entries, open the Memory Viewer, switch to the Diary tab, and click **Clean up deflection narration** in the sidebar Maintenance section. Only sentences that narrate the assistant's failures are removed; the rest of each entry stays.
 
 </details>
+
+### Windows Application Control
+
+Error 4551 means an enforced Windows Application Control policy blocked a file. The v2.9.0 Windows installer, `Jarvis.exe`, has no embedded signature. Keep the policy enabled and, on a managed PC, ask your administrator about an approved deployment.
+
+To identify the blocked file, open **Event Viewer → Applications and Services Logs → Microsoft → Windows → CodeIntegrity → Operational**. Look for event **3077** at the time of the failure. Match its **Activity ID** to any related **3089** events for signature details. If you report the problem, include the Jarvis version and blocked filename, with account names and local paths removed from any event details. [Microsoft's App Control troubleshooting guide](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/appcontrol-debugging-and-troubleshooting)
