@@ -66,8 +66,9 @@ queueing. The benchmark starts the voice engine upfront. Model-server cold
 loads may still affect the first reply. Synthetic English queries start each
 sample with an empty conversation. Tool discovery is limited to the local
 stop control, and location and external tools are disabled. The spoken
-benchmark selects a temporary home before importing the runtime and uses
-Jarvis's default router, planner and chat deadlines.
+benchmark selects a temporary home before importing the runtime, uses an in-memory
+diary and an isolated graph path, and uses Jarvis's default router, planner and
+chat deadlines.
 This is a playback-buffer measurement.
 It excludes microphone capture, transcription and physical output latency.
 

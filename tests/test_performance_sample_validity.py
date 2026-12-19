@@ -190,14 +190,12 @@ def test_report_failure_does_not_hide_original_error(benchmark, monkeypatch, tmp
 
 
 @pytest.fixture
-def spoken_sample(benchmark, tmp_path, monkeypatch):
+def spoken_voice(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     import numpy as np
 
     from jarvis.output.tts import PiperTTS
-    from jarvis.reply import engine
-    from jarvis.tools import registry
 
     voice = tmp_path / 'private-fixture-directory' / 'test-voice.onnx'
     voice.parent.mkdir()
@@ -205,7 +203,6 @@ def spoken_sample(benchmark, tmp_path, monkeypatch):
     voice.with_suffix('.onnx.json').write_text(json.dumps({
         'phoneme_type': 'espeak', 'espeak': {'voice': 'en-gb'},
     }))
-    answer = 'private benchmark fixture answer'
     frames = np.ones(50, dtype=np.int16)
 
     def initialise(speech):
@@ -214,6 +211,18 @@ def spoken_sample(benchmark, tmp_path, monkeypatch):
             SimpleNamespace(audio_int16_array=frames),
         ])
         return True
+
+    monkeypatch.setattr(PiperTTS, '_ensure_initialized', initialise)
+    return voice, frames
+
+
+@pytest.fixture
+def spoken_sample(benchmark, spoken_voice, monkeypatch):
+    from jarvis.reply import engine
+    from jarvis.tools import registry
+
+    voice, frames = spoken_voice
+    answer = 'private benchmark fixture answer'
 
     def respond(db, cfg, tts, query, dialogue, *, language, quiet, spoken_output):
         assert spoken_output and quiet
@@ -226,7 +235,6 @@ def spoken_sample(benchmark, tmp_path, monkeypatch):
         assert cfg.llm_chat_model == benchmark.PERF_MODEL
         return OllamaBackend(benchmark.OLLAMA_URL).direct(benchmark.PERF_MODEL, 'system', query)
 
-    monkeypatch.setattr(PiperTTS, '_ensure_initialized', initialise)
     monkeypatch.setattr(engine, 'run_reply_engine', respond)
     monkeypatch.setattr(OllamaBackend, 'direct', lambda *args, **kwargs: answer)
     monkeypatch.setenv('EVAL_JUDGE_BASE_URL', 'http://unexpected.invalid')
@@ -270,6 +278,37 @@ def test_spoken_benchmark_reports_time_to_a_non_silent_buffer(benchmark, spoken_
                for sample in speech['samples'])
     assert answer not in report
     assert str(voice.parent) not in report
+
+
+def test_spoken_benchmark_ignores_a_graph_in_the_callers_directory(
+    benchmark, spoken_voice, monkeypatch, tmp_path,
+):
+    from contextlib import closing
+
+    from jarvis.memory.graph import GraphMemoryStore
+    from jarvis.reply import engine
+
+    voice, _frames = spoken_voice
+    caller = tmp_path / 'caller'
+    caller.mkdir()
+    marker = 'Fixture profile marker 7130'
+    with closing(GraphMemoryStore(str(caller / ':memory:'))) as graph:
+        graph.create_node('Fixture profile', 'Synthetic graph data', data=marker, parent_id='user')
+    monkeypatch.chdir(caller)
+    monkeypatch.setattr(engine, 'plan_query', lambda **kwargs: ['Reply to the user.'])
+    monkeypatch.setattr(engine, 'select_tools', lambda **kwargs: [])
+    monkeypatch.setattr(OllamaBackend, 'direct', lambda *args, **kwargs: 'Hello there.')
+    prompts = []
+
+    def chat(_backend, _model, messages, **kwargs):
+        prompts.append(messages)
+        return {'message': {'content': 'Hello there.'}}
+
+    monkeypatch.setattr(OllamaBackend, 'chat', chat)
+    benchmark.test_spoken_pipeline_timings(voice, monkeypatch, tmp_path)
+
+    assert prompts
+    assert all(marker not in message['content'] for prompt in prompts for message in prompt)
 
 
 def test_spoken_benchmark_uses_shipped_stage_timeouts(benchmark, spoken_sample, monkeypatch, tmp_path):

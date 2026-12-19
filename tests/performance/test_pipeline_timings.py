@@ -381,6 +381,7 @@ def test_spoken_pipeline_timings(performance_voice_path, monkeypatch, tmp_path):
 
     monkeypatch.setattr(tts, "_download_piper_voice", missing_voice)
     cfg = _make_cfg()
+    cfg.db_path = str(tmp_path / "graph.db")
     shipped_settings = get_default_config()
     cfg.llm_tools_timeout_sec = shipped_settings["llm_tools_timeout_sec"]
     cfg.planner_timeout_sec = shipped_settings["planner_timeout_sec"]
