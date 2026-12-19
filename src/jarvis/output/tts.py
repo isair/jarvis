@@ -43,6 +43,13 @@ def _get_default_piper_model_path() -> str:
     return str(_get_piper_models_dir() / f"{PIPER_DEFAULT_VOICE}.onnx")
 
 
+def _piper_download_failure(error: Exception) -> str:
+    status = getattr(getattr(error, 'response', None), 'status_code', None)
+    if isinstance(status, int) and 100 <= status <= 599:
+        return f'HTTP {status}'
+    return type(error).__name__
+
+
 def _download_piper_file(url, target_path, desc, log, progress_callback):
     """Publish a complete voice file after bounded transport/rate-limit retries."""
     import requests
@@ -89,7 +96,7 @@ def _download_piper_file(url, target_path, desc, log, progress_callback):
             temp_path.replace(target_path)
             temp_path = None
             report_progress(complete=True)
-            debug_log(f"Piper {desc} available: {target_path.name}", "tts")
+            debug_log(f"Piper {desc} available", "tts")
             return
         except requests.exceptions.SSLError:
             # Certificate and TLS configuration failures require user action.
@@ -110,14 +117,14 @@ def _download_piper_file(url, target_path, desc, log, progress_callback):
                     try:
                         temp_path.unlink(missing_ok=True)
                     except OSError as cleanup_error:
-                        log(f"  ⚠️ Cannot remove partial {target_path.name} download: {cleanup_error}")
+                        log(f"  ⚠️ Cannot remove partial Piper {desc} download ({type(cleanup_error).__name__})")
                         raise
 
         if attempt == _PIPER_DOWNLOAD_MAX_RETRIES:
             raise retry_error
         wait = 2 ** (attempt + 1)
         log(f"  ⏳ Piper {desc} download interrupted, retrying in {wait}s "
-            f"({attempt + 1}/{_PIPER_DOWNLOAD_MAX_RETRIES}): {retry_error}")
+            f"({attempt + 1}/{_PIPER_DOWNLOAD_MAX_RETRIES}): {_piper_download_failure(retry_error)}")
         time.sleep(wait)
 
 
@@ -144,7 +151,7 @@ def _download_piper_voice(voice_name: str, progress_callback: Optional[Callable[
     # Example: en_US-lessac-medium -> en/en_US/lessac/medium/en_US-lessac-medium.onnx
     parts = voice_name.split("-")
     if len(parts) < 3:
-        log(f"❌ Invalid voice name format: {voice_name}")
+        log("❌ Invalid Piper voice name format")
         return None
 
     lang_region = parts[0]  # e.g., "en_US"
@@ -170,7 +177,7 @@ def _download_piper_voice(voice_name: str, progress_callback: Optional[Callable[
             (json_url, json_path, "config"),
         ]:
             if target_path.exists():
-                log(f"  📦 {desc} already exists: {target_path.name}")
+                log(f"  📦 Piper {desc} already exists")
                 continue
 
             _download_piper_file(url, target_path, desc, log, progress_callback)
@@ -179,7 +186,7 @@ def _download_piper_voice(voice_name: str, progress_callback: Optional[Callable[
 
     except Exception as exc:
         label = 'Download failed' if isinstance(exc, requests.RequestException) else 'Download error'
-        log(f"  ❌ {label}: {exc}")
+        log(f"  ❌ {label}: Piper voice ({_piper_download_failure(exc)})")
         return None
 
 
@@ -736,13 +743,9 @@ class ChatterboxTTS(_QueuedSpeech):
             print("✅ [TTS] Chatterbox neural voice synthesis ready!", file=sys.stderr)
 
         except ImportError as e:
-            self._model_error = f"Chatterbox dependencies not available: {e}"
-            print(f"❌ [TTS] Missing dependencies: {self._model_error}", file=sys.stderr)
-            warnings.warn(f"ChatterboxTTS initialization failed: {self._model_error}")
+            self._model_error = f"Chatterbox dependencies not available ({type(e).__name__})"
         except Exception as e:
-            self._model_error = f"Failed to load Chatterbox model: {e}"
-            print(f"❌ [TTS] Model loading failed: {self._model_error}", file=sys.stderr)
-            warnings.warn(f"ChatterboxTTS initialization failed: {self._model_error}")
+            self._model_error = f"Failed to load Chatterbox model ({type(e).__name__})"
 
     def _ensure_initialized(self) -> None:
         """Initialize heavy dependencies only once, when actually needed."""
@@ -924,7 +927,7 @@ class PiperTTS(_QueuedSpeech):
                 model_path = self.model_path
                 if not model_path:
                     model_path = _get_default_piper_model_path()
-                    debug_log(f"No model configured, using default: {model_path}", "tts")
+                    debug_log("No Piper voice configured, using the default", "tts")
 
                 # Expand user path (e.g., ~/models/voice.onnx)
                 model_path = os.path.expanduser(model_path)
@@ -935,7 +938,7 @@ class PiperTTS(_QueuedSpeech):
                     # Extract voice name from path for download
                     voice_name = os.path.basename(model_path).replace(".onnx", "")
 
-                    print(f"🔊 Downloading Piper voice: {voice_name}", file=sys.stderr, flush=True)
+                    print("🔊 Downloading Piper voice files", file=sys.stderr, flush=True)
                     print("   This is a one-time download (~60MB)...", file=sys.stderr, flush=True)
 
                     def progress(msg):
@@ -944,7 +947,7 @@ class PiperTTS(_QueuedSpeech):
                     downloaded_path = _download_piper_voice(voice_name, progress_callback=progress)
 
                     if not downloaded_path:
-                        self._init_error = f"Failed to download voice: {voice_name}"
+                        self._init_error = "Failed to download Piper voice files"
                         debug_log(f"Piper TTS init failed: {self._init_error}", "tts")
                         self._initialized = True
                         return False
@@ -955,18 +958,18 @@ class PiperTTS(_QueuedSpeech):
 
                 # Final check that files exist
                 if not os.path.exists(model_path):
-                    self._init_error = f"Model file not found: {model_path}"
+                    self._init_error = "Piper voice model file is missing"
                     debug_log(f"Piper TTS init failed: {self._init_error}", "tts")
                     self._initialized = True
                     return False
 
                 if not os.path.exists(config_path):
-                    self._init_error = f"Model config not found: {config_path}"
+                    self._init_error = "Piper voice configuration file is missing"
                     debug_log(f"Piper TTS init failed: {self._init_error}", "tts")
                     self._initialized = True
                     return False
 
-                debug_log(f"Piper TTS loading model: {model_path}", "tts")
+                debug_log("Piper TTS is loading the voice model", "tts")
 
                 # Import piper and load model
                 from piper.voice import PiperVoice
@@ -977,10 +980,10 @@ class PiperTTS(_QueuedSpeech):
                 debug_log(f"Piper TTS initialized: sample_rate={self._sample_rate}", "tts")
 
             except ImportError as e:
-                self._init_error = f"piper-tts not installed: {e}"
+                self._init_error = f"Piper dependencies not available ({type(e).__name__})"
                 debug_log(f"Piper TTS init failed: {self._init_error}", "tts")
             except Exception as e:
-                self._init_error = f"Failed to load Piper model: {e}"
+                self._init_error = f"Failed to load Piper model ({type(e).__name__})"
                 debug_log(f"Piper TTS init failed: {self._init_error}", "tts")
 
             self._initialized = True

@@ -12,6 +12,9 @@ that engine instance. No worker or queued speech is started for an unavailable
 backend. The daemon reports availability after startup, and continues initialising
 the listener and text chat when speech output is unavailable. Saved settings are
 unchanged; restarting Jarvis creates a fresh engine that can load a repaired model.
+Jarvis speech startup and voice download logs report failure types and HTTP status
+codes without including configured filenames, local paths, request URLs or
+raw exception messages.
 
 ## Queued utterance ownership
 
