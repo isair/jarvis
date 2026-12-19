@@ -381,6 +381,126 @@ def test_later_page_timeout_releases_the_persistent_session(monkeypatch, shutdow
 
 
 @pytest.mark.unit
+def test_invalid_later_tool_page_does_not_expose_response_values(monkeypatch, shutdown_persistent_runtime):
+    from mcp.types import ListToolsResult, Tool
+    from jarvis.tools.registry import discover_mcp_tools
+
+    async def list_page(cursor):
+        if cursor is None:
+            return ListToolsResult(tools=[Tool(name="first", inputSchema={"type": "object"})],
+                                   nextCursor="second")
+        return ListToolsResult.model_validate({"tools": [], "nextCursor": ["owned fixture value"]})
+
+    doubles = _make_tracked_doubles({"n": 0}, {"n": 0}, {"n": 0}, list_page=list_page)
+    _patch_mcp_doubles(monkeypatch, *doubles)
+
+    tools, errors = discover_mcp_tools({"fixture": {"command": "fixture"}})
+    assert tools == {}
+    assert "invalid page" in errors["fixture"].lower()
+    assert "owned fixture value" not in errors["fixture"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("persistent", [True, False], ids=["persistent", "one-shot"])
+def test_discovery_rejects_a_page_returned_after_the_deadline(
+    monkeypatch, shutdown_persistent_runtime, persistent,
+):
+    import time
+    from types import SimpleNamespace
+
+    from mcp.types import ListToolsResult, Tool
+    from jarvis.tools.external import mcp_client
+
+    delay = 0.0
+
+    async def list_page(cursor):
+        nonlocal delay
+        if cursor is None:
+            return ListToolsResult(tools=[], nextCursor="second")
+        delay = 2
+        return ListToolsResult(tools=[Tool(name="late", inputSchema={"type": "object"})])
+
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + delay)
+    monkeypatch.setattr(mcp_client, "time", clock, raising=False)
+    doubles = _make_tracked_doubles({"n": 0}, {"n": 0}, {"n": 0}, list_page=list_page)
+    _patch_mcp_doubles(monkeypatch, *doubles)
+    client = mcp_client.MCPClient({"fixture": {"command": "fixture", "timeout_sec": 1}})
+
+    with pytest.raises(TimeoutError):
+        if persistent:
+            client.list_tools("fixture")
+        else:
+            asyncio.run(client.list_tools_async("fixture"))
+
+
+@pytest.mark.unit
+def test_discovery_caller_rejects_a_result_observed_after_the_deadline(monkeypatch):
+    from types import SimpleNamespace
+
+    from jarvis.tools.external import mcp_runtime
+
+    elapsed = 0.0
+
+    def run_then_resume_late(enqueue):
+        nonlocal elapsed
+        enqueue()
+        elapsed = 2.0
+
+    def complete(command):
+        _, _, future, *_ = command
+        future.set_result("owned catalogue")
+
+    monkeypatch.setattr(mcp_runtime, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    loop = SimpleNamespace(call_soon_threadsafe=run_then_resume_late)
+    worker = mcp_runtime._ServerWorker(loop, "owned", {})
+    worker._queue = SimpleNamespace(put_nowait=complete)
+
+    with pytest.raises(TimeoutError):
+        worker.list_tools(1.0)
+
+
+@pytest.mark.unit
+def test_real_one_shot_discovery_timeout_is_bare(tmp_path):
+    import sys
+
+    from jarvis.tools.external.mcp_client import MCPClient
+
+    reached = tmp_path / "second-page"
+    server = r'''import json
+from pathlib import Path
+import sys
+import time
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message["method"]
+    params = message.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "owned-timeout", "version": "1"}}
+    elif method == "tools/list":
+        if params.get("cursor") == "second":
+            Path(sys.argv[1]).touch()
+            time.sleep(4)
+            result = {"tools": []}
+        else:
+            result = {"tools": [], "nextCursor": "second"}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+'''
+    client = MCPClient({
+        "fixture": {"command": sys.executable, "args": ["-I", "-c", server, str(reached)], "timeout_sec": 1},
+    })
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(client.list_tools_async("fixture"))
+    assert reached.exists()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("raw", ["soon", "nan", "-5", "0", [], {}])
 def test_resolve_invoke_timeout_rejects_invalid_values(raw):
     """Non-numeric, non-finite, or non-positive ``timeout_sec`` values must

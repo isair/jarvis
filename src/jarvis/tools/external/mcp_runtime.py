@@ -449,9 +449,7 @@ class _ServerWorker:
                                     tool_name, arguments or {}
                                 )
                             elif kind == "list":
-                                res = await asyncio.wait_for(
-                                    _list_tool_pages(session), payload - time.monotonic()
-                                )
+                                res = await _list_tool_pages(session, deadline=payload)
                             else:
                                 raise ValueError(
                                     f"Unknown worker command kind: {kind!r}"
@@ -552,7 +550,11 @@ class _ServerWorker:
                 f"MCP server '{self._server_name}' event loop is unavailable"
             ) from error
         try:
-            return fut.result(timeout=timeout)
+            remaining = max(0, payload - time.monotonic()) if kind == "list" else timeout
+            result = fut.result(timeout=remaining)
+            if kind == "list" and time.monotonic() >= payload:
+                raise concurrent.futures.TimeoutError
+            return result
         except concurrent.futures.TimeoutError:
             # A stopped loop may never run scheduled admission. A retired
             # worker still signals session loss rather than a tool timeout.

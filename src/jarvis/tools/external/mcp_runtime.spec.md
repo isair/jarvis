@@ -70,10 +70,11 @@ resident for the daemon's lifetime.
 - `MCPClient.list_tools(server_name)` returns the complete tool catalogue
   as a list of tool dicts. Discovery follows the server's opaque continuation
   cursors in order within the same persistent session that handles invocation.
-  One timeout covers the whole discovery request. A repeated cursor, timeout
-  or page failure fails discovery for that server before publishing its tools.
-  `list_tools_async` uses the same pagination and timeout policy in a one-shot
-  session.
+  One timeout covers all pages in each discovery attempt, after session setup
+  and before teardown. A repeated cursor, timeout or page failure fails discovery
+  for that server before publishing its tools. Invalid tool-page diagnostics
+  omit the response values. `list_tools_async` uses the same pagination policy
+  and reports the discovery timeout after closing its one-shot session.
 - `MCPClient.invoke_tool(server_name, tool_name, arguments)` — returns
   the standard MCP response dict. Raises `MCPServerSessionError` if
   the runtime cannot keep a session alive after one retry.

@@ -263,3 +263,13 @@ jobs:
                          PYTHONIOENCODING='utf-8')
               subprocess.run([sys.executable, 'tests/fixtures/worker_probe.py',
                               str(owned), str(scenario)], env=env, check=True, timeout=30)
+
+      - name: Verify timed-out Whisper workers remain joinable during shutdown
+        if: runner.os == 'Windows'
+        env:
+          JARVIS_CONFIG_PATH: ${{ runner.temp }}/jarvis-whisper-shutdown-config.json
+          PYTHONDONTWRITEBYTECODE: '1'
+          XDG_CONFIG_HOME: ${{ runner.temp }}/jarvis-whisper-shutdown-config
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_whisper_pre_download.py::test_timed_out_worker_can_be_joined_by_concurrent_shutdown
