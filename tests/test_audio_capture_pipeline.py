@@ -40,8 +40,7 @@ def listener(rate=48000):
     obj._transcription_worker_thread = None
     import threading
     obj._audio_worker_thread = None
-    obj._unreported_transcription_drops = 0
-    obj._transcription_backlog_ready = threading.Event()
+    obj._transcription_backlog_notices = capture._TranscriptionBacklogNotices()
     obj._audio_state_lock = threading.RLock()
     obj._audio_generation = 0
     obj._pre_roll = deque()
@@ -342,8 +341,10 @@ def test_utterance_finalisation_queues_transcription_without_blocking():
 @pytest.mark.parametrize('stop_while_reporting', [False, True])
 def test_held_backlog_notice_keeps_listener_and_stream_responsive(monkeypatch, stop_while_reporting):
     from dataclasses import replace
+    import gc
     from threading import Event, Thread, current_thread
     from unittest.mock import MagicMock
+    from weakref import ref
     from jarvis.config import load_settings
 
     cfg = replace(load_settings(), voice_debug=False, vad_enabled=False,
@@ -381,10 +382,8 @@ def test_held_backlog_notice_keeps_listener_and_stream_responsive(monkeypatch, s
     monkeypatch.setattr(capture, 'sd', SimpleNamespace(
         query_devices=devices, InputStream=lambda **kw: Stream(),
     ))
-    start_audio = obj._start_audio_worker
-
     def start_audio_worker(frame_ms):
-        start_audio(frame_ms)
+        VoiceListener._start_audio_worker(obj, frame_ms)
         started.set()
 
     def decode(_audio):
@@ -419,9 +418,9 @@ def test_held_backlog_notice_keeps_listener_and_stream_responsive(monkeypatch, s
         finally:
             ended.set()
 
-    monkeypatch.setattr(obj, '_start_audio_worker', start_audio_worker)
-    monkeypatch.setattr(obj, '_transcribe_audio', decode)
-    monkeypatch.setattr(obj, '_handle_transcription_result', handle_result)
+    obj._start_audio_worker = start_audio_worker
+    obj._transcribe_audio = decode
+    obj._handle_transcription_result = handle_result
     monkeypatch.setattr(capture, 'print', slow_console, raising=False)
     owner = Thread(target=run_listener, name='owned-voice-listener')
     owner.start()
@@ -429,7 +428,7 @@ def test_held_backlog_notice_keeps_listener_and_stream_responsive(monkeypatch, s
         assert started.wait(4), 'Listener did not open the owned stream'
         finish_utterances(1)
         assert decoder_entered.wait(2), 'Whisper did not admit the first utterance'
-        finish_utterances(3)  # One queued and two skipped.
+        finish_utterances(2)  # One queued and one skipped.
         assert notice_entered.wait(2), 'Skipped speech was not reported'
 
         finish_utterances(3)  # Three more skips while the sink is held.
@@ -445,17 +444,24 @@ def test_held_backlog_notice_keeps_listener_and_stream_responsive(monkeypatch, s
         obj.stop()
         assert closed.wait(2), 'The backlog notice kept the microphone stream open'
         assert ended.wait(2), 'The listener could not finish shutdown'
+        if stop_while_reporting:
+            owner.join(2)
+            retired = ref(obj)
+            obj = None
+            gc.collect()
+            assert retired() is None, 'The held notice retained the retired listener'
     finally:
         release_notice.set()
         release_decoder.set()
-        obj.stop()
+        if obj is not None:
+            obj.stop()
         owner.join(5)
         for thread in set(notice_owners) - {owner}:
             thread.join(5)
             assert not thread.is_alive()
         assert not owner.is_alive()
 
-    expected = [2] if stop_while_reporting else [2, 3]
+    expected = [1] if stop_while_reporting else [1, 3]
     assert len(notices) == len(expected)
     assert all(f'Utterances skipped ({count})' in line for count, line in zip(expected, notices))
 
