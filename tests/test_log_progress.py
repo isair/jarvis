@@ -282,3 +282,63 @@ def test_native_xet_byte_progress_reaches_desktop(monkeypatch, tmp_path):
     progress = [parse_progress(line) for line in lines if parse_progress(line)]
     assert progress[-1].percent == 100
     assert '1.00M/1.00M' in progress[-1].detail
+
+
+@pytest.mark.parametrize('failure', ['transport', 'filesystem'])
+def test_failed_piper_download_interrupts_desktop_progress(
+    qapp, monkeypatch, tmp_path, capsys, failure,
+):
+    from pathlib import Path
+
+    import requests
+
+    from desktop_app.app import LogViewerWindow
+    from jarvis.output import tts
+
+    private_detail = str(tmp_path / 'private-synthetic-download')
+    error = requests.exceptions.ChunkedEncodingError if failure == 'transport' else PermissionError
+
+    def body(*, chunk_size):
+        yield b'voice data'
+        if failure == 'transport':
+            raise error(private_detail)
+
+    if failure == 'filesystem':
+        replace = Path.replace
+        model_path = tmp_path / f'{tts.PIPER_DEFAULT_VOICE}.onnx'
+
+        def publish(path, target):
+            if target == model_path:
+                raise error(private_detail)
+            return replace(path, target)
+
+        monkeypatch.setattr(Path, 'replace', publish)
+
+    response = requests.Response()
+    response.status_code = 200
+    response.headers['Content-Length'] = '100'
+    response.iter_content = body
+    response.close = lambda: None
+    monkeypatch.setattr(requests, 'get', lambda *args, **kwargs: response)
+    monkeypatch.setattr(tts, '_get_piper_models_dir', lambda: tmp_path)
+    monkeypatch.setattr(tts, '_PIPER_DOWNLOAD_MAX_RETRIES', 0)
+
+    window = LogViewerWindow()
+    stream = LogStream(window.append_log)
+    engine = tts.PiperTTS()
+    try:
+        engine.start()
+        messages = capsys.readouterr().err.splitlines()
+        for line in messages:
+            stream.write(line + '\n')
+        stream.flush()
+
+        assert not window.download_card.isHidden()
+        assert window.download_bar.format() == 'Interrupted'
+        assert 'See details below' in window.download_detail.text()
+        log_text = window.log_display.toPlainText()
+        assert error.__name__ in log_text
+        assert private_detail not in log_text
+    finally:
+        engine.stop()
+        window.close()

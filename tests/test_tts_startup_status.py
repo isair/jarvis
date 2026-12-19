@@ -73,3 +73,83 @@ def test_configured_disabled_speech_output_is_reported_without_model_loading(mon
     monkeypatch.setattr(engine, '_ensure_initialized', lambda: pytest.fail('unexpected model load'))
     daemon._start_tts_engine(engine)
     assert 'TTS disabled' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('backend', ['piper', 'chatterbox'])
+@pytest.mark.usefixtures('no_network')
+def test_voice_loader_failure_logs_reason_without_private_paths(
+    monkeypatch, tmp_path, backend, capsys, recwarn,
+):
+    from types import ModuleType, SimpleNamespace
+
+    monkeypatch.setenv('JARVIS_VOICE_DEBUG', '1')
+    voice_path = tmp_path / 'private-synthetic-voice.onnx'
+
+    def fail_load(*args, **kwargs):
+        raise PermissionError(13, 'access denied to a synthetic model', str(voice_path))
+
+    module_name, loader_name, factory_name = (
+        ('piper', 'PiperVoice', 'load') if backend == 'piper'
+        else ('chatterbox', 'ChatterboxTTS', 'from_pretrained')
+    )
+    package = ModuleType(module_name)
+    package.__path__ = []
+    loader = SimpleNamespace(**{factory_name: fail_load})
+    module = SimpleNamespace(**{loader_name: loader})
+    monkeypatch.setitem(sys.modules, module_name, package)
+    monkeypatch.setitem(sys.modules, f'{module_name}.{"voice" if backend == "piper" else "tts"}', module)
+    if backend == 'piper':
+        voice_path.write_bytes(b'owned placeholder')
+        voice_path.with_suffix('.onnx.json').write_text('{}')
+        engine = speech.PiperTTS(model_path=str(voice_path))
+    else:
+        monkeypatch.setitem(sys.modules, 'torch', ModuleType('torch'))
+        monkeypatch.setitem(sys.modules, 'torchaudio', ModuleType('torchaudio'))
+        engine = speech.ChatterboxTTS(device='cpu')
+
+    try:
+        engine.start()
+        captured = capsys.readouterr()
+        messages = '\n'.join([captured.out, captured.err, *(str(item.message) for item in recwarn)])
+        assert not engine.enabled
+        assert 'speech output unavailable' in messages
+        assert 'PermissionError' in messages
+        assert 'private-synthetic-voice' not in messages
+        assert str(tmp_path) not in messages
+    finally:
+        engine.stop()
+
+
+@pytest.mark.parametrize('failure', ['read_timeout', 'http_error'])
+@pytest.mark.usefixtures('no_network')
+def test_voice_download_failure_logs_reason_without_request_details(
+    monkeypatch, tmp_path, failure, capsys,
+):
+    from types import SimpleNamespace
+    import requests
+
+    monkeypatch.setenv('JARVIS_VOICE_DEBUG', '1')
+    monkeypatch.setattr(speech, '_get_piper_models_dir', lambda: tmp_path)
+
+    def get(*args, **kwargs):
+        detail = 'synthetic request detail from https://example.invalid/private-request'
+        if failure == 'read_timeout':
+            raise requests.exceptions.ReadTimeout(detail)
+        response = requests.Response()
+        response.status_code = 404
+        raise requests.exceptions.HTTPError(detail, response=response)
+
+    monkeypatch.setattr(requests, 'get', get)
+    monkeypatch.setattr(speech, 'time', SimpleNamespace(sleep=lambda _: None))
+    engine = speech.PiperTTS(model_path=str(tmp_path / 'en_GB-private-voice.onnx'))
+    try:
+        engine.start()
+        captured = capsys.readouterr()
+        messages = captured.out + captured.err
+        assert not engine.enabled
+        assert 'speech output unavailable' in messages
+        assert ('ReadTimeout' if failure == 'read_timeout' else 'HTTP 404') in messages
+        assert 'example.invalid' not in messages
+        assert 'en_GB-private-voice' not in messages
+    finally:
+        engine.stop()
