@@ -40,6 +40,8 @@ def listener(rate=48000):
     obj._transcription_worker_thread = None
     import threading
     obj._audio_worker_thread = None
+    obj._unreported_transcription_drops = 0
+    obj._transcription_backlog_ready = threading.Event()
     obj._audio_state_lock = threading.RLock()
     obj._audio_generation = 0
     obj._pre_roll = deque()
@@ -337,62 +339,125 @@ def test_utterance_finalisation_queues_transcription_without_blocking():
     assert job.energy == 0.1
 
 
-def test_transcription_backlog_notice_keeps_capture_and_pause_responsive(monkeypatch):
-    import builtins
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+@pytest.mark.parametrize('stop_while_reporting', [False, True])
+def test_held_backlog_notice_keeps_listener_and_stream_responsive(monkeypatch, stop_while_reporting):
     from dataclasses import replace
-    import threading
+    from threading import Event, Thread, current_thread
     from unittest.mock import MagicMock
     from jarvis.config import load_settings
 
     cfg = replace(load_settings(), voice_debug=False, vad_enabled=False,
+                  whisper_backend='faster-whisper', whisper_device='cpu',
                   whisper_min_audio_duration=0)
     monkeypatch.setattr(capture, 'create_intent_judge', lambda _cfg: None)
+    monkeypatch.setattr(capture, 'FASTER_WHISPER_AVAILABLE', True)
+    monkeypatch.setattr(capture, '_load_faster_whisper_model', lambda *a, **kw: MagicMock())
+    monkeypatch.setattr(VoiceListener, '_decode_faster_whisper', lambda *a: ([], None))
+    monkeypatch.setattr(VoiceListener, '_start_llm_warmup', lambda _self: [])
+    monkeypatch.setattr('jarvis.activity.get_jarvis_state', lambda: MagicMock())
     obj = VoiceListener(MagicMock(), cfg, None, None)
     obj._transcription_jobs_q = queue.Queue(maxsize=1)
-    obj._transcription_jobs_q.put_nowait("already queued")
-    notice_started = threading.Event()
-    release_notice = threading.Event()
-    notices = []
+    started, closed, ended = Event(), Event(), Event()
+    decoder_entered, release_decoder, result_seen = Event(), Event(), Event()
+    notice_entered, release_notice, second_notice = Event(), Event(), Event()
+    notices, notice_owners, decoded = [], [], []
 
-    def slow_console(*args, **kwargs):
-        if not args or "Whisper is behind" not in str(args[0]):
-            return builtins.print(*args, **kwargs)
-        notices.append(str(args[0]))
-        notice_started.set()
-        assert release_notice.wait(timeout=4), "the owned console was never released"
+    class Stream:
+        active = True
 
-    def finish_utterances():
-        for _ in range(2):
-            with obj._audio_state_lock:
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def close(self):
+            closed.set()
+
+    def devices(device=None, **kwargs):
+        info = {'index': 0, 'name': 'Synthetic input', 'max_input_channels': 1}
+        return info if device is not None or kwargs else [info]
+
+    monkeypatch.setattr(capture, 'sd', SimpleNamespace(
+        query_devices=devices, InputStream=lambda **kw: Stream(),
+    ))
+    start_audio = obj._start_audio_worker
+
+    def start_audio_worker(frame_ms):
+        start_audio(frame_ms)
+        started.set()
+
+    def decode(_audio):
+        decoder_entered.set()
+        assert release_decoder.wait(5), 'Owned Whisper decoder was not released'
+        return 'synthetic decoded speech', 'en', ()
+
+    def handle_result(result):
+        decoded.append(result.text)
+        result_seen.set()
+
+    def slow_console(line, **kwargs):
+        if 'Whisper is behind' not in line:
+            return
+        notices.append(line)
+        notice_owners.append(current_thread())
+        if len(notices) == 1:
+            notice_entered.set()
+            assert release_notice.wait(8), 'Owned console was not released'
+        else:
+            second_notice.set()
+
+    def finish_utterances(count):
+        with obj._audio_state_lock:
+            for _ in range(count):
                 obj._utterance_frames = [np.full(obj._samplerate // 2, .1, dtype=np.float32)]
                 obj._finalize_utterance()
 
-    monkeypatch.setattr(capture, 'print', slow_console, raising=False)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        capture_work = pool.submit(finish_utterances)
+    def run_listener():
         try:
-            try:
-                capture_work.result(timeout=1)
-            except TimeoutError:
-                pytest.fail("a full Whisper queue blocked frame processing on the console")
-            assert not notices
-
-            owner_work = pool.submit(obj._report_transcription_backlog)
-            assert notice_started.wait(1), "the listener did not report skipped speech"
-            pause = pool.submit(obj.set_capture_paused, 'dictation', True)
-            pause.result(timeout=1)
-            assert obj.is_capture_paused('dictation')
+            obj.run()
         finally:
+            ended.set()
+
+    monkeypatch.setattr(obj, '_start_audio_worker', start_audio_worker)
+    monkeypatch.setattr(obj, '_transcribe_audio', decode)
+    monkeypatch.setattr(obj, '_handle_transcription_result', handle_result)
+    monkeypatch.setattr(capture, 'print', slow_console, raising=False)
+    owner = Thread(target=run_listener, name='owned-voice-listener')
+    owner.start()
+    try:
+        assert started.wait(4), 'Listener did not open the owned stream'
+        finish_utterances(1)
+        assert decoder_entered.wait(2), 'Whisper did not admit the first utterance'
+        finish_utterances(3)  # One queued and two skipped.
+        assert notice_entered.wait(2), 'Skipped speech was not reported'
+
+        finish_utterances(3)  # Three more skips while the sink is held.
+        release_decoder.set()
+        assert result_seen.wait(2), 'The backlog notice blocked decoded speech delivery'
+        assert decoded[0] == 'synthetic decoded speech'
+        obj.set_capture_paused('dictation', True)
+        assert obj.is_capture_paused('dictation')
+
+        if not stop_while_reporting:
             release_notice.set()
+            assert second_notice.wait(2), 'Late skips were lost rather than coalesced'
+        obj.stop()
+        assert closed.wait(2), 'The backlog notice kept the microphone stream open'
+        assert ended.wait(2), 'The listener could not finish shutdown'
+    finally:
+        release_notice.set()
+        release_decoder.set()
+        obj.stop()
+        owner.join(5)
+        for thread in set(notice_owners) - {owner}:
+            thread.join(5)
+            assert not thread.is_alive()
+        assert not owner.is_alive()
 
-        owner_work.result(timeout=2)
-
-    obj._report_transcription_backlog()
-    assert len(notices) == 1
-    assert "Utterances skipped (2)" in notices[0]
-    assert obj._transcription_jobs_q.get_nowait() == "already queued"
+    expected = [2] if stop_while_reporting else [2, 3]
+    assert len(notices) == len(expected)
+    assert all(f'Utterances skipped ({count})' in line for count, line in zip(expected, notices))
 
 
 def test_transcription_worker_preserves_utterance_order():

@@ -392,15 +392,33 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
         return False
 
 
+class _WhisperModelMemoryError(RuntimeError):
+    """Local model allocation failed after file preparation."""
+
+
 def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: str,
                                cpu_threads: int):
     """Load complete local files after isolated preparation on every load path."""
     from .model_download import prepare_faster_whisper_model
 
     path = prepare_faster_whisper_model(model_name)
-    print(f"     🎤 Loading Whisper '{model_name}' (device={device}, compute={compute_type})...", flush=True)
-    return WhisperModel(path, device=device, compute_type=compute_type,
-                        cpu_threads=cpu_threads, local_files_only=True)
+    model_label = "local model" if path == model_name else f"'{model_name}'"
+    print(f"     🎤 Loading Whisper {model_label} (device={device}, compute={compute_type})...", flush=True)
+    try:
+        return WhisperModel(path, device=device, compute_type=compute_type,
+                            cpu_threads=cpu_threads, local_files_only=True)
+    except (MemoryError, RuntimeError) as error:
+        if not isinstance(error, MemoryError) and not str(error).lower().startswith(
+            "mkl_malloc: failed to allocate memory"
+        ):
+            raise
+        debug_log("faster-whisper model memory allocation failed", "voice")
+        detail = (
+            "Could not allocate memory for Whisper. Close other applications or choose "
+            "a smaller Whisper model in Settings, then restart Jarvis."
+        )
+        print(f"  ❌ Failed to load Whisper model: {detail}", flush=True)
+        raise _WhisperModelMemoryError(detail) from None
 
 
 @contextmanager
@@ -472,6 +490,7 @@ class VoiceListener(threading.Thread):
         self._transcription_jobs_q: queue.Queue = queue.Queue(maxsize=8)
         self._transcription_results_q: queue.Queue = queue.Queue(maxsize=8)
         self._unreported_transcription_drops = 0
+        self._transcription_backlog_ready = threading.Event()
         self._transcription_worker_thread: Optional[threading.Thread] = None
         self._audio_worker_thread: Optional[threading.Thread] = None
         self._audio_state_lock = threading.RLock()
@@ -1471,15 +1490,22 @@ class VoiceListener(threading.Thread):
                 except queue.Full:
                     continue
 
-    def _report_transcription_backlog(self) -> None:
-        """Report skipped speech from the listener without holding the capture lock."""
-        with self._audio_state_lock:
-            dropped = self._unreported_transcription_drops
-            self._unreported_transcription_drops = 0
-        if not dropped:
-            return
-        debug_log(f"transcription backlog full; skipped utterances ({dropped})", "voice")
-        print(f"  ⚠️  Whisper is behind. Utterances skipped ({dropped}).", flush=True)
+    def _run_transcription_backlog_notices(self) -> None:
+        """Coalesce backlog notices while a console write is in progress."""
+        while True:
+            self._transcription_backlog_ready.wait()
+            with self._audio_state_lock:
+                if self._should_stop:
+                    return
+                dropped = self._unreported_transcription_drops
+                self._unreported_transcription_drops = 0
+                self._transcription_backlog_ready.clear()
+            debug_log(f"transcription backlog full; skipped utterances ({dropped})", "voice")
+            try:
+                print(f"  ⚠️  Whisper is behind. Utterances skipped ({dropped}).", flush=True)
+            except (OSError, ValueError):
+                # A closed console must not stop voice processing.
+                continue
 
     def _report_transcription_performance(self, audio_seconds: float, decode_seconds: float) -> None:
         """Warn once when several usable speech samples decode slower than real time."""
@@ -1823,6 +1849,7 @@ class VoiceListener(threading.Thread):
             self._run()
         finally:
             self.stop()
+            self._transcription_backlog_ready.set()
             self._finish_audio_worker()
             if self._transcription_worker_thread is not None:
                 self._finish_transcription_worker()
@@ -2082,6 +2109,8 @@ class VoiceListener(threading.Thread):
                     used_compute = try_compute
                     last_error = None
                     break
+                except _WhisperModelMemoryError:
+                    return
                 except Exception as e:
                     last_error = e
                     error_str = str(e).lower()
@@ -2125,6 +2154,8 @@ class VoiceListener(threading.Thread):
                                 used_compute = try_compute
                                 last_error = None
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 last_error = retry_e
                                 debug_log(f"retry after cache clear also failed: {retry_e}", "voice")
@@ -2178,6 +2209,8 @@ class VoiceListener(threading.Thread):
                                 last_error = None
                                 retry_succeeded = True
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
                                 last_error = retry_e
@@ -2379,9 +2412,13 @@ class VoiceListener(threading.Thread):
             except Exception:
                 pass
 
+            threading.Thread(
+                target=self._run_transcription_backlog_notices,
+                name="jarvis-whisper-backlog-notices",
+                daemon=True,
+            ).start()
             self._start_audio_worker(frame_ms)
             while not self._should_stop:
-                self._report_transcription_backlog()
                 self.apply_capture_pause_reset()
                 if self.capture_paused:
                     while True:
@@ -2637,6 +2674,7 @@ class VoiceListener(threading.Thread):
         except queue.Full:
             with self._audio_state_lock:
                 self._unreported_transcription_drops += 1
+                self._transcription_backlog_ready.set()
 
     def _decode_faster_whisper(self, audio):
         """Decode under the shared lock, recovering once from a CUDA runtime error."""
@@ -2748,6 +2786,8 @@ class VoiceListener(threading.Thread):
                 detected = getattr(_info, "language", None)
                 filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list)
                 text = " ".join(seg.text for seg in filtered_segments).strip()
+        except _WhisperModelMemoryError:
+            return "", None, ()
         except Exception as e:
             debug_log(f"transcription error: {e}", "voice")
             if sys.platform == 'win32':
