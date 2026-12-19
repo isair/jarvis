@@ -853,6 +853,15 @@ def _check_and_update_diary(
         _notify("complete", False)
 
 
+def _shutdown_mcp_runtime() -> None:
+    """Retire the daemon's persistent MCP sessions."""
+    try:
+        from .tools.external.mcp_runtime import shutdown_runtime
+        shutdown_runtime()
+    except Exception as error:
+        debug_log(f"MCP runtime shutdown error: {type(error).__name__}", "jarvis")
+
+
 def main(smoke_test: bool = False) -> None:
     """Main daemon entry point.
 
@@ -881,6 +890,13 @@ def main(smoke_test: bool = False) -> None:
         return
     try:
         _run_daemon(smoke_test)
+    except BaseException:
+        request_stop()
+        with query_lock():
+            debug_log("Clearing MCP tools and sessions after daemon failure", "mcp")
+            initialize_mcp_tools({}, verbose=False)
+            _shutdown_mcp_runtime()
+        raise
     finally:
         _global_voice_listener = None
         release_daemon_lock(lock)
@@ -1177,11 +1193,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 except Exception:
                     pass
 
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception:
-                pass
+            _shutdown_mcp_runtime()
 
             db.close()
 
@@ -1337,11 +1349,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 tts.stop()
 
             # Tear down persistent MCP sessions after task workers have stopped.
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception as _e:
-                debug_log(f"MCP runtime shutdown error: {_e}", "jarvis")
+            _shutdown_mcp_runtime()
 
             db.close()
 
