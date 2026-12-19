@@ -62,6 +62,14 @@ def test_mixed_echo_and_appended_stop_interrupts():
     assert not process(spoken+' stop',spoken,['stop'])
 
 
+@pytest.mark.parametrize(('heard', 'spoken', 'command'), [
+    ('stop now', 'This route runs nonstop now that the timetable has changed.', 'stop'),
+    ('please quiet', 'Please quieten the background audio.', 'quiet'),
+])
+def test_control_is_not_echo_when_overlap_cuts_through_a_spoken_word(heard, spoken, command):
+    assert not process(heard, spoken, [command])
+
+
 def test_fuzzy_standalone_command_keeps_interrupt_priority():
     assert not process('stopp','You can say stop to interrupt my answer.',['stop'])
 
