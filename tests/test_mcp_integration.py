@@ -19,7 +19,7 @@ def test_mcp_tools_integrated_with_reply_engine():
         def __init__(self, config):
             pass
 
-        def list_tools(self, server_name):
+        def list_tools(self, server_name, *, stop_requested):
             if server_name == "test-server":
                 return [
                     {"name": "tool1", "description": "Test tool 1"},

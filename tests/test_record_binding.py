@@ -247,7 +247,7 @@ def test_mcp_discovery_keeps_the_canonical_record_contract(monkeypatch):
         def __init__(self, config):
             pass
 
-        def list_tools(self, server):
+        def list_tools(self, server, *, stop_requested):
             return [{'name': tool.name, 'description': tool.description, 'inputSchema': deepcopy(original)}]
 
     monkeypatch.setattr(registry, 'MCPClient', OwnedMCPClient)

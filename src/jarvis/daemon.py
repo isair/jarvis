@@ -12,6 +12,7 @@ import signal
 import threading
 import json
 import contextlib
+from concurrent.futures import CancelledError
 
 # Fix OpenBLAS threading crash in bundled apps (must be before numpy imports)
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
@@ -894,6 +895,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
     global _global_voice_listener
 
     # The lock prevents contenders from resetting a stopping runtime.
+    _global_dialogue_memory = None
     _global_stop_requested = False
 
     _install_signal_handlers()
@@ -922,7 +924,9 @@ def _run_daemon(smoke_test: bool = False) -> None:
     if mcps:
         print(f"📡 Discovering MCP tools from {len(mcps)} server(s)...", flush=True)
         try:
-            mcp_tools, mcp_errors = initialize_mcp_tools(mcps, verbose=False)
+            mcp_tools, mcp_errors = initialize_mcp_tools(
+                mcps, verbose=False, stop_requested=is_stop_requested,
+            )
 
             # Group tools by server for display
             tools_by_server: dict = {}
@@ -943,11 +947,24 @@ def _run_daemon(smoke_test: bool = False) -> None:
                     print(f"  ⚠️ {server_name}: no tools discovered", flush=True)
 
             debug_log(f"MCP tools cached: {len(mcp_tools)} total", "mcp")
+        except (CancelledError, KeyboardInterrupt):
+            request_stop()
         except Exception as e:
             debug_log(f"MCP discovery failed: {e}", "mcp")
             print(f"  ⚠️ MCP discovery failed: {e}", flush=True)
     else:
         print("📡 No MCP servers configured", flush=True)
+
+    if is_stop_requested():
+        from .tools.external.mcp_runtime import shutdown_runtime
+
+        debug_log("daemon stopped during startup before starting voice", "jarvis")
+        initialize_mcp_tools({}, verbose=False)
+        shutdown_runtime()
+        timer_manager.shutdown(timeout_sec=None)
+        db.close()
+        _global_cfg = _global_db = None
+        return
 
     # Initialize dialogue memory with timeout
     print("💾 Initializing dialogue memory...", flush=True)

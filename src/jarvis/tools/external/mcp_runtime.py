@@ -46,7 +46,7 @@ import concurrent.futures
 import math
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ...debug import debug_log
 from . import mcp_client as _mcp_client_module
@@ -57,6 +57,42 @@ _SETUP_TIMEOUT_SEC = 30.0
 _SHUTDOWN_THREAD_JOIN_SEC = 5.0
 _SHUTDOWN_GRACE_SEC = 0.25
 _SHUTDOWN_CLEANUP_SEC = 2.0
+_DISCOVERY_STOP_POLL_SEC = 0.1
+
+
+def _wait_for_discovery(
+    future: concurrent.futures.Future[Any], timeout: float,
+    stop_requested: Callable[[], bool] | None,
+) -> Any:
+    """Wait for a discovery stage while retaining its original timeout."""
+    if stop_requested is None:
+        return future.result(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while not stop_requested():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise concurrent.futures.TimeoutError
+        interval = min(remaining, _DISCOVERY_STOP_POLL_SEC)
+        try:
+            result = future.result(timeout=interval)
+        except concurrent.futures.TimeoutError:
+            if stop_requested():
+                break
+            if remaining <= _DISCOVERY_STOP_POLL_SEC:
+                raise
+            # The future can finish between an expired poll and this check.
+            if not future.done():
+                continue
+            if time.monotonic() >= deadline:
+                raise
+            result = future.result()
+        if stop_requested():
+            break
+        if time.monotonic() >= deadline:
+            raise concurrent.futures.TimeoutError
+        return result
+    raise concurrent.futures.CancelledError
+
 
 def _resolve_invoke_timeout(server_cfg: Dict[str, Any]) -> float:
     """Return the invoke timeout for ``server_cfg``: its ``timeout_sec``
@@ -209,6 +245,7 @@ class _PersistentMCPRuntime:
     def list_tools(
         self, server_name: str, server_cfg: Dict[str, Any],
         timeout: Optional[float] = None,
+        *, stop_requested: Callable[[], bool] | None = None,
     ) -> Any:
         """List tools on the named server, reusing the persistent session.
 
@@ -228,20 +265,21 @@ class _PersistentMCPRuntime:
         """
         if timeout is None:
             timeout = _resolve_invoke_timeout(server_cfg)
-        worker = self._get_worker(server_name, server_cfg)
+        worker = self._get_worker(server_name, server_cfg, stop_requested=stop_requested)
         try:
-            return worker.list_tools(timeout)
+            return worker.list_tools(timeout, stop_requested=stop_requested)
         except _WorkerDeadError:
             debug_log(
                 f"MCP worker '{server_name}' died during list_tools; restarting",
                 "mcp",
             )
             self._drop_worker(server_name, worker)
-            worker = self._get_worker(server_name, server_cfg)
-            return worker.list_tools(timeout)
+            worker = self._get_worker(server_name, server_cfg, stop_requested=stop_requested)
+            return worker.list_tools(timeout, stop_requested=stop_requested)
 
     def _get_worker(
-        self, server_name: str, server_cfg: Dict[str, Any]
+        self, server_name: str, server_cfg: Dict[str, Any],
+        *, stop_requested: Callable[[], bool] | None = None,
     ) -> "_ServerWorker":
         """Serialise one server's lifecycle without holding the registry lock.
 
@@ -253,6 +291,8 @@ class _PersistentMCPRuntime:
                 raise _WorkerDeadError("Persistent MCP runtime is closed")
             server_lock = self._server_locks.setdefault(server_name, threading.Lock())
         with server_lock:
+            if stop_requested is not None and stop_requested():
+                raise concurrent.futures.CancelledError
             with self._workers_lock:
                 if self.closed:
                     raise _WorkerDeadError("Persistent MCP runtime is closed")
@@ -272,7 +312,7 @@ class _PersistentMCPRuntime:
                 worker = _ServerWorker(loop, server_name, server_cfg)
                 self._workers[server_name] = worker
             try:
-                worker.start()
+                worker.start(stop_requested=stop_requested)
                 with self._workers_lock:
                     if self.closed or self._workers.get(server_name) is not worker:
                         raise _WorkerDeadError("Persistent MCP runtime closed during startup")
@@ -344,9 +384,9 @@ class _ServerWorker:
     """Holds a single stdio session open and dispatches tool calls.
 
     The worker task lives on the runtime's background loop. Callers from
-    other threads enqueue ``(kind, payload, future)`` tuples (where
-    ``kind`` is ``"call"`` or ``"list"``); the task pulls them off the
-    queue and resolves each future with the result (or exception).
+    other threads enqueue requests with a future for the result.
+    Discovery requests can carry a Stop predicate that is checked
+    against the worker's lifetime before the request is sent.
     """
 
     def __init__(
@@ -378,12 +418,14 @@ class _ServerWorker:
             except (TypeError, ValueError):
                 self._idle_timeout = None
 
-    def start(self) -> None:
+    def start(self, *, stop_requested: Callable[[], bool] | None = None) -> None:
+        if stop_requested is not None and stop_requested():
+            raise concurrent.futures.CancelledError
         async def setup() -> None:
             if not self.alive:
                 raise _WorkerDeadError(f"MCP server '{self._server_name}' stopped before startup")
             self._queue = asyncio.Queue()
-            self._task = asyncio.ensure_future(self._run())
+            self._task = asyncio.ensure_future(self._run(stop_requested))
 
         with self._lifecycle_lock:
             if not self.alive:
@@ -395,13 +437,19 @@ class _ServerWorker:
             except BaseException:
                 coroutine.close()
                 raise
-        future.result(timeout=5)
-        self._ready.result(timeout=_SETUP_TIMEOUT_SEC)
+        _wait_for_discovery(future, 5, stop_requested)
+        _wait_for_discovery(self._ready, _SETUP_TIMEOUT_SEC, stop_requested)
 
-    async def _run(self) -> None:
+    async def _run(self, stop_requested: Callable[[], bool] | None) -> None:
+        def startup_cancelled() -> bool:
+            return not self.alive or (stop_requested is not None and stop_requested())
+
         try:
+            if startup_cancelled():
+                debug_log("MCP transport startup cancelled before command lookup", "mcp")
+                raise concurrent.futures.CancelledError
             client = MCPClient({self._server_name: self.config})
-            connection = client._connect_stdio(self.config)
+            connection = client._connect_stdio(self.config, stop_requested=startup_cancelled)
             # Resolve ClientSession through ``mcp_client`` so tests that
             # monkey-patch ``mcp_client.ClientSession`` reach this path.
             client_session_cls = _mcp_client_module.ClientSession
@@ -441,8 +489,10 @@ class _ServerWorker:
                             return
                         if cmd is None:
                             return
-                        kind, payload, fut = cmd
+                        kind, payload, fut, request_stopped = cmd
                         try:
+                            if request_stopped is not None and (not self.alive or request_stopped()):
+                                raise concurrent.futures.CancelledError
                             if kind == "call":
                                 tool_name, arguments = payload
                                 res = await session.call_tool(
@@ -481,7 +531,7 @@ class _ServerWorker:
                         break
                     if cmd is None:
                         continue
-                    _, _, fut = cmd
+                    _, _, fut, _ = cmd
                     if not fut.done():
                         fut.set_exception(
                             _WorkerDeadError(
@@ -517,11 +567,13 @@ class _ServerWorker:
         """
         return self._submit(("call", (tool_name, arguments)), timeout)
 
-    def list_tools(self, timeout: float) -> Any:
+    def list_tools(self, timeout: float, *, stop_requested: Callable[[], bool] | None = None) -> Any:
         """Submit a ``list_tools`` request through the persistent session."""
-        return self._submit(("list", None), timeout)
+        return self._submit(("list", None), timeout, stop_requested=stop_requested)
 
-    def _submit(self, cmd: Any, timeout: float) -> Any:
+    def _submit(self, cmd: Any, timeout: float, *, stop_requested: Callable[[], bool] | None = None) -> Any:
+        if stop_requested is not None and stop_requested():
+            raise concurrent.futures.CancelledError
         if not self.alive:
             raise _WorkerDeadError(
                 f"MCP server '{self._server_name}' is not alive"
@@ -541,7 +593,7 @@ class _ServerWorker:
                     f"MCP server '{self._server_name}' retired before request admission"
                 ))
                 return
-            queue.put_nowait((kind, payload, fut))
+            queue.put_nowait((kind, payload, fut, stop_requested))
 
         try:
             self._loop.call_soon_threadsafe(enqueue)
@@ -550,7 +602,7 @@ class _ServerWorker:
                 f"MCP server '{self._server_name}' event loop is unavailable"
             ) from error
         try:
-            return fut.result(timeout=timeout)
+            return _wait_for_discovery(fut, timeout, stop_requested)
         except concurrent.futures.TimeoutError:
             # A stopped loop may never run scheduled admission. A retired
             # worker still signals session loss rather than a tool timeout.
