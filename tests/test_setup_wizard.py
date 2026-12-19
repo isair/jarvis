@@ -1159,6 +1159,26 @@ class TestOpenAICompatiblePage:
         assert page._base_url_input.text() == base_url
         assert provider_setup_workers.capabilities[0].inputs[0] == base_url
 
+    def test_refreshed_model_list_clears_offer_for_replaced_embedding_selection(
+        self, qapp, provider_setup_workers,
+    ):
+        page = OpenAICompatiblePage()
+        page._base_url_input.setText("http://localhost:1234/v1")
+        page._connect_btn.click()
+        provider_setup_workers.models[0].done.emit(True, ["chat-model"])
+        provider_setup_workers.capabilities[0].done.emit(
+            SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=False))
+        assert not page._use_ollama_embed.isHidden()
+        page._use_ollama_embed.setChecked(True)
+
+        page._connect_btn.click()
+        provider_setup_workers.models[1].done.emit(True, ["chat-model", "embedding-new"])
+
+        assert page._embed_model_combo.currentText() == "embedding-new"
+        assert page._use_ollama_embed.isHidden()
+        assert not page._use_ollama_embed.isChecked()
+        assert page.isComplete()
+
     def test_old_probe_does_not_override_new_connection_result(self, qapp, provider_setup_workers):
         page = OpenAICompatiblePage()
         page._base_url_input.setText("http://localhost:1234/v1")

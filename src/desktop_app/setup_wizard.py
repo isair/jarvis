@@ -1685,6 +1685,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
                          default=(embed_models[0] if embed_models else ""))
         self._fill_combo(self._fast_model_combo, models, blank=True,
                          default=self._preferred_fast_default(models))
+        self._invalidate_capabilities()
         self._refresh_memory_display()
 
     def _fill_combo(self, combo, items, *, blank: bool, default: str):
