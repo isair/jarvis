@@ -30,8 +30,8 @@ Piper requires a normal final-buffer drain, rather than stream inactivity alone,
 and treats unexpected native callback failures as failed playback. Created
 output streams are closed before terminal release, including failed startup.
 Jarvis synthesis and playback diagnostics identify the failed phase and error
-type. Piper reports callback failures from its worker. Chatterbox releases the
-loaded track, attempts mixer shutdown and removes any owned temporary audio
+type. Piper reports callback failures from its worker. Chatterbox attempts to
+release the loaded track, shut down the mixer and remove its temporary audio
 before terminal release. Cleanup failures report their own phase and error type.
 Interruption
 and cancellation are resolved atomically with the terminal outcome.

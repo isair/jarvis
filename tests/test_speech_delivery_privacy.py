@@ -170,6 +170,42 @@ def test_chatterbox_reports_primary_and_shutdown_errors_without_private_details(
     assert 'Owned private' not in messages
 
 
+def test_chatterbox_reports_a_failed_audio_deletion_without_the_path(
+    make_speech_backend, monkeypatch, capsys,
+):
+    engine = make_speech_backend(speech.ChatterboxTTS)
+    generated = []
+    unlink = os.unlink
+    terminals = []
+
+    def save_audio(path, _samples, _sample_rate):
+        target = Path(path)
+        target.write_bytes(b'owned audio fixture')
+        generated.append(target)
+
+    def deny_owned_deletion(path, *args, **kwargs):
+        if Path(path) in generated:
+            raise PermissionError(f'Owned deletion denied for {path}')
+        return unlink(path, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(sys.modules['torchaudio'], 'save', save_audio)
+            m.setattr(os, 'unlink', deny_owned_deletion)
+            engine.speak('owned reply', terminal_callback=lambda result: terminals.append(
+                (result, [path.exists() for path in generated]),
+            ))
+            engine._run()
+    finally:
+        for path in generated:
+            path.unlink(missing_ok=True)
+
+    captured = capsys.readouterr()
+    assert terminals == [('completed', [True])]
+    assert 'temporary audio cleanup failed (PermissionError)' in captured.out
+    assert str(generated[0]) not in captured.out + captured.err
+
+
 def test_piper_reports_callback_failure_outside_the_callback_without_private_details(
     make_speech_backend, monkeypatch, capsys,
 ):
