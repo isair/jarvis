@@ -156,6 +156,108 @@ def test_dictation_pause_does_not_report_capture_failure(capsys):
     assert not capsys.readouterr().out
 
 
+def test_next_health_window_reports_distinct_flags_and_errors_arriving_during_output(monkeypatch):
+    obj = listener()
+    reports = []
+    block = np.ones((960, 1), dtype=np.float32)
+
+    class BrokenInput:
+        def __init__(self, error):
+            self.error = error
+
+        def copy(self):
+            raise self.error('owned synthetic failure')
+
+    def intercept_print(line, **kwargs):
+        if 'Audio capture:' in line:
+            reports.append(line)
+        elif 'Input signal:' in line and not reports:
+            obj._on_audio(BrokenInput(ValueError), 960, None, 'input underflow')
+            obj._on_audio(BrokenInput(RuntimeError), 960, None, 'output overflow')
+
+    monkeypatch.setattr(capture, 'print', intercept_print, raising=False)
+    obj._on_audio(block, 960, None, 'input overflow')
+    obj._check_audio_health(now=6)
+    obj._check_audio_health(now=12)
+    obj._check_audio_health(now=18)
+
+    assert len(reports) == 2
+    assert 'input overflow' in reports[0]
+    assert 'input underflow' not in reports[0]
+    assert 'output overflow' not in reports[0]
+    assert 'input underflow' in reports[1]
+    assert 'output overflow' in reports[1]
+    assert 'ValueError' in reports[1]
+    assert 'RuntimeError' in reports[1]
+
+
+def test_health_check_does_not_report_status_from_callback_while_paused(monkeypatch):
+    obj = listener()
+    reports = []
+
+    def intercept_print(line, **kwargs):
+        reports.append(line)
+        if 'Input signal:' in line:
+            obj.set_capture_paused('dictation', True)
+            obj._on_audio(np.ones((960, 1), dtype=np.float32), 960, None, 'input overflow')
+
+    monkeypatch.setattr(capture, 'print', intercept_print, raising=False)
+    obj._check_audio_health(now=6)
+    assert not any('input overflow' in line for line in reports)
+
+
+def test_resumed_diagnostics_survive_the_first_health_reset(capsys):
+    obj = listener()
+    obj.set_capture_paused('dictation', True)
+    obj.set_capture_paused('dictation', False)
+
+    class BrokenInput:
+        def copy(self):
+            raise RuntimeError('owned synthetic failure')
+
+    obj._on_audio(BrokenInput(), 960, None, 'input overflow')
+    obj._check_audio_health(now=6)
+    obj._check_audio_health(now=12)
+    obj._check_audio_health(now=18)
+
+    output = capsys.readouterr().out
+    assert output.count('input overflow') == 1
+    assert output.count('capture callback failed (RuntimeError)') == 1
+
+
+def test_pre_pause_callback_cannot_report_an_error_after_health_reset(capsys):
+    obj = listener()
+
+    class InterruptedInput:
+        def copy(self):
+            obj.set_capture_paused('dictation', True)
+            obj._check_audio_health(now=6)
+            obj.set_capture_paused('dictation', False)
+            obj._check_audio_health(now=7)
+            raise RuntimeError('owned error from the retired capture')
+
+    obj._on_audio(InterruptedInput(), 960, None, None)
+    obj._check_audio_health(now=13)
+    assert 'capture callback failed' not in capsys.readouterr().out
+
+
+def test_health_report_retains_bounded_distinct_statuses(capsys):
+    obj = listener()
+    block = np.ones((960, 1), dtype=np.float32)
+    limit = capture._CALLBACK_NOTICE_LIMIT
+    statuses = [f'owned status [{index}]' for index in range(limit + 2)]
+
+    for status in statuses:
+        obj._on_audio(block, len(block), None, status)
+    obj._on_audio(block, len(block), None, statuses[-1])
+    obj._check_audio_health(now=6)
+    obj._check_audio_health(now=12)
+
+    output = capsys.readouterr().out
+    assert all(status not in output for status in statuses[:2])
+    assert all(output.count(status) == 1 for status in statuses[2:])
+
+
 def test_stalled_capture_warns_once_then_reports_recovery(capsys):
     obj = listener()
     obj._last_audio_callback = 2

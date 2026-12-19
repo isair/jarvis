@@ -77,9 +77,20 @@ class _CapturedAudio:
 class _AudioCallbackHealth:
     """A snapshot written by the audio callback and observed by health reports."""
 
+    generation: int = 0
     dropped: int = 0
-    status: tuple[int, str] | None = None
-    error: tuple[int, str] | None = None
+    statuses: tuple[tuple[int, str], ...] = ()
+    errors: tuple[tuple[int, str], ...] = ()
+
+
+_CALLBACK_NOTICE_LIMIT = 8
+
+
+def _remember_callback_notice(
+    notices: tuple[tuple[int, str], ...], sequence: int, message: str,
+) -> tuple[tuple[int, str], ...]:
+    distinct = tuple(notice for notice in notices if notice[1] != message)
+    return (*distinct, (sequence, message))[-_CALLBACK_NOTICE_LIMIT:]
 
 
 @dataclass(frozen=True)
@@ -401,15 +412,33 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
         return False
 
 
+class _WhisperModelMemoryError(RuntimeError):
+    """Local model allocation failed after file preparation."""
+
+
 def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: str,
                                cpu_threads: int):
     """Load complete local files after isolated preparation on every load path."""
     from .model_download import prepare_faster_whisper_model
 
     path = prepare_faster_whisper_model(model_name)
-    print(f"     🎤 Loading Whisper '{model_name}' (device={device}, compute={compute_type})...", flush=True)
-    return WhisperModel(path, device=device, compute_type=compute_type,
-                        cpu_threads=cpu_threads, local_files_only=True)
+    model_label = "local model" if path == model_name else f"'{model_name}'"
+    print(f"     🎤 Loading Whisper {model_label} (device={device}, compute={compute_type})...", flush=True)
+    try:
+        return WhisperModel(path, device=device, compute_type=compute_type,
+                            cpu_threads=cpu_threads, local_files_only=True)
+    except (MemoryError, RuntimeError) as error:
+        if not isinstance(error, MemoryError) and not str(error).lower().startswith(
+            "mkl_malloc: failed to allocate memory"
+        ):
+            raise
+        debug_log("faster-whisper model memory allocation failed", "voice")
+        detail = (
+            "Could not allocate memory for Whisper. Close other applications or choose "
+            "a smaller Whisper model in Settings, then restart Jarvis."
+        )
+        print(f"  ❌ Failed to load Whisper model: {detail}", flush=True)
+        raise _WhisperModelMemoryError(detail) from None
 
 
 @contextmanager
@@ -1382,7 +1411,7 @@ class VoiceListener(threading.Thread):
         self._input_level_state = None
         self._audio_frames_seen = 0
         self._speech_frames_seen = 0
-        self._reported_callback_health = self._callback_health
+        self._reported_callback_health = _AudioCallbackHealth(generation=self._input_health_generation)
         self._audio_health_warning = None
 
     def _check_audio_health(self, now=None):
@@ -1394,6 +1423,8 @@ class VoiceListener(threading.Thread):
         if now - self._last_health_check < 5:
             return
         self._last_health_check = now
+        current = self._callback_health
+        reported = self._reported_callback_health
         warning = None
         if now - self._last_audio_callback >= 5:
             warning = 'No microphone callbacks in the last 5 seconds'
@@ -1415,14 +1446,13 @@ class VoiceListener(threading.Thread):
             print(f"  🎤 Input signal: callbacks_total={self._callback_count}, {details}", flush=True)
         self._input_level_state = level_state
         self._audio_health_warning = warning
-        current = self._callback_health
-        reported = self._reported_callback_health
-        if current != reported:
-            notices = []
-            if current.status is not None and current.status != reported.status:
-                notices.append(current.status[1])
-            if current.error is not None and current.error != reported.error:
-                notices.append(f"capture callback failed ({current.error[1]})")
+        if (current != reported and current.generation == reported.generation
+                and current.generation == self._capture_generation and not self.capture_paused):
+            notices = [notice[1] for notice in current.statuses if notice not in reported.statuses]
+            notices.extend(
+                f"capture callback failed ({notice[1]})"
+                for notice in current.errors if notice not in reported.errors
+            )
             dropped = current.dropped - reported.dropped
             self._reported_callback_health = current
             reason = ' and '.join(notices) or 'queue full'
@@ -1596,25 +1626,43 @@ class VoiceListener(threading.Thread):
         self._audio_frames_seen += count
         return [mono[start:start + self._frame_samples] for start in range(0, end, self._frame_samples)]
 
+    def _record_callback_health(
+        self, generation: int, *, status: str | None = None, error: str | None = None, drop: bool = False,
+    ) -> None:
+        if generation != self._capture_generation or self.capture_paused or self._should_stop:
+            return
+        health = self._callback_health
+        if health.generation != generation:
+            health = _AudioCallbackHealth(generation=generation)
+        self._callback_health = replace(
+            health,
+            statuses=(_remember_callback_notice(health.statuses, self._callback_count, status)
+                      if status is not None else health.statuses),
+            errors=(_remember_callback_notice(health.errors, self._callback_count, error)
+                    if error is not None else health.errors),
+            dropped=health.dropped + drop,
+        )
+
     def _on_audio(self, indata, frames, time_info, status):
         """Audio callback from sounddevice."""
+        generation = self._audio_generation
+        capture_generation = self._capture_generation
         try:
-            generation = self._audio_generation
             playback = self._active_playback if self._shush_detector is not None else None
             self._last_audio_callback = time.monotonic()
             self._callback_count += 1
             sequence = self._callback_count
-            if status:
-                self._callback_health = replace(self._callback_health, status=(sequence, str(status)))
             if self._should_stop or self.capture_paused:
                 return
+            if status:
+                self._record_callback_health(capture_generation, status=str(status))
             chunk = (indata.copy() if hasattr(indata, "copy") else indata)
             try:
                 self._audio_q.put_nowait(_CapturedAudio(chunk, generation, playback, sequence))
             except queue.Full:
-                self._callback_health = replace(self._callback_health, dropped=self._callback_health.dropped + 1)
+                self._record_callback_health(capture_generation, drop=True)
         except Exception as exc:
-            self._callback_health = replace(self._callback_health, error=(self._callback_count, type(exc).__name__))
+            self._record_callback_health(capture_generation, error=type(exc).__name__)
 
     def _determine_whisper_backend(self) -> str:
         """Determine which Whisper backend to use based on config and availability."""
@@ -2087,6 +2135,8 @@ class VoiceListener(threading.Thread):
                     used_compute = try_compute
                     last_error = None
                     break
+                except _WhisperModelMemoryError:
+                    return
                 except Exception as e:
                     last_error = e
                     error_str = str(e).lower()
@@ -2130,6 +2180,8 @@ class VoiceListener(threading.Thread):
                                 used_compute = try_compute
                                 last_error = None
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 last_error = retry_e
                                 debug_log(f"retry after cache clear also failed: {retry_e}", "voice")
@@ -2183,6 +2235,8 @@ class VoiceListener(threading.Thread):
                                 last_error = None
                                 retry_succeeded = True
                                 break
+                            except _WhisperModelMemoryError:
+                                return
                             except Exception as retry_e:
                                 debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
                                 last_error = retry_e
@@ -2753,6 +2807,8 @@ class VoiceListener(threading.Thread):
                 detected = getattr(_info, "language", None)
                 filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list)
                 text = " ".join(seg.text for seg in filtered_segments).strip()
+        except _WhisperModelMemoryError:
+            return "", None, ()
         except Exception as e:
             debug_log(f"transcription error: {e}", "voice")
             if sys.platform == 'win32':
