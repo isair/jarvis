@@ -8,6 +8,7 @@ profiles, or TTS). Uses a shared Whisper model reference to avoid double memory.
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import Future
 from functools import partial
 import io
 import math
@@ -671,6 +672,7 @@ class DictationEngine:
         self._hands_free = False  # True when in continuous (double-tap) mode
         self._audio_frames: list = []
         self._stream: Optional[Any] = None
+        self._stream_start_result: Optional[Future[bool]] = None
         self._listener: Optional[Any] = None
         self._listener_generation = 0
         self._pressed_modifiers: set = set()
@@ -686,7 +688,7 @@ class DictationEngine:
         self._session = 0
 
         # Double-tap detection for hands-free mode
-        self._last_hotkey_release_time: Optional[float] = None
+        self._pending_tap: Optional[tuple[int, float]] = None  # session, release time
         self._double_tap_window: float = 0.4  # seconds
 
         # Suppress recording activation during clipboard paste (the pynput
@@ -734,7 +736,7 @@ class DictationEngine:
             self._listener_generation += 1
             generation = self._listener_generation
             self._pressed_modifiers.clear()
-            self._last_hotkey_release_time = None
+            self._pending_tap = None
             self._stopped = False
 
         self._listener = _create_keyboard_listener(
@@ -753,7 +755,7 @@ class DictationEngine:
                 self._session += 1
                 self._listener_generation += 1
             self._pressed_modifiers.clear()
-            self._last_hotkey_release_time = None
+            self._pending_tap = None
             token = self._session
         self._stop_recording(discard=True)
         with self._lock:
@@ -884,17 +886,17 @@ class DictationEngine:
                 now = time.monotonic()
                 hold_duration = now - self._record_start_time
                 if hold_duration < self._double_tap_window:
-                    last_release = self._last_hotkey_release_time
-                    if last_release is not None and now - last_release < self._double_tap_window:
+                    pending_tap = self._pending_tap
+                    if pending_tap is not None and now - pending_tap[1] < self._double_tap_window:
                         # Double-tap detected → switch to hands-free
                         self._hands_free = True
                         debug_log("hands-free mode activated (double-tap)", "dictation")
-                        self._last_hotkey_release_time = None
+                        self._pending_tap = None
                         return
                     # First quick tap — stop recording but remember the time
-                    self._last_hotkey_release_time = now
+                    self._pending_tap = (self._session, now)
                 else:
-                    self._last_hotkey_release_time = None
+                    self._pending_tap = None
                 self._stop_recording()
 
     # ------------------------------------------------------------------
@@ -910,6 +912,7 @@ class DictationEngine:
         with self._lock:
             if self._stopped or self._recording:
                 return
+            self._record_start_time = time.monotonic()
             self._recording = True
             self._session += 1
             token = self._session
@@ -919,16 +922,22 @@ class DictationEngine:
         ).start()
 
     def _abandon_session(self, token: int) -> bool:
-        """Roll back a failed session if *token* is still current.
+        """Retire a failed capture and any pending tap it owns.
 
-        Returns True when this worker owned the active session (so the
-        caller should fire the end callback); False when a newer press has
-        superseded it and no state may be touched.
+        Return True when this worker also ends active capture and owns the
+        end callback.
         """
         with self._lock:
+            if self._session == token or (
+                self._pending_tap is not None and self._pending_tap[0] == token
+            ):
+                self._pending_tap = None
             if self._session != token or not self._recording:
                 return False
             self._recording = False
+            self._hands_free = False
+            self._audio_frames = []
+            self._stream_start_result = None
             return True
 
     def _notify_session(self, token: int, phase: str) -> None:
@@ -955,8 +964,9 @@ class DictationEngine:
         model = self._whisper_model_ref()
         backend = self._whisper_backend_ref()
         if model is None and backend != "mlx":
+            notify_idle = self._abandon_session(token)
             debug_log("whisper model not loaded — dictation skipped", "dictation")
-            if self._abandon_session(token):
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 
@@ -966,7 +976,6 @@ class DictationEngine:
             if self._session != token or not self._recording:
                 return
             self._audio_frames = []
-            self._record_start_time = time.monotonic()
 
         debug_log("dictation recording started", "dictation")
 
@@ -981,9 +990,10 @@ class DictationEngine:
         try:
             stream_kwargs = resolve_input_device(sd, self._voice_device)
         except Exception as exc:
+            notify_idle = self._abandon_session(token)
             print(f'  ❌ Dictation microphone unavailable: {exc}', flush=True)
             debug_log(f'failed to select dictation microphone: {exc}', 'dictation')
-            if self._abandon_session(token):
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 
@@ -1006,15 +1016,18 @@ class DictationEngine:
                 f'(resamples to {self._target_sample_rate} Hz)', 'dictation',
             )
         except Exception as exc:
+            notify_idle = self._abandon_session(token)
             debug_log(f"failed to open dictation audio stream: {exc}", "dictation")
-            if self._abandon_session(token):
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 
+        start_result: Future[bool] = Future()
         with self._lock:
             current = self._session == token and self._recording
             if current:
                 self._stream_sample_rate = stream_sample_rate
+                self._stream_start_result = start_result
         if not current:
             debug_log("dictation session superseded before stream start", "dictation")
             _close_stream(stream)
@@ -1024,9 +1037,11 @@ class DictationEngine:
             with portaudio_lock:
                 stream.start()
         except Exception as exc:
+            notify_idle = self._abandon_session(token)
             debug_log(f"failed to start dictation audio stream: {exc}", "dictation")
             _close_stream(stream)
-            if self._abandon_session(token):
+            start_result.set_result(False)
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 
@@ -1041,6 +1056,7 @@ class DictationEngine:
         if stream is not None:
             debug_log("dictation session superseded before stream opened — closing", "dictation")
             _close_stream(stream)
+        start_result.set_result(True)
 
     def _audio_callback(self, token: int, indata, frames, time_info, status) -> None:
         """Accept audio only for the active recording that opened this stream."""
@@ -1069,6 +1085,8 @@ class DictationEngine:
             self._hands_free = False
             stream = self._stream
             self._stream = None
+            start_result = self._stream_start_result
+            self._stream_start_result = None
             audio_frames = self._audio_frames
             self._audio_frames = []
             start_time = self._record_start_time
@@ -1082,11 +1100,20 @@ class DictationEngine:
             self._notify_session(token, 'idle')
             return
 
-        threading.Thread(
-            target=self._finalise_and_transcribe,
-            args=(stream, audio_frames, start_time, stream_sample_rate, token),
-            daemon=True,
-        ).start()
+        def finalise(result: Optional[Future[bool]] = None) -> None:
+            frames = audio_frames if result is None or result.result() else []
+            threading.Thread(
+                target=self._finalise_and_transcribe,
+                args=(stream, frames, start_time, stream_sample_rate, token),
+                daemon=True,
+            ).start()
+
+        # A callback can deliver audio before native startup returns.
+        # Let that startup settle its own release without waiting on the key hook.
+        if audio_frames and stream is None and start_result is not None:
+            start_result.add_done_callback(finalise)
+        else:
+            finalise()
 
     def _finalise_and_transcribe(
         self,

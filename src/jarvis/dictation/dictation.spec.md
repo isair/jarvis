@@ -67,9 +67,18 @@ input has been accepted and is being processed.
 2. **Stop triggers** — re-press the hotkey *or* press Escape.
 3. Same post-processing pipeline as standard mode.
 
-Tap windows and recording elapsed times use a monotonic clock. System-clock
-adjustments do not enter or cancel hands-free mode. Saved history timestamps
-remain wall-clock dates.
+Tap windows and recording elapsed times use a monotonic clock. The tap duration
+is measured between the hotkey press and release, independently of when the
+capture worker starts. A current session's startup failure clears pending tap
+history and ends that recording. Audio received during stream startup is
+transcribed only if startup succeeds, including when the hotkey was already
+released. If another press has started, a late failure retires only the tap
+from the failed capture while that tap is still pending. Tap retirement happens
+when failure is detected, before reporting and stream teardown. The second
+release commits the hands-free gesture and its recording remains under the
+second session's ownership.
+System-clock adjustments do not enter or cancel hands-free mode. Saved history
+timestamps remain wall-clock dates.
 
 ## Post-Processing Pipeline
 
