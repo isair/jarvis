@@ -79,6 +79,14 @@ resident for the daemon's lifetime.
 - `get_runtime()` / `shutdown_runtime()` — module-level helpers used
   by the daemon's startup and shutdown paths.
 
+## Tool catalogue snapshots
+
+Initialisation and refresh serialise discovery and publish complete snapshots.
+Readers can use the last complete catalogue during refresh. Initialisation
+withdraws the previous configuration and catalogue before discovering tools,
+then publishes the new pair together. Cache readers never wait for stdio
+discovery.
+
 ## Error reporting
 
 Registry discovery and tool execution report leaf causes from nested exception
