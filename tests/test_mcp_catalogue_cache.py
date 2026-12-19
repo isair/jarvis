@@ -1,6 +1,6 @@
 """Cached tool catalogues remain readable while a server is discovering tools."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from threading import Event
 
 import pytest
@@ -19,6 +19,8 @@ def discovery(monkeypatch):
     stalled = Event()
 
     def discover(config):
+        if not config:
+            return {}, {}
         if stalled.is_set():
             entered.set()
             assert release.wait(10), "Fixture discovery did not receive its release signal"
@@ -74,3 +76,35 @@ def test_reinitialization_hides_retired_tools_while_discovery_is_pending(discove
     assert errors == {}
     assert list(updated) == ["replacement__latest"]
     assert read_catalogue() == (updated, True)
+
+
+
+def test_empty_reinitialisation_retires_a_catalogue_after_in_flight_refresh(discovery):
+    entered, release, stalled = discovery
+    registry.initialize_mcp_tools({"retired": {"command": "retired"}}, verbose=False)
+    stalled.set()
+    clearing_started = Event()
+
+    def clear_catalogue():
+        clearing_started.set()
+        return registry.initialize_mcp_tools({}, verbose=False)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        refresh = pool.submit(registry.refresh_mcp_tools, verbose=False)
+        try:
+            assert entered.wait(2)
+            clear = pool.submit(clear_catalogue)
+            assert clearing_started.wait(2)
+            with pytest.raises(TimeoutError):
+                clear.result(timeout=1)
+        finally:
+            release.set()
+
+        updated, errors = refresh.result(timeout=2)
+        assert errors == {}
+        assert list(updated) == ["retired__latest"]
+        assert clear.result(timeout=2) == ({}, {})
+
+    assert registry.get_cached_mcp_tools() == {}
+    assert not registry.is_mcp_cache_initialized()
+    assert registry.refresh_mcp_tools(verbose=False) == ({}, {})
