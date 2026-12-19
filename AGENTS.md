@@ -159,6 +159,22 @@ Run evals after finalising a change that can affect agent accuracy.
 
 Any change to LLM prompts (system prompts, tool incentives, constraints, etc.) must be verified against a relevant eval case. If no eval exists for the behaviour being changed, write one first. The eval should demonstrate the improvement — i.e. it should fail or show worse results before the prompt change and pass or improve after.
 
+## Test strategy and CI speed
+
+- Use a few end-to-end scenarios to prove key flows with realistic inputs and observable outputs. Use unit tests for logic, transformations and edge cases that a scenario does not already catch. Existing coverage counts when it fails if the behaviour breaks.
+- Delete a test only when its covered code is removed or another test demonstrably catches the same regression. Temporarily break the behaviour and confirm that the remaining test fails.
+- Measure per-job and per-suite CI times before cutting tests. Use the timings to guide parallelism, shard balancing and fixes for slow suites.
+- Fix existing failures on the default branch first. Record any known failures in the repo with an owner and date. Treat an unlisted test failure as a merge blocker.
+- Disclose a flaky failure in the PR or report even when a rerun passes. Retry verified transient CI infrastructure failures and distinguish them from test failures.
+- Where PR CI selects tests from the diff, run the affected tests on PRs and the full suite on the default branch. Say when a green result came from a narrowed run. Disclose changes to what a required check enforces in the PR.
+
+## Improve what you touch
+
+- Tidy small issues in the code, tests, docs or configuration you touch in the same PR. Remove stale comments, unused imports, duplicate helpers and dead code in the touched unit. Correct inaccurate guidance in place.
+- Fix flaky or failing tests you encounter. If the repo's policy allows quarantine, name the tracking ticket and owner in the PR. Never skip a failing test of your own change.
+- Keep cleanup small and local to the touched unit, and name it in the PR body. Put larger or unrelated cleanup in a follow-up.
+- Keep behaviour, required checks and existing quality thresholds intact during cleanup. If any of them needs to change, disclose it in the PR and treat it as a separate change.
+
 Commit your changes when you finish a fix or feature before moving on to the next task.
 
 Before running `git commit --amend`, always check `git log --oneline -3` first to verify you're amending the correct commit.
