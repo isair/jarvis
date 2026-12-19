@@ -27,12 +27,13 @@ def load_mlx_whisper() -> ModuleType | None:
                 return None
             # Native initialisation can leave registrations behind on failure.
             _mlx_import_failed = True
-            debug_log(f"MLX Whisper unavailable for this process ({type(error).__name__})", "voice")
-            return None
-
-        _mlx_backend = mlx_whisper
-        debug_log("MLX Whisper loaded", "voice")
-        return _mlx_backend
+            diagnostic = f"MLX Whisper unavailable for this process ({type(error).__name__})"
+        else:
+            _mlx_backend = mlx_whisper
+            diagnostic = "MLX Whisper loaded"
+        backend = _mlx_backend
+    debug_log(diagnostic, "voice")
+    return backend
 
 
 def mlx_whisper_initialisation_failed() -> bool:

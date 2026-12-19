@@ -63,6 +63,13 @@ def check_mlx_whisper_installed() -> bool:
     return whisper_capabilities.load_mlx_whisper() is not None
 
 
+def _configured_whisper_backend() -> str:
+    try:
+        return getattr(load_settings(), "whisper_backend", "auto")
+    except Exception:
+        return "auto"
+
+
 @dataclass
 class MLXWhisperStatus:
     """Status of MLX Whisper setup."""
@@ -71,6 +78,7 @@ class MLXWhisperStatus:
     ffmpeg_path: Optional[str] = None
     is_mlx_whisper_installed: bool = False
     mlx_initialisation_failed: bool = False
+    mlx_disabled: bool = False
 
     @property
     def is_fully_setup(self) -> bool:
@@ -87,8 +95,10 @@ def check_mlx_whisper_status() -> MLXWhisperStatus:
 
     if status.is_apple_silicon:
         status.is_ffmpeg_installed, status.ffmpeg_path = check_ffmpeg_installed()
-        status.is_mlx_whisper_installed = check_mlx_whisper_installed()
-        status.mlx_initialisation_failed = whisper_capabilities.mlx_whisper_initialisation_failed()
+        status.mlx_disabled = _configured_whisper_backend() == "faster-whisper"
+        if not status.mlx_disabled:
+            status.is_mlx_whisper_installed = check_mlx_whisper_installed()
+            status.mlx_initialisation_failed = whisper_capabilities.mlx_whisper_initialisation_failed()
 
     return status
 
@@ -880,6 +890,8 @@ class WelcomePage(ScrollableWizardPage):
 
             if mlx_status.is_fully_setup:
                 self._update_status_row(self.mlx_whisper_status, "✅ Ready (GPU acceleration)", True)
+            elif mlx_status.mlx_disabled:
+                self._update_status_row(self.mlx_whisper_status, "⚡ Using faster-whisper", True)
             elif mlx_status.mlx_initialisation_failed:
                 self._update_status_row(self.mlx_whisper_status, "⚠️ Could not initialise", False)
             elif not mlx_status.is_ffmpeg_installed:
@@ -2607,11 +2619,7 @@ def _get_effective_whisper_backend(
     so the wizard never offers a model the listener cannot load.
     """
     if backend_preference is None:
-        try:
-            cfg = load_settings()
-            backend_preference = getattr(cfg, "whisper_backend", "auto")
-        except Exception:
-            backend_preference = "auto"
+        backend_preference = _configured_whisper_backend()
 
     backend_preference = str(backend_preference or "auto").lower()
     if backend_preference not in ("auto", "mlx", "faster-whisper"):
@@ -2648,20 +2656,11 @@ class WhisperSetupPage(ScrollableWizardPage):
         layout.setSpacing(10)
         layout.setContentsMargins(30, 20, 30, 20)
 
-        # Header - different text based on platform
-        if self._is_apple_silicon:
-            title = QLabel("Let Jarvis hear you")
-            subtitle_text = (
-                "GPU-accelerated speech recognition. Choose language and model size."
-            )
-        else:
-            title = QLabel("Let Jarvis hear you")
-            subtitle_text = "Choose language mode and model size for speech recognition."
-
+        title = QLabel("Let Jarvis hear you")
         title.setObjectName("title")
         layout.addWidget(title)
 
-        subtitle = QLabel(subtitle_text)
+        subtitle = QLabel("Choose language mode and model size for speech recognition.")
         subtitle.setObjectName("subtitle")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
@@ -3127,7 +3126,7 @@ class WhisperSetupPage(ScrollableWizardPage):
             self.install_mlx_btn.setEnabled(False)
             self.install_mlx_btn.setText("✅ MLX Whisper Installed")
             self.install_mlx_btn.setVisible(True)
-        elif status.mlx_initialisation_failed or self._is_bundled:
+        elif status.mlx_initialisation_failed or status.mlx_disabled or self._is_bundled:
             self._update_status_row(self.mlx_status, "⚡ Using faster-whisper", True)
             self.install_mlx_btn.setVisible(False)
         else:
@@ -3141,8 +3140,13 @@ class WhisperSetupPage(ScrollableWizardPage):
             self.status_label.setText("✅ MLX Whisper is ready! GPU-accelerated speech recognition enabled.")
             self.status_label.setStyleSheet("color: #4ade80;")
         elif status.mlx_initialisation_failed:
-            self.status_label.setText("💡 Continue with faster-whisper. Restart Jarvis to retry MLX Whisper.")
+            self.status_label.setText(
+                "💡 Continue with faster-whisper. Quit and reopen the Jarvis desktop app to retry MLX Whisper."
+            )
             self.status_label.setStyleSheet("color: #a1a1aa;")
+        elif status.mlx_disabled:
+            self.status_label.setText("✅ Speech recognition uses faster-whisper.")
+            self.status_label.setStyleSheet("color: #4ade80;")
         elif self._is_bundled and not status.is_mlx_whisper_installed:
             # In bundled mode without MLX, faster-whisper is used automatically
             self.status_label.setText("✅ Speech recognition ready using faster-whisper.")

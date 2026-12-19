@@ -103,6 +103,44 @@ def test_concurrent_setup_checks_share_one_native_import(monkeypatch):
     assert attempts == ["mlx"]
 
 
+@pytest.mark.parametrize("available", [False, True], ids=["native-failure", "initialised"])
+def test_shared_outcome_is_available_while_its_diagnostic_is_held(monkeypatch, available):
+    reporting, release, observer_entered = (threading.Event() for _ in range(3))
+    backend = SimpleNamespace(transcribe=lambda *_a, **_kw: {"text": "owned transcription"})
+    attempts = []
+
+    def import_mlx():
+        attempts.append("mlx")
+        if not available:
+            raise ImportError("Owned fixture: no Metal device available")
+        return backend
+
+    def report(_message, _category):
+        reporting.set()
+        assert release.wait(5), "Owned diagnostic was not released"
+
+    def select_runtime_backend():
+        observer_entered.set()
+        listener = SimpleNamespace(cfg=SimpleNamespace(whisper_backend="auto"))
+        return VoiceListener._determine_whisper_backend(listener)
+
+    replace_mlx_import(monkeypatch, import_mlx)
+    monkeypatch.setattr(whisper_capabilities, "debug_log", report)
+    monkeypatch.setattr("jarvis.listening.listener._is_apple_silicon", lambda: True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        setup = pool.submit(setup_wizard.check_mlx_whisper_installed)
+        try:
+            assert reporting.wait(3)
+            runtime = pool.submit(select_runtime_backend)
+            assert observer_entered.wait(3)
+            assert runtime.result(timeout=2) == ("mlx" if available else "faster-whisper")
+        finally:
+            release.set()
+        assert setup.result(timeout=3) is available
+    assert attempts == ["mlx"]
+
+
 @pytest.mark.parametrize("missing_package", [False, True], ids=["native-failure", "missing-package"])
 def test_source_setup_offers_installation_only_for_a_missing_package(qapp, monkeypatch, missing_package):
     monkeypatch.setattr(setup_wizard, "is_apple_silicon", lambda: True)
@@ -125,5 +163,29 @@ def test_source_setup_offers_installation_only_for_a_missing_package(qapp, monke
             assert page.install_mlx_btn.isHidden()
             assert "faster-whisper" in page.status_label.text()
             assert "Install MLX Whisper" not in page.status_label.text()
+            assert "Quit and reopen the Jarvis desktop app" in page.status_label.text()
+            assert "GPU-accelerated" not in page.findChild(setup_wizard.QLabel, "subtitle").text()
+    finally:
+        page.close()
+
+
+def test_setup_preserves_explicit_faster_whisper_without_probing_mlx(qapp, monkeypatch):
+    monkeypatch.setattr(setup_wizard, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(setup_wizard, "check_ffmpeg_installed", lambda: (True, "owned-ffmpeg"))
+    monkeypatch.setenv("JARVIS_WHISPER_BACKEND", "faster-whisper")
+    attempts = []
+
+    def import_mlx():
+        attempts.append("mlx")
+        raise ImportError("Owned fixture: explicit fallback should not need Metal")
+
+    replace_mlx_import(monkeypatch, import_mlx)
+    page = setup_wizard.WhisperSetupPage()
+    try:
+        page.initializePage()
+        assert not attempts
+        assert page.install_mlx_btn.isHidden()
+        assert "faster-whisper" in page.status_label.text()
+        assert "Quit and reopen" not in page.status_label.text()
     finally:
         page.close()
