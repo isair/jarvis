@@ -646,6 +646,15 @@ def _create_task_service(db, cfg, dialogue_memory):
                        event_callback=_emit_task_event)
 
 
+def _shutdown_task_service() -> None:
+    global _global_task_manager
+    if _global_task_manager is not None:
+        try:
+            _global_task_manager.shutdown(wait=True)
+        finally:
+            _global_task_manager = None
+
+
 def submit_task(prompt: str) -> str:
     """Submit a prompt from an interactive desktop client."""
     if _global_cfg is None or not _global_cfg.background_tasks_enabled:
@@ -853,6 +862,15 @@ def _check_and_update_diary(
         _notify("complete", False)
 
 
+def _shutdown_mcp_runtime() -> None:
+    """Retire the daemon's persistent MCP sessions."""
+    try:
+        from .tools.external.mcp_runtime import shutdown_runtime
+        shutdown_runtime()
+    except Exception as error:
+        debug_log(f"MCP runtime shutdown error: {type(error).__name__}", "jarvis")
+
+
 def main(smoke_test: bool = False) -> None:
     """Main daemon entry point.
 
@@ -881,6 +899,17 @@ def main(smoke_test: bool = False) -> None:
         return
     try:
         _run_daemon(smoke_test)
+    except BaseException:
+        request_stop()
+        try:
+            _shutdown_task_service()
+        except Exception as error:
+            debug_log(f"Task service shutdown error: {type(error).__name__}", "tasks")
+        with query_lock():
+            debug_log("Clearing MCP tools and sessions after daemon failure", "mcp")
+            initialize_mcp_tools({}, verbose=False)
+            _shutdown_mcp_runtime()
+        raise
     finally:
         _global_voice_listener = None
         release_daemon_lock(lock)
@@ -947,6 +976,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
             debug_log(f"MCP discovery failed: {e}", "mcp")
             print(f"  ⚠️ MCP discovery failed: {e}", flush=True)
     else:
+        initialize_mcp_tools(mcps, verbose=False)
         print("📡 No MCP servers configured", flush=True)
 
     # Initialize dialogue memory with timeout
@@ -1164,9 +1194,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
             except Exception:
                 pass
 
-        if _global_task_manager is not None:
-            _global_task_manager.shutdown(wait=True)
-            _global_task_manager = None
+        _shutdown_task_service()
 
         with query_lock():
             timer_manager.shutdown(timeout_sec=None)
@@ -1176,11 +1204,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 except Exception:
                     pass
 
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception:
-                pass
+            _shutdown_mcp_runtime()
 
             db.close()
 
@@ -1302,9 +1326,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 pass
             debug_log("voice thread stopped", "jarvis")
 
-        if _global_task_manager is not None:
-            _global_task_manager.shutdown(wait=True)
-            _global_task_manager = None
+        _shutdown_task_service()
 
         # The grace-period warning does not retire a live query's resources.
         # Final cleanup acquires their shared owner lock before saving or closing.
@@ -1336,11 +1358,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 tts.stop()
 
             # Tear down persistent MCP sessions after task workers have stopped.
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception as _e:
-                debug_log(f"MCP runtime shutdown error: {_e}", "jarvis")
+            _shutdown_mcp_runtime()
 
             db.close()
 
