@@ -1,5 +1,7 @@
 """Speech failures end the request without disclosing its data."""
 
+import builtins
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -75,7 +77,7 @@ def test_chatterbox_mixer_shutdown_error_still_removes_owned_audio(
     scratch = tmp_path / 'speech-work'
     scratch.mkdir()
     monkeypatch.setattr(tempfile, 'tempdir', str(scratch))
-    generated, terminals = [], []
+    generated, terminals, loaded = [], [], []
 
     def save_audio(path, samples, sample_rate):
         target = Path(path)
@@ -85,13 +87,143 @@ def test_chatterbox_mixer_shutdown_error_still_removes_owned_audio(
     def fail_quit():
         raise RuntimeError('Owned mixer shutdown failure')
 
+    def unlink_owned_audio(path, *args, **kwargs):
+        if Path(path) in loaded:
+            raise PermissionError('Owned WAV remains in use until the track is unloaded')
+        return unlink(path, *args, **kwargs)
+
+    mixer = sys.modules['pygame'].mixer
+    unlink = os.unlink
     monkeypatch.setattr(sys.modules['torchaudio'], 'save', save_audio)
-    monkeypatch.setattr(sys.modules['pygame'].mixer, 'quit', fail_quit)
+    monkeypatch.setattr(mixer, 'quit', fail_quit)
+    monkeypatch.setattr(mixer.music, 'load', lambda path: loaded.append(Path(path)))
+    monkeypatch.setattr(mixer.music, 'unload', loaded.clear, raising=False)
+    monkeypatch.setattr(os, 'unlink', unlink_owned_audio)
     engine.speak('owned reply', terminal_callback=lambda outcome: terminals.append(
         (outcome, [path.exists() for path in generated]),
     ))
     engine._run()
 
     assert len(generated) == 1
+    assert loaded == []
     assert terminals == [('failed', [False])]
     assert not list(scratch.iterdir())
+
+
+def test_chatterbox_closes_failed_temporary_file_before_releasing_request(
+    make_speech_backend, tmp_path, monkeypatch, capsys,
+):
+    engine = make_speech_backend(speech.ChatterboxTTS)
+    scratch = tmp_path / 'speech-work'
+    scratch.mkdir()
+    named_file = tempfile.NamedTemporaryFile
+    paths, terminals = [], []
+
+    class FailedClose:
+        def __init__(self, **kwargs):
+            self.handle = named_file(dir=scratch, **kwargs)
+
+        def __enter__(self):
+            paths.append(Path(self.handle.name))
+            return self.handle
+
+        def __exit__(self, *_args):
+            self.handle.close()
+            raise OSError(f'Owned close error for {self.handle.name}')
+
+    monkeypatch.setattr(tempfile, 'NamedTemporaryFile', FailedClose)
+    engine.speak('owned reply', terminal_callback=lambda outcome: terminals.append(
+        (outcome, [path.exists() for path in paths]),
+    ))
+    engine._run()
+
+    assert len(paths) == 1
+    assert terminals == [('failed', [False])]
+    captured = capsys.readouterr()
+    assert str(paths[0]) not in captured.out + captured.err
+    assert 'playback failed (OSError)' in captured.out
+
+
+def test_chatterbox_reports_primary_and_shutdown_errors_without_private_details(
+    make_speech_backend, monkeypatch, capsys,
+):
+    engine = make_speech_backend(speech.ChatterboxTTS)
+    mixer = sys.modules['pygame'].mixer
+
+    def fail_load(_path):
+        raise ValueError('Owned private decoder detail')
+
+    def fail_quit():
+        raise RuntimeError('Owned private mixer detail')
+
+    monkeypatch.setattr(mixer.music, 'load', fail_load)
+    monkeypatch.setattr(mixer, 'quit', fail_quit)
+    terminals = []
+    engine.speak('owned reply', terminal_callback=terminals.append)
+    engine._run()
+
+    captured = capsys.readouterr()
+    messages = captured.out + captured.err
+    assert terminals == ['failed']
+    assert 'playback failed (ValueError)' in messages
+    assert 'mixer shutdown failed (RuntimeError)' in messages
+    assert 'Owned private' not in messages
+
+
+def test_piper_reports_callback_failure_outside_the_callback_without_private_details(
+    make_speech_backend, monkeypatch, capsys,
+):
+    engine = make_speech_backend(speech.PiperTTS)
+    sd = sys.modules['sounddevice']
+    terminal = []
+
+    class BrokenOutput:
+        def __setitem__(self, _index, _value):
+            raise ValueError('Owned private output buffer detail')
+
+    def start(stream):
+        with pytest.raises(sd.CallbackAbort):
+            stream.callback(BrokenOutput(), 1024, None, None)
+        captured = capsys.readouterr()
+        assert 'playback callback failed' not in captured.out + captured.err
+        assert 'Owned private' not in captured.out + captured.err
+
+    monkeypatch.setattr(sd.OutputStream, 'start', start)
+    engine.speak('owned reply', terminal_callback=terminal.append)
+    engine._run()
+
+    captured = capsys.readouterr()
+    assert terminal == ['failed']
+    assert 'playback callback failed (ValueError)' in captured.out
+    assert 'Owned private' not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(('backend', 'missing_module'), [
+    (speech.PiperTTS, 'sounddevice'),
+    (speech.ChatterboxTTS, 'pygame'),
+])
+def test_missing_output_dependency_is_a_playback_failure(
+    backend, missing_module, make_speech_backend, monkeypatch, capsys,
+):
+    engine = make_speech_backend(backend)
+    original_import = builtins.__import__
+    synthesised = []
+    target, method = ((engine._voice, 'synthesize') if backend is speech.PiperTTS
+                      else (engine._model, 'generate'))
+    monkeypatch.setattr(target, method, lambda *args, **kwargs: synthesised.append(True))
+
+    def import_backend(name, *args, **kwargs):
+        if name == missing_module:
+            raise ImportError('Owned private output library path')
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', import_backend)
+    terminals = []
+    engine.speak('owned reply', terminal_callback=terminals.append)
+    engine._run()
+
+    captured = capsys.readouterr()
+    assert terminals == ['failed']
+    assert synthesised == []
+    assert 'playback failed (ImportError)' in captured.out
+    assert 'Owned private' not in captured.out + captured.err

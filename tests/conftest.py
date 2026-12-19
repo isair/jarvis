@@ -455,7 +455,7 @@ def make_speech_backend(monkeypatch, tmp_path):
         audio.save = lambda *args, **kwargs: None
         monkeypatch.setitem(sys.modules, 'torchaudio', audio)
         pygame = ModuleType('pygame')
-        music = SimpleNamespace(load=lambda path: None, play=lambda: None,
+        music = SimpleNamespace(load=lambda path: None, unload=lambda: None, play=lambda: None,
                                 stop=lambda: None, get_busy=lambda: False)
         pygame.mixer = SimpleNamespace(init=lambda **kwargs: None, quit=lambda: None, music=music)
         pygame.time = SimpleNamespace(wait=lambda duration: None)
