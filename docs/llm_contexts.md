@@ -344,7 +344,7 @@ LLM routing strategy and its prompts are independent of this cache.
 - **Trigger**: not part of the runtime pipeline. Fires when the user clicks **Connect** on the OpenAI-compatible wizard page (once per connection attempt). The desktop startup reachability check (`_check_openai_compat_reachable` in [src/desktop_app/app.py](src/desktop_app/app.py)) uses only `list_models`, not this probe.
 - **Model / gating**: the chat model the user selected on the page (and the selected embedding model, if any). Off the UI thread.
 - **Inputs**: a fixed request for the word `pong`, a separate request to call an argument-free no-op tool, and a `"ping"` embedding input. No user or memory data.
-- **Output**: `ServerCapabilities{reachable, chat, tools, embeddings, models}`. Tool calling is verified only when the response contains the offered no-op call with no arguments. The wizard displays the summary and offers the Ollama-embeddings fallback. Results are temporary.
+- **Output**: `ServerCapabilities{reachable, chat, tools, embeddings, models}`. Tool calling is verified only when the response contains the offered no-op call with no arguments. The wizard displays the summary and offers the Ollama-embeddings fallback for the matching connection and model selection. Results are temporary.
 - **Limits**: `timeout_sec` default 8s per sub-request. Issues up to two `/chat/completions` calls (plain + tool), one `/embeddings`, one `/models`. The plain chat caps generation at 96 tokens and the tool check at 160. Both use zero temperature. Fail-soft: every error collapses to a `False` flag; a `ConnectionError` short-circuits to `reachable=False`.
 
 ## 16. Compound result coverage

@@ -760,6 +760,48 @@ class TestWelcomePageFlow:
             assert page.nextId() == 9
 
 
+@pytest.fixture
+def provider_setup_workers(monkeypatch):
+    from PyQt6.QtCore import QObject, pyqtSignal
+    from desktop_app import setup_wizard
+
+    requests = SimpleNamespace(discovery=[], models=[], capabilities=[])
+
+    class DiscoveryWorker(QObject):
+        done = pyqtSignal(list)
+
+        def __init__(self, candidates):
+            super().__init__()
+
+        def start(self):
+            requests.discovery.append(self)
+
+    class ModelWorker(QObject):
+        done = pyqtSignal(bool, list)
+
+        def __init__(self, base_url, api_key):
+            super().__init__()
+            self.inputs = (base_url, api_key)
+
+        def start(self):
+            requests.models.append(self)
+
+    class CapabilityWorker(QObject):
+        done = pyqtSignal(object)
+
+        def __init__(self, base_url, api_key, chat_model, embed_model):
+            super().__init__()
+            self.inputs = (base_url, api_key, chat_model, embed_model)
+
+        def start(self):
+            requests.capabilities.append(self)
+
+    monkeypatch.setattr(setup_wizard, "_DiscoveryWorker", DiscoveryWorker)
+    monkeypatch.setattr(setup_wizard, "_ModelFetchWorker", ModelWorker)
+    monkeypatch.setattr(setup_wizard, "_CapabilityWorker", CapabilityWorker)
+    return requests
+
+
 @pytest.mark.unit
 @pytest.mark.usefixtures("no_network")
 class TestOpenAICompatiblePage:
@@ -885,13 +927,76 @@ class TestOpenAICompatiblePage:
         assert embed_items[0] == "" and "a-model" in embed_items
         assert page._chat_model_combo.currentText() == "my-typed-model"
 
-    def test_on_models_fetched_status_messages(self, qapp):
+    def test_on_models_fetched_status_messages(self, qapp, provider_setup_workers):
         """The status line reflects success vs failure honestly."""
         page = OpenAICompatiblePage()
-        page._on_models_fetched(True, ["m1", "m2"])
+        page._base_url_input.setText("http://localhost:1234/v1")
+        page._connect_btn.click()
+        provider_setup_workers.models[0].done.emit(True, ["m1", "m2"])
         assert "Connected" in page._connect_status.text() and "2" in page._connect_status.text()
-        page._on_models_fetched(False, [])
+        provider_setup_workers.capabilities[0].done.emit(
+            SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=False))
+        assert not page._use_ollama_embed.isHidden()
+        page._use_ollama_embed.setChecked(True)
+        page._connect_btn.click()
+        provider_setup_workers.models[1].done.emit(False, [])
         assert "Couldn't load models" in page._connect_status.text()
+        assert page._use_ollama_embed.isHidden()
+        assert not page._use_ollama_embed.isChecked()
+
+    @pytest.mark.parametrize("change", ["endpoint", "key"])
+    def test_edited_connection_does_not_use_old_model_list(self, qapp, provider_setup_workers, change):
+        page = OpenAICompatiblePage()
+        page._base_url_input.setText("http://localhost:1234/v1")
+        page._api_key_input.setText("synthetic-first-key")
+        page._chat_model_combo.setCurrentText("typed-model")
+        page._connect_btn.click()
+        if change == "endpoint":
+            page._base_url_input.setText("http://localhost:2345/v1")
+        else:
+            page._api_key_input.setText("synthetic-second-key")
+        provider_setup_workers.models[0].done.emit(True, ["old-server-model"])
+
+        assert page._chat_model_combo.findText("old-server-model") == -1
+        assert not provider_setup_workers.capabilities
+        assert page._connect_btn.isEnabled()
+        assert page.isComplete()
+
+    @pytest.mark.parametrize("when", ["pending", "displayed"])
+    @pytest.mark.parametrize("change", ["endpoint", "key", "chat", "embedding"])
+    def test_edited_probe_inputs_cannot_keep_old_capabilities(
+        self, qapp, provider_setup_workers, when, change,
+    ):
+        page = OpenAICompatiblePage()
+        page._base_url_input.setText("http://localhost:1234/v1")
+        page._api_key_input.setText("synthetic-first-key")
+        page._connect_btn.click()
+        provider_setup_workers.models[0].done.emit(True, ["chat-a", "chat-b", "embedding-a"])
+        probe = provider_setup_workers.capabilities[0]
+        caps = SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=False)
+        if when == "displayed":
+            probe.done.emit(caps)
+            assert "✅ Tool calling" in page._connect_status.text()
+            assert not page._use_ollama_embed.isHidden()
+            page._use_ollama_embed.setChecked(True)
+
+        if change == "endpoint":
+            page._base_url_input.setText("http://localhost:2345/v1")
+        elif change == "key":
+            page._api_key_input.setText("synthetic-second-key")
+        elif change == "chat":
+            page._chat_model_combo.setCurrentText("chat-b")
+        else:
+            page._embed_model_combo.setCurrentText("embedding-b")
+        if when == "pending":
+            probe.done.emit(caps)
+
+        assert "✅ Tool calling" not in page._connect_status.text()
+        assert page._use_ollama_embed.isHidden()
+        assert not page._use_ollama_embed.isChecked()
+        assert len(provider_setup_workers.capabilities) == 1
+        assert page._connect_btn.isEnabled()
+        assert page.isComplete()
 
     def test_editing_base_url_refreshes_completeness(self, qapp):
         """Editing the base URL must re-evaluate the Next button: the base URL
@@ -951,20 +1056,17 @@ class TestOpenAICompatiblePage:
         unreachable = SimpleNamespace(reachable=False, chat=False, tools=False, embeddings=False)
         assert "Couldn't" in OpenAICompatiblePage._capability_summary(unreachable)
 
-    def test_on_capabilities_offers_ollama_embeddings_when_server_cannot_embed(self, qapp):
-        # isHidden() reflects the requested visibility flag without the page
-        # being shown on screen (isVisible() needs a shown ancestor).
+    @pytest.mark.parametrize("embeddings", [False, True])
+    def test_ollama_embedding_offer_follows_matching_verification(
+        self, qapp, provider_setup_workers, embeddings,
+    ):
         page = OpenAICompatiblePage()
-        page._on_capabilities(
-            SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=False))
-        assert page._use_ollama_embed.isHidden() is False
-
-    def test_on_capabilities_hides_offer_when_embeddings_work(self, qapp):
-        page = OpenAICompatiblePage()
-        page._use_ollama_embed.setVisible(True)
-        page._on_capabilities(
-            SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=True))
-        assert page._use_ollama_embed.isHidden() is True
+        page._base_url_input.setText("http://localhost:1234/v1")
+        page._connect_btn.click()
+        provider_setup_workers.models[0].done.emit(True, ["chat-model"])
+        provider_setup_workers.capabilities[0].done.emit(
+            SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=embeddings))
+        assert page._use_ollama_embed.isHidden() is embeddings
 
     def test_validate_writes_ollama_embedding_split(self):
         """When the user opts to embed via Ollama, the config routes embeddings
@@ -1031,18 +1133,50 @@ class TestOpenAICompatiblePage:
             empty_cfg.unlink(missing_ok=True)
             saved_cfg.unlink(missing_ok=True)
 
-    def test_on_discovered_prefills_default_but_not_a_custom_url(self, qapp):
+    def test_on_discovered_prefills_default_but_not_a_custom_url(self, qapp, provider_setup_workers):
         page = OpenAICompatiblePage()
         # Still on the default URL -> discovery prefills the found server.
         page._base_url_input.setText(OpenAICompatiblePage._DEFAULT_BASE_URL)
-        page._on_discovered([("Jan", "http://localhost:1337/v1")])
+        page._start_discovery()
+        provider_setup_workers.discovery[0].done.emit([("Jan", "http://localhost:1337/v1")])
         assert page._base_url_input.text() == "http://localhost:1337/v1"
         assert "Found" in page._connect_status.text()
 
         # User typed a custom URL -> discovery must not clobber it.
         page._base_url_input.setText("http://mine:5/v1")
-        page._on_discovered([("Jan", "http://localhost:1337/v1")])
+        page._start_discovery()
+        provider_setup_workers.discovery[1].done.emit([("Jan", "http://localhost:1337/v1")])
         assert page._base_url_input.text() == "http://mine:5/v1"
+
+    def test_connect_claims_selection_before_pending_discovery_completes(self, qapp, provider_setup_workers):
+        page = OpenAICompatiblePage()
+        base_url = OpenAICompatiblePage._DEFAULT_BASE_URL
+        page._base_url_input.setText(base_url)
+        page._start_discovery()
+        page._connect_btn.click()
+        provider_setup_workers.discovery[0].done.emit([("Jan", "http://localhost:1337/v1")])
+        provider_setup_workers.models[0].done.emit(True, ["selected-server-chat"])
+        assert page._base_url_input.text() == base_url
+        assert provider_setup_workers.capabilities[0].inputs[0] == base_url
+
+    def test_old_probe_does_not_override_new_connection_result(self, qapp, provider_setup_workers):
+        page = OpenAICompatiblePage()
+        page._base_url_input.setText("http://localhost:1234/v1")
+        page._connect_btn.click()
+        provider_setup_workers.models[0].done.emit(True, ["chat-model"])
+        first = provider_setup_workers.capabilities[0]
+        first.done.emit(SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=False))
+
+        page._connect_btn.click()
+        provider_setup_workers.models[1].done.emit(True, ["chat-model"])
+        first.done.emit(SimpleNamespace(reachable=True, chat=True, tools=False, embeddings=True))
+        assert not page._connect_btn.isEnabled()
+
+        provider_setup_workers.capabilities[1].done.emit(
+            SimpleNamespace(reachable=True, chat=True, tools=True, embeddings=True))
+        assert "✅ Tool calling" in page._connect_status.text()
+        assert "✅ Embeddings" in page._connect_status.text()
+        assert page._connect_btn.isEnabled()
 
 
 @pytest.mark.unit
