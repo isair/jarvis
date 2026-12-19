@@ -79,7 +79,7 @@ class TestWhisperComputeTypeFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             # Mock query_devices to return a fake input device
@@ -117,7 +117,7 @@ class TestWhisperComputeTypeFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", side_effect=whisper_model_side_effect) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -155,7 +155,7 @@ class TestWhisperComputeTypeFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", side_effect=whisper_model_side_effect) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -188,7 +188,7 @@ class TestWhisperComputeTypeFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel") as mock_class:
                         mock_class.side_effect = RuntimeError("Model not found: invalid_model")
 
@@ -219,7 +219,7 @@ class TestWhisperComputeTypeFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", side_effect=whisper_model_side_effect) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -250,7 +250,7 @@ class TestWhisperComputeTypeFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", side_effect=whisper_model_side_effect) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -282,7 +282,7 @@ class TestWhisperComputeTypeFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel") as mock_class:
                         mock_class.side_effect = RuntimeError("Requested float32 compute type, but not supported.")
 
@@ -425,7 +425,7 @@ class TestLargeV3TurboFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             with patch("jarvis.listening.whisper_capabilities.is_faster_whisper_turbo_supported", return_value=False):
@@ -454,7 +454,7 @@ class TestLargeV3TurboFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             with patch("jarvis.listening.whisper_capabilities.is_faster_whisper_turbo_supported", return_value=True):
@@ -478,7 +478,7 @@ class TestRepetitiveHallucinationDetection:
     def _create_mock_listener(self):
         """Create a VoiceListener instance for testing."""
         with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-            with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+            with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                 with patch("jarvis.listening.listener.WhisperModel"):
                     with patch("jarvis.listening.listener.webrtcvad", None):
                         from jarvis.listening.listener import VoiceListener
@@ -603,7 +603,7 @@ class TestCpuOptimisations:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -625,7 +625,7 @@ class TestCpuOptimisations:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -647,7 +647,7 @@ class TestCpuOptimisations:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -672,7 +672,7 @@ class TestCpuOptimisations:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -699,7 +699,7 @@ class TestCpuOptimisations:
         mock_whisper_model.transcribe.return_value = (iter([mock_segment]), mock_info)
 
         with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-            with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+            with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                 with patch("jarvis.listening.listener.WhisperModel"):
                     from jarvis.listening.listener import VoiceListener
 
@@ -755,7 +755,7 @@ class TestRepetitiveHallucinationDetectionExtended:
     def _create_mock_listener(self):
         """Create a VoiceListener instance for testing."""
         with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-            with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+            with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                 with patch("jarvis.listening.listener.WhisperModel"):
                     with patch("jarvis.listening.listener.webrtcvad", None):
                         from jarvis.listening.listener import VoiceListener
@@ -861,7 +861,7 @@ class TestCrossPlatformDeviceLogging:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [
@@ -890,7 +890,7 @@ class TestCrossPlatformDeviceLogging:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "darwin"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [
@@ -923,7 +923,7 @@ class TestCrossPlatformAudioHealthWarning:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [
@@ -1073,7 +1073,7 @@ class TestSampleRateFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = platform_name
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             import queue as q
@@ -1172,7 +1172,7 @@ class TestSampleRateFallback:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [
@@ -1219,7 +1219,7 @@ class TestCorruptedWhisperCacheRecovery:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", side_effect=whisper_model_side_effect) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -1254,7 +1254,7 @@ class TestCorruptedWhisperCacheRecovery:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel") as mock_class:
                         mock_class.side_effect = RuntimeError(error_msg)
 
@@ -1302,7 +1302,7 @@ class TestCorruptedWhisperCacheRecovery:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", side_effect=whisper_model_side_effect):
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -1328,7 +1328,7 @@ class TestCorruptedWhisperCacheRecovery:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel") as mock_class:
                         mock_class.side_effect = RuntimeError(error_msg)
 
@@ -1364,7 +1364,7 @@ class TestCorruptedWhisperCacheRecovery:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel") as mock_class:
                         mock_class.side_effect = RuntimeError(error_msg)
 
@@ -1399,7 +1399,7 @@ class TestCorruptedWhisperCacheRecovery:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel") as mock_class:
                         mock_class.side_effect = RuntimeError(error_msg)
 
@@ -1445,7 +1445,7 @@ class TestCorruptedWhisperCacheRecovery:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch("jarvis.listening.listener.WhisperModel", side_effect=whisper_model_side_effect) as mock_class:
                         with patch("jarvis.listening.listener.sd") as mock_sd:
                             _mock_input_devices(mock_sd, [{"name": "Test Mic", "max_input_channels": 1}])
@@ -1478,7 +1478,7 @@ class TestWhisperRateLimitRetry:
 
         monkeypatch.setattr(listener, "sys", MagicMock(platform="linux"))
         monkeypatch.setattr(listener, "FASTER_WHISPER_AVAILABLE", True)
-        monkeypatch.setattr(listener, "MLX_WHISPER_AVAILABLE", False)
+        monkeypatch.setattr(listener.whisper_capabilities, "load_mlx_whisper", lambda: None)
         model_factory = MagicMock()
         monkeypatch.setattr(listener, "WhisperModel", model_factory)
         audio = MagicMock()
@@ -1559,7 +1559,7 @@ def _make_listener_for_warmup(
 ):
     """Construct a VoiceListener with enough stubs to exercise warmup only."""
     with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-        with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+        with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
             with patch("jarvis.listening.listener.sd") as mock_sd:
                 _mock_input_devices(mock_sd, [
                     {"name": "Test Mic", "max_input_channels": 1}
@@ -1809,7 +1809,7 @@ class TestWhisperWarmup:
         with patch("jarvis.listening.listener.sys") as mock_sys:
             mock_sys.platform = "linux"
             with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
+                with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=None):
                     with patch(
                         "jarvis.listening.listener.WhisperModel",
                         return_value=mock_whisper_model,
@@ -1875,7 +1875,7 @@ class TestWhisperNoSpeechBackendContract:
             model = SimpleNamespace(transcribe=lambda *args, **kwargs: {
                 "segments": [segment], "language": "fr",
             })
-            monkeypatch.setattr(capture, "mlx_whisper", model, raising=False)
+            monkeypatch.setattr(capture.whisper_capabilities, "load_mlx_whisper", lambda: model)
         else:
             obj.model = SimpleNamespace(transcribe=lambda *args, **kwargs: (
                 iter([SimpleNamespace(**segment)]), SimpleNamespace(language="fr"),
@@ -1981,7 +1981,7 @@ class TestBoundedWhisperCacheRecovery:
             raise RuntimeError(error)
 
         with patch.object(module, "FASTER_WHISPER_AVAILABLE", True), \
-             patch.object(module, "MLX_WHISPER_AVAILABLE", False), \
+             patch.object(module.whisper_capabilities, "load_mlx_whisper", return_value=None), \
              patch.object(module, "_probe_windows_cuda_libraries", return_value=("auto", [])), \
              patch.object(module, "WhisperModel", side_effect=unavailable_model), \
              patch.object(module.VoiceListener, "_start_llm_warmup", return_value=[]), \
@@ -2010,7 +2010,7 @@ class TestBoundedWhisperCacheRecovery:
             raise RuntimeError("Recovery download disconnected")
 
         with patch.object(module, "FASTER_WHISPER_AVAILABLE", True), \
-             patch.object(module, "MLX_WHISPER_AVAILABLE", False), \
+             patch.object(module.whisper_capabilities, "load_mlx_whisper", return_value=None), \
              patch.object(module, "WhisperModel", side_effect=unavailable_model), \
              patch.object(module.VoiceListener, "_start_llm_warmup", return_value=[]), \
              patch.object(module, "sd") as audio:

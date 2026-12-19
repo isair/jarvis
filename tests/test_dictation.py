@@ -418,13 +418,11 @@ class TestTranscription:
         assert result == ""
 
     def test_transcribe_mlx(self):
-        import sys
         import numpy as np
         mock_mlx = MagicMock()
         mock_mlx.transcribe.return_value = {"text": "hello from mlx"}
 
-        # Patch sys.modules so `import mlx_whisper` inside the method resolves
-        with patch.dict(sys.modules, {"mlx_whisper": mock_mlx}):
+        with patch("jarvis.listening.whisper_capabilities.load_mlx_whisper", return_value=mock_mlx):
             engine = _make_engine(
                 whisper_model_ref=lambda: None,
                 whisper_backend_ref=lambda: "mlx",
