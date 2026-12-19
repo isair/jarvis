@@ -964,8 +964,9 @@ class DictationEngine:
         model = self._whisper_model_ref()
         backend = self._whisper_backend_ref()
         if model is None and backend != "mlx":
+            notify_idle = self._abandon_session(token)
             debug_log("whisper model not loaded — dictation skipped", "dictation")
-            if self._abandon_session(token):
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 
@@ -989,9 +990,10 @@ class DictationEngine:
         try:
             stream_kwargs = resolve_input_device(sd, self._voice_device)
         except Exception as exc:
+            notify_idle = self._abandon_session(token)
             print(f'  ❌ Dictation microphone unavailable: {exc}', flush=True)
             debug_log(f'failed to select dictation microphone: {exc}', 'dictation')
-            if self._abandon_session(token):
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 
@@ -1014,8 +1016,9 @@ class DictationEngine:
                 f'(resamples to {self._target_sample_rate} Hz)', 'dictation',
             )
         except Exception as exc:
+            notify_idle = self._abandon_session(token)
             debug_log(f"failed to open dictation audio stream: {exc}", "dictation")
-            if self._abandon_session(token):
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 
@@ -1034,10 +1037,11 @@ class DictationEngine:
             with portaudio_lock:
                 stream.start()
         except Exception as exc:
+            notify_idle = self._abandon_session(token)
             debug_log(f"failed to start dictation audio stream: {exc}", "dictation")
-            start_result.set_result(False)
             _close_stream(stream)
-            if self._abandon_session(token):
+            start_result.set_result(False)
+            if notify_idle:
                 self._notify_session(token, 'idle')
             return
 

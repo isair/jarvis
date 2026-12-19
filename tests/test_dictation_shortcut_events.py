@@ -578,3 +578,57 @@ def test_failed_capture_audio_cannot_be_pasted(timed_shortcut, monkeypatch, rele
     jobs.popleft()()
     assert pastes == []
     assert engine.history.get_all() == []
+
+
+def test_failed_tap_is_retired_before_stream_cleanup(timed_shortcut, monkeypatch):
+    from jarvis.dictation import dictation_engine
+
+    engine, keyboard, clock, tap = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+    starting, fail_start, closing, finish_close = Event(), Event(), Event(), Event()
+
+    class Stream:
+        def start(self):
+            starting.set()
+            assert fail_start.wait(5), 'Failed startup was not released'
+            raise OSError('Owned stream failed to start')
+
+        def stop(self):
+            pass
+
+        def close(self):
+            closing.set()
+            assert finish_close.wait(5), 'Failed stream close was not released'
+
+    with monkeypatch.context() as m:
+        m.setattr(dictation_engine, 'open_input_stream',
+                  lambda *args, **kwargs: (Stream(), engine._target_sample_rate, 1))
+        listener.on_press(trigger)
+        worker = Thread(target=engine._begin_recording, args=(engine._session,), daemon=True)
+        worker.start()
+        try:
+            assert starting.wait(5), 'Capture did not enter stream startup'
+            clock['steady'] += 0.05
+            listener.on_release(trigger)
+            fail_start.set()
+            assert closing.wait(5), 'Failed capture did not reach stream cleanup'
+
+            clock['steady'] += 0.05
+            listener.on_press(trigger)
+            clock['steady'] += 0.05
+            listener.on_release(trigger)
+            assert not engine.is_recording
+        finally:
+            fail_start.set()
+            finish_close.set()
+            worker.join(5)
+            assert not worker.is_alive()
+
+    clock['steady'] += 0.05
+    tap()
+    assert engine.is_recording
+    listener.on_press(trigger)
+    assert not engine.is_recording
