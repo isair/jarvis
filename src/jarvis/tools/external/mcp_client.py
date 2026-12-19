@@ -1,20 +1,61 @@
 from __future__ import annotations
 
-import asyncio
 import os
 import shutil
+import time
 from typing import Any, Dict, Optional, List
 from contextlib import asynccontextmanager
 
 from jarvis.debug import debug_log
 
+from anyio import fail_after
 from mcp import ClientSession  # type: ignore
 from mcp.client.stdio import stdio_client, StdioServerParameters  # type: ignore
+from pydantic import ValidationError
 
 
 import glob as _glob
 import shlex as _shlex
 import sys as _sys
+
+
+async def _list_tool_pages(session: ClientSession, *, deadline: float) -> Any:
+    """Collect the complete catalogue within a single monotonic deadline."""
+    def remaining_time() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return remaining
+
+    async def fetch_page(cursor: str | None = None):
+        remaining_time()
+        try:
+            page = await session.list_tools() if cursor is None else await session.list_tools(cursor=cursor)
+        except ValidationError:
+            page = None
+        # Report the deadline or invalid page outside the SDK validation traceback.
+        remaining_time()
+        if page is None:
+            raise RuntimeError("MCP tool discovery received an invalid page")
+        return page
+
+    with fail_after(remaining_time()):
+        first = await fetch_page()
+        cursor = getattr(first, "nextCursor", None)
+        if cursor is None:
+            return first
+
+        tools = list(first.tools)
+        seen_cursors: set[str] = set()
+        while cursor is not None:
+            if cursor in seen_cursors:
+                raise RuntimeError("MCP tool discovery received a repeated pagination cursor")
+            seen_cursors.add(cursor)
+            page = await fetch_page(cursor)
+            tools.extend(page.tools)
+            cursor = page.nextCursor
+        remaining_time()
+        return first.model_copy(update={"tools": tools, "nextCursor": None})
 
 
 class MCPServerSessionError(RuntimeError):
@@ -211,21 +252,30 @@ class MCPClient:
                     pass
 
     async def list_tools_async(self, server_name: str) -> List[Dict[str, Any]]:
+        from .mcp_runtime import _resolve_invoke_timeout
+
+        discovery_timeout = None
         async with self._session(server_name) as session:
-            tools_result = await session.list_tools()
-            # Extract tools from the ListToolsResult object
-            tools_list = getattr(tools_result, "tools", tools_result) if hasattr(tools_result, "tools") else tools_result
-            
-            result = []
-            for t in tools_list:
-                # Handle Tool objects with attributes
-                tool_info = {
-                    "name": getattr(t, "name", None),
-                    "description": getattr(t, "description", None),
-                    "inputSchema": getattr(t, "inputSchema", None),
-                }
-                result.append(tool_info)
-            return result
+            timeout = _resolve_invoke_timeout(self.server_configs[server_name])
+            try:
+                tools_result = await _list_tool_pages(session, deadline=time.monotonic() + timeout)
+            except TimeoutError as error:
+                # Close the SDK task groups before reporting the discovery timeout.
+                discovery_timeout = error
+        if discovery_timeout is not None:
+            raise discovery_timeout
+
+        tools_list = getattr(tools_result, "tools", tools_result)
+
+        result = []
+        for t in tools_list:
+            tool_info = {
+                "name": getattr(t, "name", None),
+                "description": getattr(t, "description", None),
+                "inputSchema": getattr(t, "inputSchema", None),
+            }
+            result.append(tool_info)
+        return result
 
     async def invoke_tool_async(self, server_name: str, tool_name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         async with self._session(server_name) as session:

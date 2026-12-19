@@ -33,7 +33,7 @@ fetchers) can opt in to free their subprocess between bursts of use.
 Optional invoke timeout
 ------------------------
 A server config may set ``timeout_sec`` to bound how long a single
-``call_tool`` or ``list_tools`` round trip waits, overriding
+``call_tool`` round trip or tool discovery waits, overriding
 ``_DEFAULT_INVOKE_TIMEOUT_SEC``. Servers whose tools legitimately run
 long (e.g. delegating a task to an external CLI agent) should raise
 this; a bare ``concurrent.futures.TimeoutError`` propagates on expiry.
@@ -50,7 +50,7 @@ from typing import Any, Dict, Optional
 
 from ...debug import debug_log
 from . import mcp_client as _mcp_client_module
-from .mcp_client import MCPClient
+from .mcp_client import MCPClient, _list_tool_pages
 
 _DEFAULT_INVOKE_TIMEOUT_SEC = 120.0
 _SETUP_TIMEOUT_SEC = 30.0
@@ -218,7 +218,7 @@ class _PersistentMCPRuntime:
         startup cost of spawning the server twice (once for discovery,
         once for the first invocation).
 
-        ``timeout`` bounds the ``list_tools`` round trip (not setup). When
+        ``timeout`` bounds tool discovery across pages (not setup). When
         not given, it is read from ``server_cfg``'s ``timeout_sec``
         (falling back to ``_DEFAULT_INVOKE_TIMEOUT_SEC``), mirroring the
         same override behaviour as ``invoke()`` — a server whose
@@ -449,7 +449,7 @@ class _ServerWorker:
                                     tool_name, arguments or {}
                                 )
                             elif kind == "list":
-                                res = await session.list_tools()
+                                res = await _list_tool_pages(session, deadline=payload)
                             else:
                                 raise ValueError(
                                     f"Unknown worker command kind: {kind!r}"
@@ -519,7 +519,7 @@ class _ServerWorker:
 
     def list_tools(self, timeout: float) -> Any:
         """Submit a ``list_tools`` request through the persistent session."""
-        return self._submit(("list", None), timeout)
+        return self._submit(("list", time.monotonic() + timeout), timeout)
 
     def _submit(self, cmd: Any, timeout: float) -> Any:
         if not self.alive:
@@ -550,7 +550,11 @@ class _ServerWorker:
                 f"MCP server '{self._server_name}' event loop is unavailable"
             ) from error
         try:
-            return fut.result(timeout=timeout)
+            remaining = max(0, payload - time.monotonic()) if kind == "list" else timeout
+            result = fut.result(timeout=remaining)
+            if kind == "list" and time.monotonic() >= payload:
+                raise concurrent.futures.TimeoutError
+            return result
         except concurrent.futures.TimeoutError:
             # A stopped loop may never run scheduled admission. A retired
             # worker still signals session loss rather than a tool timeout.
