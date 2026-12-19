@@ -74,10 +74,10 @@ def test_released_store_does_not_hide_a_replaced_database(tmp_path, make_store):
     assert replacement.search([1., 0.]) == []
 
 
-def test_python_in_memory_databases_are_independent():
-    first = vector_store.get_python_vector_store(':memory:')
+def test_in_memory_databases_are_independent(make_store):
+    first = make_store(':memory:')
     first.add_vector(1, [1., 0.])
-    second = vector_store.get_python_vector_store(':memory:')
+    second = make_store(':memory:')
     assert second.search([1., 0.]) == []
     assert first.search([1., 0.])[0] == pytest.approx((1, 0.))
 
