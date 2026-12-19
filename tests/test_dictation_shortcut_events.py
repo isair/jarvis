@@ -517,7 +517,8 @@ def test_late_capture_failure_invalidates_only_its_pending_tap(
     assert not engine.is_recording
 
 
-def test_failed_capture_audio_cannot_be_pasted_by_the_next_shortcut(timed_shortcut, monkeypatch):
+@pytest.mark.parametrize('release_during_start', [False, True])
+def test_failed_capture_audio_cannot_be_pasted(timed_shortcut, monkeypatch, release_during_start):
     from collections import deque
 
     import numpy as np
@@ -544,6 +545,9 @@ def test_failed_capture_audio_cannot_be_pasted_by_the_next_shortcut(timed_shortc
             def start(self):
                 samples = np.full(engine._target_sample_rate, 0.25, dtype=np.float32)
                 callback(samples, len(samples), None, None)
+                if release_during_start:
+                    clock['steady'] += 0.05
+                    listener.on_release(trigger)
                 raise OSError('Owned stream stops during startup')
 
             def stop(self):
@@ -562,7 +566,10 @@ def test_failed_capture_audio_cannot_be_pasted_by_the_next_shortcut(timed_shortc
     listener.on_press(trigger)
     jobs.popleft()()
     assert not engine.is_recording
-    listener.on_release(trigger)
+    if release_during_start:
+        jobs.popleft()()  # Finalise the release that arrived during startup.
+    else:
+        listener.on_release(trigger)
 
     listener.on_press(trigger)
     clock['steady'] += 0.05

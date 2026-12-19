@@ -8,6 +8,7 @@ profiles, or TTS). Uses a shared Whisper model reference to avoid double memory.
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import Future
 from functools import partial
 import io
 import math
@@ -671,6 +672,7 @@ class DictationEngine:
         self._hands_free = False  # True when in continuous (double-tap) mode
         self._audio_frames: list = []
         self._stream: Optional[Any] = None
+        self._stream_start_result: Optional[Future[bool]] = None
         self._listener: Optional[Any] = None
         self._listener_generation = 0
         self._pressed_modifiers: set = set()
@@ -935,6 +937,7 @@ class DictationEngine:
             self._recording = False
             self._hands_free = False
             self._audio_frames = []
+            self._stream_start_result = None
             return True
 
     def _notify_session(self, token: int, phase: str) -> None:
@@ -1016,10 +1019,12 @@ class DictationEngine:
                 self._notify_session(token, 'idle')
             return
 
+        start_result: Future[bool] = Future()
         with self._lock:
             current = self._session == token and self._recording
             if current:
                 self._stream_sample_rate = stream_sample_rate
+                self._stream_start_result = start_result
         if not current:
             debug_log("dictation session superseded before stream start", "dictation")
             _close_stream(stream)
@@ -1030,6 +1035,7 @@ class DictationEngine:
                 stream.start()
         except Exception as exc:
             debug_log(f"failed to start dictation audio stream: {exc}", "dictation")
+            start_result.set_result(False)
             _close_stream(stream)
             if self._abandon_session(token):
                 self._notify_session(token, 'idle')
@@ -1046,6 +1052,7 @@ class DictationEngine:
         if stream is not None:
             debug_log("dictation session superseded before stream opened — closing", "dictation")
             _close_stream(stream)
+        start_result.set_result(True)
 
     def _audio_callback(self, token: int, indata, frames, time_info, status) -> None:
         """Accept audio only for the active recording that opened this stream."""
@@ -1074,6 +1081,8 @@ class DictationEngine:
             self._hands_free = False
             stream = self._stream
             self._stream = None
+            start_result = self._stream_start_result
+            self._stream_start_result = None
             audio_frames = self._audio_frames
             self._audio_frames = []
             start_time = self._record_start_time
@@ -1087,11 +1096,20 @@ class DictationEngine:
             self._notify_session(token, 'idle')
             return
 
-        threading.Thread(
-            target=self._finalise_and_transcribe,
-            args=(stream, audio_frames, start_time, stream_sample_rate, token),
-            daemon=True,
-        ).start()
+        def finalise(result: Optional[Future[bool]] = None) -> None:
+            frames = audio_frames if result is None or result.result() else []
+            threading.Thread(
+                target=self._finalise_and_transcribe,
+                args=(stream, frames, start_time, stream_sample_rate, token),
+                daemon=True,
+            ).start()
+
+        # A callback can deliver audio before native startup returns.
+        # Let that startup settle its own release without waiting on the key hook.
+        if audio_frames and stream is None and start_result is not None:
+            start_result.add_done_callback(finalise)
+        else:
+            finalise()
 
     def _finalise_and_transcribe(
         self,

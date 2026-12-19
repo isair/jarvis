@@ -70,10 +70,12 @@ input has been accepted and is being processed.
 Tap windows and recording elapsed times use a monotonic clock. The tap duration
 is measured between the hotkey press and release, independently of when the
 capture worker starts. A current session's startup failure clears pending tap
-history, ends that recording and discards its buffered audio. If another press
-has started, a late failure retires only the tap from the failed capture while
-that tap is still pending. The second release commits the hands-free gesture.
-Its recording remains under the second session's ownership.
+history and ends that recording. Audio received during stream startup is
+transcribed only if startup succeeds, including when the hotkey was already
+released. If another press has started, a late failure retires only the tap
+from the failed capture while that tap is still pending. The second release
+commits the hands-free gesture. Its recording remains under the second
+session's ownership.
 System-clock adjustments do not enter or cancel hands-free mode. Saved history
 timestamps remain wall-clock dates.
 
