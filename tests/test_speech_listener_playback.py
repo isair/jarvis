@@ -44,6 +44,7 @@ def test_cancelled_unplayed_speech_cannot_replace_echo_history(playback):
 @pytest.mark.parametrize('result', ['answer', 'error', 'empty', 'disabled', 'failed-synthesis'])
 def test_voice_dispatch_retains_thinking_until_delivery_or_terminal_failure(playback, monkeypatch, result):
     listener, engine = playback
+    listener.cfg.hot_window_enabled = False
     from jarvis.reply import engine as reply
     def respond(*args, **kwargs):
         if result == 'error':
@@ -93,21 +94,27 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     listener, engine = playback
     window = listener.state_manager
     timers = []
+    now = 100.0
 
-    def defer_timer(_delay, callback):
-        timer = Timer(0, callback)
+    def defer_timer(delay, callback):
+        timer = Timer(delay, callback)
         timer.start = lambda: timers.append(timer)
         return timer
 
     monkeypatch.setattr(state_manager, 'threading', SimpleNamespace(Timer=defer_timer))
+    monkeypatch.setattr(state_manager, 'time', SimpleNamespace(time=lambda: now))
 
     playback_admission = []
 
     def observe_start(request, duration):
         listener.on_playback_started(request, duration)
-        playback_admission.append(window.was_speech_during_hot_window(0))
+        playback_admission.append(('start', window.was_speech_during_hot_window(0)))
 
-    engine.set_playback_callbacks(observe_start, listener.on_playback_finished)
+    def observe_finish(request, outcome):
+        playback_admission.append(('finish', window.was_speech_during_hot_window(0)))
+        listener.on_playback_finished(request, outcome)
+
+    engine.set_playback_callbacks(observe_start, observe_finish)
 
     def respond(*args, **kwargs):
         if outcome == 'error':
@@ -129,20 +136,29 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
         requests[0].cancel()
     engine._run()
     state = activity.get_jarvis_state()
-    assert not any(playback_admission)
+    assert all(not admitted for _, admitted in playback_admission), playback_admission
     assert not window.is_hot_window_active()
     assert state.state is activity.JarvisState.IDLE
     assert window.was_speech_during_hot_window(0) is (outcome == 'completed')
 
     if outcome == 'completed':
-        assert playback_admission
-        timers.pop(0).run()
+        assert playback_admission == [('start', False), ('finish', False)]
+        activation, = timers
+        timers.clear()
+        assert activation.interval == pytest.approx(window.echo_tolerance)
+        now += activation.interval
+        activation.run()
         assert window.is_hot_window_active()
         assert state.state is activity.JarvisState.LISTENING
 
-        timers.pop(0).run()
+        expiry, = timers
+        timers.clear()
+        assert expiry.interval == pytest.approx(window.hot_window_seconds)
+        now += expiry.interval
+        expiry.run()
         assert not window.is_hot_window_active()
         assert state.state is activity.JarvisState.IDLE
+    assert not timers
 
 
 def test_rejected_acknowledgement_releases_presence_without_a_thinking_tune(playback):
