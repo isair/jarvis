@@ -74,6 +74,11 @@ def _download_error_category(error: Exception) -> str:
         TimeoutError as UrllibTimeoutError,
     )
 
+    try:
+        from huggingface_hub.utils import httpx as hub_http
+    except ImportError:
+        import httpx as hub_http
+
     seen = set()
     errors = []
     pending = [error]
@@ -108,6 +113,8 @@ def _download_error_category(error: Exception) -> str:
     network_errors = (
         RequestConnectionError, Timeout, NewConnectionError, ProtocolError,
         UrllibSSLError, UrllibTimeoutError, ssl.SSLError, TimeoutError,
+        hub_http.NetworkError, hub_http.ProxyError, hub_http.RemoteProtocolError,
+        hub_http.TimeoutException,
     )
     network_codes = {errno.ETIMEDOUT, errno.ECONNRESET, errno.ECONNREFUSED,
                      errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ECONNABORTED}
@@ -146,12 +153,18 @@ def _download_worker(connection, model_name: str) -> None:
 
         try:
             path = download_model(model_name)
-        except (HfHubHTTPError, ConnectionError) as error:
+        except Exception as error:
+            if (not isinstance(error, (HfHubHTTPError, ConnectionError))
+                    and _download_error_category(error) not in ('network', 'certificate', 'rate_limit')):
+                raise
             debug_log(f"Whisper download {type(error).__name__}, checking local cache", "voice")
             try:
                 path = download_model(model_name, local_files_only=True)
-            except Exception as cache_error:
-                raise error from cache_error
+            except Exception:
+                path = None
+            if path is None:
+                # Preserve the original transport exception and its causes.
+                raise
         if detail := _faster_whisper_file_error(path):
             connection.send(('error', 'incomplete_download', detail))
             return

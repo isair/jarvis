@@ -762,3 +762,72 @@ def test_terminal_download_failure_explains_retained_cache_and_recovery(monkeypa
     assert 'resume' in output
     if category == 'timeout':
         assert 'smaller' in output and 'settings' in output
+
+
+@pytest.mark.parametrize('error_type', ['ConnectError', 'ReadTimeout', 'ProxyError', 'RemoteProtocolError'])
+@pytest.mark.parametrize('complete_cache', [True, False])
+def test_httpx_transport_failure_uses_cached_snapshot_or_reports_network(
+    tmp_path, monkeypatch, error_type, complete_cache,
+):
+    import faster_whisper.utils
+    try:
+        from huggingface_hub.utils import httpx
+    except ImportError:
+        import httpx
+    from huggingface_hub.utils import LocalEntryNotFoundError
+
+    snapshot = complete_model(tmp_path / 'owned-snapshot')
+    observed = []
+
+    def download(*_args, local_files_only=False, **_kwargs):
+        observed.append(local_files_only)
+        if not local_files_only:
+            raise getattr(httpx, error_type)(f'Synthetic transport detail {tmp_path}')
+        if not complete_cache:
+            raise LocalEntryNotFoundError('No model is cached')
+        return str(snapshot)
+
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', download)
+    result = MagicMock()
+
+    model_download._download_worker(result, 'small')
+
+    assert observed == [False, True]
+    assert result.send.call_args.args[0] == (
+        ('ready', str(snapshot), '') if complete_cache else ('error', 'network', error_type)
+    )
+
+
+@pytest.mark.parametrize('explicit_cause', [True, False])
+def test_httpx_certificate_failure_retains_original_cause_when_cache_is_missing(
+    tmp_path, monkeypatch, explicit_cause,
+):
+    import ssl
+
+    import faster_whisper.utils
+    try:
+        from huggingface_hub.utils import httpx
+    except ImportError:
+        import httpx
+    from huggingface_hub.utils import LocalEntryNotFoundError
+
+    observed = []
+
+    def download(*_args, local_files_only=False, **_kwargs):
+        observed.append(local_files_only)
+        if local_files_only:
+            raise LocalEntryNotFoundError('No model is cached')
+        try:
+            raise ssl.SSLCertVerificationError(1, f'Synthetic certificate failure at {tmp_path}')
+        except ssl.SSLCertVerificationError as certificate:
+            if explicit_cause:
+                raise httpx.ConnectError('The TLS connection failed') from certificate
+            raise httpx.ConnectError('The TLS connection failed')
+
+    monkeypatch.setattr(faster_whisper.utils, 'download_model', download)
+    result = MagicMock()
+
+    model_download._download_worker(result, 'small')
+
+    assert observed == [False, True]
+    assert result.send.call_args.args[0] == ('error', 'certificate', 'ConnectError')
