@@ -32,6 +32,8 @@ _CALLER_TO_CONTEXT: dict[str, str] = {
     # main chat loop uses chat_with_messages
     "run_reply_engine": "main_chat_turn",
     "chat_with_messages": "main_chat_turn",
+    # Written replies and timer announcements can select a language before rendering.
+    "_render_request_text": "reply_language_selection",
     # Completed reply or announcement rendering, shared by all delivery modes.
     "_render": "reply_rendering",
     # intent judge (calls via internal helper)

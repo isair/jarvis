@@ -9,7 +9,7 @@ from jarvis import llm
 from jarvis.llm.factory import get_llm_backend
 from jarvis.llm.ollama import OllamaBackend
 from jarvis.llm.openai_compatible import OpenAICompatibleBackend
-from jarvis.reply.delivery import render_english_speech
+from jarvis.reply.delivery import render_english_speech, render_timer_announcement, render_written_reply
 from jarvis.tools.registry import BUILTIN_TOOLS
 from jarvis.tools.selection import ToolSelectionStrategy, select_tools
 from tests.performance.timing_recorder import TimingRecorder
@@ -145,6 +145,21 @@ def test_actual_spoken_renderer_records_its_own_context(monkeypatch, mock_config
     with TimingRecorder() as recorder:
         assert render_english_speech(mock_config, 'Hello.') == 'Hello there.'
     assert [(call.context, call.outcome) for call in recorder.calls] == [('reply_rendering', 'response')]
+
+
+@pytest.mark.parametrize('render', [render_written_reply, render_timer_announcement])
+def test_delivery_records_language_selection_separately_from_translation(monkeypatch, mock_config, render):
+    mock_config.llm_provider = 'ollama'
+    responses = iter(['tr', 'Çay hazır.'])
+    monkeypatch.setattr(OllamaBackend, 'direct', lambda *args, **kwargs: next(responses))
+
+    with TimingRecorder() as recorder:
+        assert render(mock_config, 'Çay hazır mı?', 'Tea is ready.') == 'Çay hazır.'
+
+    contexts = recorder.to_dict()['contexts']
+    assert set(contexts) == {'reply_language_selection', 'reply_rendering'}
+    assert contexts['reply_language_selection']['outcomes'] == {'response': 1}
+    assert contexts['reply_rendering']['outcomes'] == {'response': 1}
 
 
 def test_nested_recorders_restore_outer_measurement(monkeypatch):
