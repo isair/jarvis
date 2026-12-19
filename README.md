@@ -196,6 +196,9 @@ Select the headset's microphone/input profile in Settings, not its playback devi
 
 Settings shows each microphone's audio API so you can distinguish same-named inputs. Check that the selected microphone works in your system's recorder. When reporting a problem, include the selected device, Capture format and Input signal lines from Logs after trying a spoken request. These show signal levels and counts without recording audio; enable voice debug for continuous diagnostics.
 
+If Logs transcribes your request with a different spelling of the wake word,
+[add the spelling as a wake alias](docs/CONFIGURATION.md#wake-word-appears-differently-in-logs).
+
 </details>
 
 <details>
