@@ -329,6 +329,8 @@ def test_failed_piper_download_interrupts_desktop_progress(
     try:
         engine.start()
         messages = capsys.readouterr().err.splitlines()
+        marker = 'Download failed:' if failure == 'transport' else 'Download error:'
+        assert any(marker in line for line in messages)
         for line in messages:
             stream.write(line + '\n')
         stream.flush()
