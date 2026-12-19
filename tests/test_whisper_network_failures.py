@@ -69,3 +69,28 @@ def test_network_failure_explains_safe_recovery_and_retains_cache(monkeypatch, t
     assert all(action in output for action in actions)
     assert 'cached files' in output and 'kept' in output
     assert 'disable' not in output
+
+
+def test_worker_keeps_wrapped_connection_reset_when_offline_cache_misses(monkeypatch):
+    from huggingface_hub.utils import LocalEntryNotFoundError
+
+    lookups = []
+
+    def download_model(_model, *, local_files_only=False):
+        lookups.append(local_files_only)
+        if local_files_only:
+            raise LocalEntryNotFoundError('No cached snapshot')
+        reset = ConnectionResetError(errno.ECONNRESET, 'Private connection detail')
+        try:
+            raise requests.ConnectionError(ProtocolError('Model lookup interrupted', reset))
+        except requests.ConnectionError as error:
+            raise LocalEntryNotFoundError('Online snapshot unavailable') from error
+
+    monkeypatch.setattr('faster_whisper.utils.download_model', download_model)
+    messages = []
+    connection = SimpleNamespace(send=messages.append, close=lambda: None)
+
+    model_download._download_worker(connection, 'medium.en')
+
+    assert lookups == [False, True]
+    assert messages == [('error', 'network', 'LocalEntryNotFoundError')]

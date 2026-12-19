@@ -59,7 +59,10 @@ def _faster_whisper_file_error(path: str) -> str | None:
 
 
 def _download_error_category(error: Exception) -> str:
-    """Classify structured failures through the Hub's nested cache errors."""
+    """Classify failures through the Hub's nested cache errors."""
+    if isinstance(error, ModelDownloadError):
+        return error.category
+
     import errno
     import ssl
 
@@ -70,6 +73,11 @@ def _download_error_category(error: Exception) -> str:
         NewConnectionError, ProtocolError, SSLError as UrllibSSLError,
         TimeoutError as UrllibTimeoutError,
     )
+
+    try:
+        from huggingface_hub.utils import httpx as hub_http
+    except ImportError:
+        import httpx as hub_http
 
     seen = set()
     errors = []
@@ -85,8 +93,8 @@ def _download_error_category(error: Exception) -> str:
             current.__cause__, current.__context__, getattr(current, 'reason', None),
             *current.args,
         ) if isinstance(item, BaseException))
-    if any(getattr(getattr(item, 'response', None), 'status_code', None) == 429
-           for item in errors):
+    statuses = [getattr(getattr(item, 'response', None), 'status_code', None) for item in errors]
+    if 429 in statuses:
         return 'rate_limit'
     filesystem_errors = [item for item in errors if isinstance(item, OSError)
                          and not isinstance(item, (ssl.SSLError, RequestException))]
@@ -105,13 +113,35 @@ def _download_error_category(error: Exception) -> str:
     network_errors = (
         RequestConnectionError, Timeout, NewConnectionError, ProtocolError,
         UrllibSSLError, UrllibTimeoutError, ssl.SSLError, TimeoutError,
+        hub_http.NetworkError, hub_http.ProxyError, hub_http.RemoteProtocolError,
+        hub_http.TimeoutException,
     )
     network_codes = {errno.ETIMEDOUT, errno.ECONNRESET, errno.ECONNREFUSED,
                      errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ECONNABORTED}
     if (any(isinstance(item, network_errors) for item in errors)
             or any(item.errno in network_codes for item in filesystem_errors)):
         return 'network'
+
+    # Older adapters and Xet may supply the HTTP status only as text.
+    for item, status in zip(errors, statuses):
+        if status is not None:
+            continue
+        message = str(item).lstrip().casefold()
+        if message == 'http 429' or message.startswith((
+            '429 too many requests', '429 client error: too many requests',
+            'http 429 ', 'http 429:',
+        )):
+            return 'rate_limit'
+        description = message.partition(', domain:')[0]
+        if (description.startswith('data processing error: cas service error')
+                and 'http status client error (429 too many requests)' in description):
+            return 'rate_limit'
     return 'download'
+
+
+def is_whisper_rate_limited(error: Exception) -> bool:
+    """Recognise a classified or explicit Hub HTTP 429 failure."""
+    return _download_error_category(error) == 'rate_limit'
 
 
 def _download_worker(connection, model_name: str) -> None:
@@ -123,19 +153,24 @@ def _download_worker(connection, model_name: str) -> None:
 
         try:
             path = download_model(model_name)
-        except (HfHubHTTPError, ConnectionError) as error:
+        except Exception as error:
+            if (not isinstance(error, (HfHubHTTPError, ConnectionError))
+                    and _download_error_category(error) not in ('network', 'certificate', 'rate_limit')):
+                raise
             debug_log(f"Whisper download {type(error).__name__}, checking local cache", "voice")
             try:
                 path = download_model(model_name, local_files_only=True)
-            except Exception as cache_error:
-                raise error from cache_error
+            except Exception:
+                path = None
+            if path is None:
+                # Preserve the original transport exception and its causes.
+                raise
         if detail := _faster_whisper_file_error(path):
             connection.send(('error', 'incomplete_download', detail))
             return
         connection.send(('ready', path, ''))
     except Exception as error:
-        category = (error.category if isinstance(error, ModelDownloadError)
-                    else _download_error_category(error))
+        category = _download_error_category(error)
         detail = 'HTTP 429' if category == 'rate_limit' else type(error).__name__
         connection.send(('error', category, detail))
     finally:
