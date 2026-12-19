@@ -3,6 +3,7 @@
 import builtins
 import importlib
 import json
+import sys
 
 import pytest
 from requests import Response
@@ -280,6 +281,7 @@ def test_spoken_benchmark_reports_time_to_a_non_silent_buffer(benchmark, spoken_
     assert str(voice.parent) not in report
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason="Windows cannot create a literal ':memory:' filename")
 def test_spoken_benchmark_ignores_a_graph_in_the_callers_directory(
     benchmark, spoken_voice, monkeypatch, tmp_path,
 ):
