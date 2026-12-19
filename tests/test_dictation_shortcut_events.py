@@ -465,3 +465,109 @@ def test_stop_serialises_with_an_in_flight_listener_event(
     assert not worker.is_alive() and not stopper.is_alive()
     assert not errors
     assert not engine.is_recording
+
+
+@pytest.mark.parametrize('failure_arrives', ['during_second_press', 'after_double_tap', 'after_new_pending_tap'])
+def test_late_capture_failure_invalidates_only_its_pending_tap(
+        timed_shortcut, monkeypatch, failure_arrives):
+    from jarvis.dictation import dictation_engine
+
+    engine, keyboard, clock, tap = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+    open_successfully = dictation_engine.open_input_stream
+
+    def interleave_next_gesture(*args, **kwargs):
+        clock['steady'] += 0.05
+        listener.on_release(trigger)
+        assert not engine.is_recording
+        monkeypatch.setattr(dictation_engine, 'open_input_stream', open_successfully)
+        if failure_arrives == 'after_new_pending_tap':
+            clock['steady'] += 1.0
+            tap()
+            assert not engine.is_recording
+        else:
+            clock['steady'] += 0.05
+            listener.on_press(trigger)
+            engine._begin_recording(engine._session)
+            if failure_arrives == 'after_double_tap':
+                clock['steady'] += 0.05
+                listener.on_release(trigger)
+                assert engine.is_recording
+        raise OSError('First owned capture failed to open')
+
+    monkeypatch.setattr(dictation_engine, 'open_input_stream', interleave_next_gesture)
+    listener.on_press(trigger)
+    engine._begin_recording(engine._session)
+
+    if failure_arrives == 'during_second_press':
+        assert engine.is_recording
+        clock['steady'] += 0.05
+        listener.on_release(trigger)
+        assert not engine.is_recording
+        clock['steady'] += 0.05
+        tap()
+    elif failure_arrives == 'after_new_pending_tap':
+        clock['steady'] += 0.05
+        tap()
+    assert engine.is_recording
+    listener.on_press(trigger)
+    assert not engine.is_recording
+
+
+def test_failed_capture_audio_cannot_be_pasted_by_the_next_shortcut(timed_shortcut, monkeypatch):
+    from collections import deque
+
+    import numpy as np
+
+    from jarvis.dictation import dictation_engine
+
+    engine, keyboard, clock, _ = timed_shortcut
+    listener = engine._listener
+    trigger = keyboard.KeyCode(char='d')
+    listener.on_press(keyboard.Key.ctrl_l)
+    listener.on_press(keyboard.Key.shift_l)
+    jobs = deque()
+    pastes = []
+
+    class DeferredWorker:
+        def __init__(self, *, target, args, daemon):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            jobs.append(self.run)
+
+    def open_then_fail(*args, callback, **kwargs):
+        class Stream:
+            def start(self):
+                samples = np.full(engine._target_sample_rate, 0.25, dtype=np.float32)
+                callback(samples, len(samples), None, None)
+                raise OSError('Owned stream stops during startup')
+
+            def stop(self):
+                pass
+
+            def close(self):
+                pass
+
+        return Stream(), engine._target_sample_rate, 1
+
+    monkeypatch.setattr(dictation_engine.threading, 'Thread', DeferredWorker)
+    monkeypatch.setattr(dictation_engine, 'open_input_stream', open_then_fail)
+    monkeypatch.setattr(dictation_engine, '_clipboard_paste', pastes.append)
+    monkeypatch.setattr(engine, '_transcribe', lambda audio: 'owned audio from failed startup')
+
+    listener.on_press(trigger)
+    jobs.popleft()()
+    assert not engine.is_recording
+    listener.on_release(trigger)
+
+    listener.on_press(trigger)
+    clock['steady'] += 0.05
+    listener.on_release(trigger)
+    jobs.pop()()  # Finalise this release before its capture worker gets a turn.
+    jobs.popleft()()
+    assert pastes == []
+    assert engine.history.get_all() == []

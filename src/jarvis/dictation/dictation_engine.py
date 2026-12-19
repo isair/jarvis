@@ -686,7 +686,7 @@ class DictationEngine:
         self._session = 0
 
         # Double-tap detection for hands-free mode
-        self._last_hotkey_release_time: Optional[float] = None
+        self._pending_tap: Optional[tuple[int, float]] = None  # session, release time
         self._double_tap_window: float = 0.4  # seconds
 
         # Suppress recording activation during clipboard paste (the pynput
@@ -734,7 +734,7 @@ class DictationEngine:
             self._listener_generation += 1
             generation = self._listener_generation
             self._pressed_modifiers.clear()
-            self._last_hotkey_release_time = None
+            self._pending_tap = None
             self._stopped = False
 
         self._listener = _create_keyboard_listener(
@@ -753,7 +753,7 @@ class DictationEngine:
                 self._session += 1
                 self._listener_generation += 1
             self._pressed_modifiers.clear()
-            self._last_hotkey_release_time = None
+            self._pending_tap = None
             token = self._session
         self._stop_recording(discard=True)
         with self._lock:
@@ -884,17 +884,17 @@ class DictationEngine:
                 now = time.monotonic()
                 hold_duration = now - self._record_start_time
                 if hold_duration < self._double_tap_window:
-                    last_release = self._last_hotkey_release_time
-                    if last_release is not None and now - last_release < self._double_tap_window:
+                    pending_tap = self._pending_tap
+                    if pending_tap is not None and now - pending_tap[1] < self._double_tap_window:
                         # Double-tap detected → switch to hands-free
                         self._hands_free = True
                         debug_log("hands-free mode activated (double-tap)", "dictation")
-                        self._last_hotkey_release_time = None
+                        self._pending_tap = None
                         return
                     # First quick tap — stop recording but remember the time
-                    self._last_hotkey_release_time = now
+                    self._pending_tap = (self._session, now)
                 else:
-                    self._last_hotkey_release_time = None
+                    self._pending_tap = None
                 self._stop_recording()
 
     # ------------------------------------------------------------------
@@ -920,19 +920,21 @@ class DictationEngine:
         ).start()
 
     def _abandon_session(self, token: int) -> bool:
-        """Clear a failed session's gesture while *token* is still current.
+        """Retire a failed capture and any pending tap it owns.
 
         Return True when this worker also ends active capture and owns the
         end callback.
         """
         with self._lock:
-            if self._session != token:
-                return False
-            self._last_hotkey_release_time = None
-            if not self._recording:
+            if self._session == token or (
+                self._pending_tap is not None and self._pending_tap[0] == token
+            ):
+                self._pending_tap = None
+            if self._session != token or not self._recording:
                 return False
             self._recording = False
             self._hands_free = False
+            self._audio_frames = []
             return True
 
     def _notify_session(self, token: int, phase: str) -> None:
