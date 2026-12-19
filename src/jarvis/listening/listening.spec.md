@@ -290,7 +290,11 @@ After TTS finishes, allow wake-word-free follow-up.
 scheduled window. Cancelled or superseded callbacks cannot clear a newer
 pending activation, open a cancelled window or expire a replacement window.
 State changes, timer replacement and shutdown are serialised under one
-reentrant lock. Expiry uses the remaining duration from activation, including
+reentrant lock. Follow-up activation acquires temporary Listening activity
+under that lock, with thinking, playback and dictation protected. Expiry
+and shutdown release the window's activity ownership. A newer face
+publication retains its own ownership.
+Expiry uses the remaining duration from activation, including
 notification time. Shutdown rejects further activation/reset scheduling and
 hot-window admission; manual expiry also cancels pending activation.
 
@@ -633,8 +637,9 @@ finish time; a stale callback cannot end a newer echo window.
 A voice query owns thinking activity until its speech reaches playback or
 terminates. Empty replies, unavailable speech, failed synthesis and pending
 cancellation release that ownership without opening a follow-up window. Playback
-owns its own temporary speaking activity. Successful conversational replies alone
-schedule follow-up listening, subject to the current capture generation. Generic
+owns its own temporary speaking activity. Successful conversational replies
+schedule follow-up listening after releasing speech and query activity, subject
+to the current capture generation. Generic
 announcements and error feedback provide echo references without creating
 conversational engagement. Thinking audio and visual activity release their own
 ownership independently, so disabling the tune cannot leave a finished query in

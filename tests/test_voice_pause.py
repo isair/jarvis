@@ -153,19 +153,19 @@ def test_pause_resume_during_collection_timeout_discards_old_query(voice, monkey
     assert not engine_run.called
 
 
-def test_old_speech_completion_cannot_reopen_follow_up_after_resume(voice, monkeypatch):
+def test_old_speech_terminal_cannot_reopen_follow_up_after_resume(voice, monkeypatch):
     from jarvis.reply import engine
     from types import SimpleNamespace
     callbacks = []
     voice.cfg.hot_window_enabled = True
-    voice.tts = SimpleNamespace(enabled=True, speak=lambda text, **kw: callbacks.append(kw['completion_callback']))
+    voice.tts = SimpleNamespace(enabled=True, speak=lambda text, **kw: callbacks.append(kw['terminal_callback']))
     monkeypatch.setattr(engine, 'run_reply_engine', lambda *args, **kw: 'An answer')
     voice._dispatch_query('question', generation=voice._capture_generation, language=None)
     assert len(callbacks) == 1
     voice.set_capture_paused('user', True)
     voice.set_capture_paused('user', False)
     voice.apply_capture_pause_reset()
-    callbacks[0]()
+    callbacks[0]('completed')
     voice.state_manager.check_hot_window_expiry(False)
     assert not voice.state_manager.is_hot_window_active()
     assert not voice.state_manager.was_speech_during_hot_window(0)
