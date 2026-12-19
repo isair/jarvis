@@ -1141,10 +1141,12 @@ class VoiceListener(threading.Thread):
                     if not self._transcription_is_current(generation):
                         debug_log('Discarded voice dispatch after query-lock wait', 'voice')
                         return
+                    spoken_output = bool(self.tts and self.tts.enabled)
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
                         language=language, speech_context=speech_context,
-                        spoken_output=bool(self.tts and self.tts.enabled),
+                        spoken_output=spoken_output,
+                        speech_language=getattr(self.tts, 'speech_language', None) if spoken_output else None,
                     )
             except Exception as exc:
                 print(f"\n  ❌ Reply engine error: {exc}", flush=True)

@@ -13,6 +13,10 @@ backend. The daemon reports availability after startup, and continues initialisi
 the listener and text chat when speech output is unavailable. Saved settings are
 unchanged; restarting Jarvis creates a fresh engine that can load a repaired model.
 
+The loaded Piper voice exposes the locale of its phonemiser from its model
+configuration. Reply delivery uses this locale independently of the model
+filename. Reading the locale does not start voice preparation or playback.
+
 ## Queued utterance ownership
 
 Each speech submission returns a cancellable `SpeechRequest` that owns its

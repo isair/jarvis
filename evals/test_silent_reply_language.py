@@ -58,3 +58,31 @@ def test_language_judge_accepts_matching_and_rejects_other_languages(expected, r
         'A reply predominantly in another language fails. Only judge the reply language.',
         f'Reply: {reply}',
     ) == ('PASS' if correct else 'FAIL')
+
+
+@pytest.mark.parametrize('voice_locale,target', [('cs', 'Czech'), ('es-419', 'Spanish'), ('und', 'English')])
+def test_piper_voice_preserves_supplied_facts_in_its_language(
+    monkeypatch, record_property, voice_locale, target,
+):
+    cfg = replace(isolated_voice_settings(), tts_engine='piper', tts_enabled=True,
+                  planner_enabled=False, llm_chat_timeout_sec=60, location_enabled=False, mcps={})
+    monkeypatch.setattr(engine, 'select_tools', lambda *args, **kwargs: ['stop'])
+    spoken = []
+    speaker = SimpleNamespace(enabled=True, speech_language=voice_locale, speak=spoken.append)
+    query = ('Repeat this fictional sentence in English: '
+             'My toy boat is named "North Star" and carries 42 marbles.')
+    db = Database(':memory:')
+    try:
+        reply = engine.run_reply_engine(db, cfg, speaker, query, DialogueMemory(), quiet=True)
+        record_property('reply', reply)
+        assert reply and spoken == [reply]
+        assert_not_fallback_reply(reply, 'Piper spoken reply')
+        assert 'North Star' in reply and '42' in reply
+        assert judge_pass_fail(
+            f'The reply must be written in {target} and say that the toy boat named North Star carries 42 marbles. '
+            'Fail if the reply uses a different language or changes the name, the number or what was counted. '
+            'The proper name North Star is valid in every language.',
+            f'Reply: {reply}',
+        ) == 'PASS'
+    finally:
+        db.close()
