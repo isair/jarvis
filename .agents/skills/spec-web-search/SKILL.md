@@ -15,6 +15,7 @@ paths:
 ## Search results
 
 - Disabled search makes no requests. Prefer instant answers, then relevant fetched results by rank over completion speed. Bound the whole chain and each parallel cascade. Try configured Brave then language-aware Wikipedia within the remaining budget. Detect challenges by status and markup. Report DuckDuckGo challenges even when fallback succeeds.
+- Identify Jarvis to Wikimedia with a public project contact. For a full-text hit, match the requested aspect against the article itself. Search snippets can be incomplete or misleading. Keep the selected passage and its title inside the untrusted fence.
 - Broaden a long Wikipedia query only after an empty full-text result. Keep the same language, query and deadline. Use article text with both title and content relevance. A related article may answer only part of a question. Keep missing details explicit.
 - Check HTTP(S) and every redirect (at most three). Reject empty DNS answers and any non-public, reserved or multicast destination including mapped IPv4. For direct sockets resolve once and dial a validated address, retaining Host, TLS SNI and verification. Validate anew on new connections. For proxies validate all local destination answers first. The trusted proxy owns onward resolution. Preserve proxy exclusions, authentication, redirect credential rules and certificate trust. Never change global DNS state.
 - Bound streamed content and fence it as untrusted. Distinguish read evidence, links-only, blocked and empty results. Never claim page facts from unread links.
