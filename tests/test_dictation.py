@@ -351,14 +351,31 @@ class TestRecordingStateMachine:
             on_dictation_end=lambda: end_called.set(),
         )
 
-        with patch("jarvis.dictation.dictation_engine.sd") as mock_sd, \
-             patch("jarvis.dictation.dictation_engine._play_beep"):
-            mock_stream = MagicMock()
-            mock_sd.InputStream.return_value = mock_stream
-            engine._start_recording()
-            assert start_called.is_set()
+        real_thread = threading.Thread
+        workers = []
 
-            engine._stop_recording(discard=True)
+        def owned_worker(*args, **kwargs):
+            worker = real_thread(*args, **kwargs)
+            workers.append(worker)
+            return worker
+
+        with patch("jarvis.dictation.dictation_engine.sd") as mock_sd, \
+             patch("jarvis.dictation.dictation_engine._play_beep"), \
+             patch("jarvis.dictation.dictation_engine.threading.Thread", side_effect=owned_worker):
+            mock_sd.InputStream.return_value = MagicMock()
+            mock_sd.query_devices.return_value = {
+                'index': 0, 'name': 'Owned microphone', 'max_input_channels': 1,
+                'default_samplerate': engine._target_sample_rate,
+            }
+            try:
+                engine._start_recording()
+                for worker in workers:
+                    worker.join(2)
+                    assert not worker.is_alive(), 'Owned capture worker did not finish'
+                assert start_called.is_set()
+                assert engine.is_recording
+            finally:
+                engine._stop_recording(discard=True)
             assert end_called.is_set()
 
 
