@@ -423,14 +423,7 @@ def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: st
 
 @contextmanager
 def _serialised_stream(stream):
-    """Like ``with stream:`` but with lifecycle calls under portaudio_lock.
-
-    sounddevice's context manager calls start() on enter and stop()/close()
-    on exit; those are the thread-unsafe PortAudio lifecycle operations that
-    must be serialised process-wide (see jarvis.utils.audio_lock).
-    """
-    with portaudio_lock:
-        stream.start()
+    """Own an opened input stream through start, capture and locked teardown."""
     try:
         yield stream
     finally:
@@ -1440,12 +1433,13 @@ class VoiceListener(threading.Thread):
     def _start_transcription_worker(self) -> None:
         if self._should_stop or self._transcription_worker_thread is not None:
             return
-        self._transcription_worker_thread = threading.Thread(
+        worker = threading.Thread(
             target=self._run_transcription_worker,
             daemon=True,
             name="jarvis-whisper-transcription",
         )
-        self._transcription_worker_thread.start()
+        worker.start()
+        self._transcription_worker_thread = worker
         debug_log("started serial Whisper transcription worker", "voice")
 
     def _transcription_is_current(self, generation: int) -> bool:
@@ -1845,6 +1839,9 @@ class VoiceListener(threading.Thread):
             print("  ❌ Audio system not available - sounddevice failed to load", flush=True)
             return
 
+        if self._should_stop:
+            return
+
         # Verify PortAudio is working by querying devices (catches Windows DLL issues)
         try:
             devices = sd.query_devices()
@@ -1954,6 +1951,9 @@ class VoiceListener(threading.Thread):
             except Exception as e:
                 debug_log(f"microphone permission check error: {e}", "voice")
                 print(f"  ⚠️  Microphone check error: {e}", flush=True)
+
+        if self._should_stop:
+            return
 
         # Kick off LLM warmups in parallel with Whisper load so the first
         # user engagement doesn't pay cold-load cost on either model. All
@@ -2233,6 +2233,9 @@ class VoiceListener(threading.Thread):
                 except Exception as e:
                     debug_log(f"faster-whisper warmup failed: {e}", "voice")
 
+        if self._should_stop:
+            return
+
         # Wait for LLM probes before announcing "Listening!". A single
         # 60s budget is shared across
         # all warmup threads so a slow/down Ollama can't block us from
@@ -2244,6 +2247,8 @@ class VoiceListener(threading.Thread):
             for t in warmup_threads:
                 remaining = max(0.0, deadline - time.time())
                 t.join(timeout=remaining)
+                if self._should_stop:
+                    return
 
             still_warming = any(t.is_alive() for t in warmup_threads)
             self._report_llm_warmup()
@@ -2286,21 +2291,14 @@ class VoiceListener(threading.Thread):
         except Exception:
             pass
 
+        if self._should_stop:
+            return
         self._stream_samplerate = self._samplerate
-        open_error = None
         try:
             stream, self._stream_samplerate, channels = open_input_stream(
                 sd, self._samplerate, frame_ms, stream_kwargs, callback=self._on_audio,
             )
-            self._frame_samples = max(1, int(self._stream_samplerate * frame_ms / 1000))
-            print(f"  🎤 Capture format: {self._stream_samplerate} Hz, {channels} input channel(s)", flush=True)
-            if self._stream_samplerate != self._samplerate or channels != 1:
-                print(f"  🎤 Using {self._stream_samplerate} Hz, {channels} input channel(s); "
-                      "converting to mono and resampling for speech recognition", flush=True)
-        except Exception as e:
-            open_error = e
-
-        if open_error is not None:
+        except Exception as open_error:
             error_msg = str(open_error).lower()
             debug_log(f"failed to open input stream: {open_error}", "voice")
 
@@ -2316,27 +2314,51 @@ class VoiceListener(threading.Thread):
                 print(f"  ❌ Failed to start audio recording: {open_error}", flush=True)
             return
 
-        self._pending_audio = None
-        self._callback_count = 0
-        self._reset_audio_health()
-        debug_log(f"Capture stream: {self._stream_samplerate} Hz, {self._frame_samples} samples per {frame_ms} ms frame", "voice")
-        # Main audio processing loop
         with _serialised_stream(stream):
-            # Verify stream is actually recording (helps catch permission issues)
-            if not stream.active:
-                try:
-                    with portaudio_lock:
-                        stream.start()
-                except Exception as e:
-                    error_msg = str(e).lower()
-                    debug_log(f"failed to start audio stream: {e}", "voice")
-                    if "access" in error_msg or "permission" in error_msg:
-                        print(f"  ❌ Microphone access denied. Please check: {_get_mic_permission_hint()}", flush=True)
-                    else:
-                        print(f"  ❌ Failed to start recording: {e}", flush=True)
-                    return
+            if self._should_stop:
+                return
+            self._frame_samples = max(1, int(self._stream_samplerate * frame_ms / 1000))
+            print(f"  🎤 Capture format: {self._stream_samplerate} Hz, {channels} input channel(s)", flush=True)
+            if self._stream_samplerate != self._samplerate or channels != 1:
+                print(f"  🎤 Using {self._stream_samplerate} Hz, {channels} input channel(s); "
+                      "converting to mono and resampling for speech recognition", flush=True)
+            self._pending_audio = None
+            self._callback_count = 0
+            self._reset_audio_health()
+            debug_log(f"Capture stream: {self._stream_samplerate} Hz, {self._frame_samples} samples per {frame_ms} ms frame", "voice")
 
-            self._start_transcription_worker()
+            try:
+                with portaudio_lock:
+                    for _ in range(2):
+                        if self._should_stop:
+                            return
+                        stream.start()
+                        if self._should_stop:
+                            return
+                        active = stream.active
+                        if active:
+                            break
+                    if self._should_stop:
+                        return
+                    if not active:
+                        raise RuntimeError("Input stream remained inactive")
+                self._start_transcription_worker()
+                if self._should_stop:
+                    return
+                active = stream.active
+                if self._should_stop:
+                    debug_log("listener stopped during input readiness check", "voice")
+                    return
+                if not active:
+                    raise RuntimeError("Input stream became inactive before listening")
+            except Exception as error:
+                message = str(error).lower()
+                debug_log(f"failed to start audio stream ({type(error).__name__})", "voice")
+                if isinstance(error, PermissionError) or "access" in message or "permission" in message:
+                    print(f"  ❌ Microphone access denied. Please check: {_get_mic_permission_hint()}", flush=True)
+                else:
+                    print(f"  ❌ Failed to start recording: {error}", flush=True)
+                return
 
             # Show ready message only after stream is confirmed active
             wake_word = getattr(self.cfg, "wake_word", "jarvis").lower()

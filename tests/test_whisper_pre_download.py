@@ -140,6 +140,150 @@ def listener_for_loading(monkeypatch):
     return listener, module
 
 
+@pytest.mark.parametrize("transition", [
+    "model-load", "stream-open", "stream-start", "permission-error", "inactive-input",
+    "worker-handoff", "handoff-status-error", "worker-start-error",
+    "retry-status-stop", "handoff-status-stop", "retry-recovers",
+])
+def test_capture_startup_reports_readiness_only_for_active_input(monkeypatch, capsys, transition):
+    from types import SimpleNamespace
+
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.wake_word = "Jarvis"
+    opened = []
+
+    class OwnedStream:
+        _active = False
+        closed = False
+        started = False
+        fail_status_read = False
+        status_callback = None
+        start_count = 0
+
+        @property
+        def active(self):
+            if self.status_callback is not None:
+                callback = self.status_callback
+                self.status_callback = None
+                callback()
+            if self.fail_status_read:
+                self.fail_status_read = False
+                raise RuntimeError("Owned input status query failed")
+            return self._active
+
+        def start(self):
+            self.start_count += 1
+            if transition == "retry-status-stop":
+                return
+            if transition == "permission-error":
+                raise PermissionError("Owned input denied access")
+            if transition == "inactive-input" or (
+                transition == "retry-recovers" and self.start_count == 1
+            ):
+                return
+            self._active = True
+            self.started = True
+            if transition == "stream-start":
+                listener.stop()
+
+        def stop(self):
+            self._active = False
+
+        def close(self):
+            self.closed = True
+
+    def open_input(audio, rate, frame_ms, device, *, callback=None, **options):
+        stream = OwnedStream()
+        if callback is None:
+            # The separate Windows permission probe stays synthetic.
+            stream.start = lambda: None
+        else:
+            opened.append(stream)
+            if transition == "retry-status-stop":
+                stream.status_callback = listener.stop
+            if transition == "stream-open":
+                listener.stop()
+        return stream, rate, 1
+
+    def load_model(name, **options):
+        if transition == "model-load":
+            listener.stop()
+        return SimpleNamespace(model=SimpleNamespace(device="cpu"))
+
+    monkeypatch.setattr(module, "open_input_stream", open_input)
+    monkeypatch.setattr(module, "_load_faster_whisper_model", load_model)
+    monkeypatch.setattr(listener, "_decode_faster_whisper", lambda audio: ([], None))
+    if transition == "inactive-input":
+        # Bound the scenario even if the listener incorrectly enters capture.
+        monkeypatch.setattr(listener, "_start_transcription_worker", listener.stop)
+    elif transition in {"worker-handoff", "handoff-status-error", "handoff-status-stop"}:
+        def worker_handoff():
+            stream = opened[0]
+            if transition == "worker-handoff":
+                stream.stop()
+            elif transition == "handoff-status-error":
+                stream.fail_status_read = True
+            else:
+                stream.status_callback = listener.stop
+
+        monkeypatch.setattr(listener, "_start_transcription_worker", worker_handoff)
+        monkeypatch.setattr(listener, "_start_audio_worker", lambda frame_ms: listener.stop())
+    elif transition == "worker-start-error":
+        start_thread = module.threading.Thread.start
+
+        def start_worker(thread):
+            if thread.name == "jarvis-whisper-transcription":
+                raise RuntimeError("Owned transcription worker could not start")
+            return start_thread(thread)
+
+        monkeypatch.setattr(module.threading.Thread, "start", start_worker)
+    elif transition == "retry-recovers":
+        monkeypatch.setattr(listener, "_start_audio_worker", lambda frame_ms: listener.stop())
+    listener.run()
+
+    output = capsys.readouterr().out
+    assert ("Listening!" in output) == (transition == "retry-recovers")
+    if transition == "model-load":
+        assert not opened
+    else:
+        stream, = opened
+        assert stream.closed and not stream.active
+        assert stream.started is (transition in {
+            "stream-start", "worker-handoff", "handoff-status-error", "worker-start-error",
+            "handoff-status-stop", "retry-recovers",
+        })
+        if transition == "retry-status-stop":
+            assert stream.start_count == 1
+        elif transition == "retry-recovers":
+            assert stream.start_count == 2
+        if transition == "permission-error":
+            assert "Microphone access denied" in output
+        elif transition in {"inactive-input", "worker-handoff", "handoff-status-error", "worker-start-error"}:
+            assert "Failed to start recording" in output
+
+
+def test_stop_during_windows_permission_probe_skips_voice_warmup(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    listener, module = listener_for_loading(monkeypatch)
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    closed = []
+
+    def open_input(audio, rate, frame_ms, device, *, callback=None, serialise=True):
+        assert callback is None and not serialise, "Continuous input opened after shutdown"
+        return SimpleNamespace(start=listener.stop, stop=lambda: None, close=lambda: closed.append(True)), rate, 1
+
+    def unexpected_warmup():
+        pytest.fail("Voice warmup started after the listener stopped")
+
+    monkeypatch.setattr(module, "open_input_stream", open_input)
+    monkeypatch.setattr(listener, "_start_llm_warmup", unexpected_warmup)
+    listener.run()
+
+    assert closed == [True]
+    assert "Listening!" not in capsys.readouterr().out
+
+
 def test_failed_preparation_never_enters_model_or_audio_loading(monkeypatch, capsys):
     listener, module = listener_for_loading(monkeypatch)
     def fail_preparation(name):

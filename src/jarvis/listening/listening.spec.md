@@ -186,9 +186,12 @@ All stream lifecycle calls (`InputStream`/`OutputStream` construction,
 `jarvis.utils.audio_lock.portaudio_lock`, shared with the dictation engine,
 TTS, and the thinking tune. PortAudio documents stream open/close as not
 thread safe; unserialised calls across threads abort the whole app on
-Windows (#462, #401, #422). The run loop uses `_serialised_stream` instead
-of the raw `with stream:` context manager. Two deliberate exceptions: the
-Windows mic-permission probe opens its stream *without* the lock (that open
+Windows (#462, #401, #422). The run loop uses `_serialised_stream` to own teardown
+before starting capture. Startup failure or shutdown closes the owned stream.
+Only an active stream can publish listening readiness. If Stop is observed
+while checking stream activity, startup exits before retrying or publishing
+readiness. The Windows
+mic-permission probe deliberately opens its stream *without* the lock (that open
 can hang indefinitely when Windows blocks mic access, and hanging while
 holding the process-wide lock would freeze every audio user), and its
 timeout path abandons a blocked stream instead of aborting/closing it from

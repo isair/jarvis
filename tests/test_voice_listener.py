@@ -1093,6 +1093,8 @@ class TestSampleRateFallback:
                             # The headset accepts only its advertised input format.
                             mock_stream = MagicMock()
                             mock_stream.active = False
+                            mock_stream.start.side_effect = lambda: setattr(mock_stream, "active", True)
+                            mock_stream.stop.side_effect = lambda: setattr(mock_stream, "active", False)
                             mock_stream.__enter__ = MagicMock(return_value=mock_stream)
                             mock_stream.__exit__ = MagicMock(return_value=False)
 
