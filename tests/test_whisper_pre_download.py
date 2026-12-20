@@ -1,7 +1,8 @@
 """Downloads cannot take down the listener or admit incomplete model files."""
 import os
 import time
-from threading import Thread
+from threading import Event, Thread
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from pathlib import Path
 
@@ -276,10 +277,59 @@ def test_local_directory_is_available_with_no_worker(tmp_path, monkeypatch):
 @pytest.fixture
 def retry_listener(monkeypatch, no_network):
     listener, module = listener_for_loading(monkeypatch)
-    clock = MagicMock(wraps=time)
-    clock.sleep.return_value = None
-    monkeypatch.setattr(module, 'time', clock)
-    return listener, module, clock.sleep
+    wait = MagicMock(return_value=False)
+    monkeypatch.setattr(listener._stop_event, 'wait', wait)
+    return listener, module, wait
+
+
+@pytest.mark.parametrize(('backend', 'category'), [
+    ('faster-whisper', 'rate_limit'),
+    ('faster-whisper', 'incomplete_download'),
+    ('mlx', 'rate_limit'),
+])
+def test_shutdown_during_whisper_backoff_prevents_retry(
+        monkeypatch, capsys, no_network, backend, category):
+    listener, module = listener_for_loading(monkeypatch)
+    listener.cfg.whisper_backend = backend
+    monkeypatch.setattr(module, 'sys', SimpleNamespace(platform='linux'))
+    waiting, finished_wait = Event(), Event()
+    wait = listener._stop_event.wait
+    attempts = []
+
+    def observe_backoff(seconds):
+        waiting.set()
+        try:
+            return wait(seconds)
+        finally:
+            finished_wait.set()
+
+    def prepare(name):
+        attempts.append(name)
+        if len(attempts) > 1:
+            raise model_download.ModelDownloadError('network', 'Unexpected second download attempt')
+        detail = 'HTTP 429' if category == 'rate_limit' else 'incomplete cache'
+        raise model_download.ModelDownloadError(category, detail)
+
+    monkeypatch.setattr(listener._stop_event, 'wait', observe_backoff)
+    if backend == 'mlx':
+        monkeypatch.setattr(module, 'MLX_WHISPER_AVAILABLE', True)
+        monkeypatch.setattr(model_download, 'prepare_mlx_model', prepare)
+    else:
+        monkeypatch.setattr(model_download, 'prepare_faster_whisper_model', prepare)
+
+    listener.start()
+    try:
+        assert waiting.wait(3), 'The owned download did not enter backoff'
+        assert not finished_wait.is_set()
+        listener.stop()
+        listener.join(1)
+        assert not listener.is_alive(), 'Shutdown waited through the download backoff'
+        assert len(attempts) == 1
+        assert 'Listening!' not in capsys.readouterr().out
+    finally:
+        listener.stop()
+        listener.join(3)
+        assert not listener.is_alive()
 
 
 @pytest.mark.parametrize('category', ['rate_limit', 'incomplete_download'])
