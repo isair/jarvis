@@ -264,7 +264,7 @@ jobs:
               subprocess.run([sys.executable, 'tests/fixtures/worker_probe.py',
                               str(owned), str(scenario)], env=env, check=True, timeout=30)
 
-      - name: Verify timed-out Whisper workers remain joinable during shutdown
+      - name: Verify Whisper worker deadlines and concurrent shutdown
         if: runner.os == 'Windows'
         env:
           JARVIS_CONFIG_PATH: ${{ runner.temp }}/jarvis-whisper-shutdown-config.json
@@ -273,3 +273,4 @@ jobs:
         run: >-
           python -m pytest -q -p no:cacheprovider
           tests/test_whisper_pre_download.py::test_timed_out_worker_can_be_joined_by_concurrent_shutdown
+          tests/test_whisper_worker_exit.py
