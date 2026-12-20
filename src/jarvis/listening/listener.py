@@ -13,7 +13,7 @@ import queue
 import sys
 import platform
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, TYPE_CHECKING, Any, Callable, Literal
 from datetime import datetime
 
@@ -71,6 +71,26 @@ class _CapturedAudio:
     generation: int
     playback: SpeechRequest | None = None
     sequence: int = 0
+
+
+@dataclass(frozen=True)
+class _AudioCallbackHealth:
+    """A snapshot written by the audio callback and observed by health reports."""
+
+    generation: int = 0
+    dropped: int = 0
+    statuses: tuple[tuple[int, str], ...] = ()
+    errors: tuple[tuple[int, str], ...] = ()
+
+
+_CALLBACK_NOTICE_LIMIT = 8
+
+
+def _remember_callback_notice(
+    notices: tuple[tuple[int, str], ...], sequence: int, message: str,
+) -> tuple[tuple[int, str], ...]:
+    distinct = tuple(notice for notice in notices if notice[1] != message)
+    return (*distinct, (sequence, message))[-_CALLBACK_NOTICE_LIMIT:]
 
 
 @dataclass(frozen=True)
@@ -497,6 +517,7 @@ class VoiceListener(threading.Thread):
 
         # Audio callback monitoring (for debugging)
         self._callback_count = 0
+        self._callback_health = _AudioCallbackHealth()
         self._last_callback_log_time = 0
         self._pending_audio = None
         self._vad_error_logged = False
@@ -1390,9 +1411,7 @@ class VoiceListener(threading.Thread):
         self._input_level_state = None
         self._audio_frames_seen = 0
         self._speech_frames_seen = 0
-        self._audio_dropped = 0
-        self._callback_status = ''
-        self._audio_callback_error = ''
+        self._reported_callback_health = _AudioCallbackHealth(generation=self._input_health_generation)
         self._audio_health_warning = None
 
     def _check_audio_health(self, now=None):
@@ -1404,6 +1423,8 @@ class VoiceListener(threading.Thread):
         if now - self._last_health_check < 5:
             return
         self._last_health_check = now
+        current = self._callback_health
+        reported = self._reported_callback_health
         warning = None
         if now - self._last_audio_callback >= 5:
             warning = 'No microphone callbacks in the last 5 seconds'
@@ -1425,10 +1446,17 @@ class VoiceListener(threading.Thread):
             print(f"  🎤 Input signal: callbacks_total={self._callback_count}, {details}", flush=True)
         self._input_level_state = level_state
         self._audio_health_warning = warning
-        if self._callback_status or self._audio_callback_error or self._audio_dropped:
-            print(f"  ⚠️  Audio capture: {self._callback_status or self._audio_callback_error or 'queue full'}; {self._audio_dropped} blocks dropped.", flush=True)
-            self._callback_status = self._audio_callback_error = ''
-            self._audio_dropped = 0
+        if (current != reported and current.generation == reported.generation
+                and current.generation == self._capture_generation and not self.capture_paused):
+            notices = [notice[1] for notice in current.statuses if notice not in reported.statuses]
+            notices.extend(
+                f"capture callback failed ({notice[1]})"
+                for notice in current.errors if notice not in reported.errors
+            )
+            dropped = current.dropped - reported.dropped
+            self._reported_callback_health = current
+            reason = ' and '.join(notices) or 'queue full'
+            print(f"  ⚠️  Audio capture: {reason}; {dropped} blocks dropped.", flush=True)
         if self.cfg.voice_debug:
             debug_log(
                 f"Audio capture: callbacks={self._callback_count}, frames={self._audio_frames_seen}, "
@@ -1598,25 +1626,43 @@ class VoiceListener(threading.Thread):
         self._audio_frames_seen += count
         return [mono[start:start + self._frame_samples] for start in range(0, end, self._frame_samples)]
 
+    def _record_callback_health(
+        self, generation: int, *, status: str | None = None, error: str | None = None, drop: bool = False,
+    ) -> None:
+        if generation != self._capture_generation or self.capture_paused or self._should_stop:
+            return
+        health = self._callback_health
+        if health.generation != generation:
+            health = _AudioCallbackHealth(generation=generation)
+        self._callback_health = replace(
+            health,
+            statuses=(_remember_callback_notice(health.statuses, self._callback_count, status)
+                      if status is not None else health.statuses),
+            errors=(_remember_callback_notice(health.errors, self._callback_count, error)
+                    if error is not None else health.errors),
+            dropped=health.dropped + drop,
+        )
+
     def _on_audio(self, indata, frames, time_info, status):
         """Audio callback from sounddevice."""
+        generation = self._audio_generation
+        capture_generation = self._capture_generation
         try:
-            generation = self._audio_generation
             playback = self._active_playback if self._shush_detector is not None else None
             self._last_audio_callback = time.monotonic()
             self._callback_count += 1
             sequence = self._callback_count
-            if status:
-                self._callback_status = str(status)
             if self._should_stop or self.capture_paused:
                 return
+            if status:
+                self._record_callback_health(capture_generation, status=str(status))
             chunk = (indata.copy() if hasattr(indata, "copy") else indata)
             try:
                 self._audio_q.put_nowait(_CapturedAudio(chunk, generation, playback, sequence))
             except queue.Full:
-                self._audio_dropped += 1
+                self._record_callback_health(capture_generation, drop=True)
         except Exception as exc:
-            self._audio_callback_error = str(exc)
+            self._record_callback_health(capture_generation, error=type(exc).__name__)
 
     def _determine_whisper_backend(self) -> str:
         """Determine which Whisper backend to use based on config and availability."""
