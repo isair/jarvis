@@ -585,3 +585,68 @@ def test_input_labels_remain_available_without_numpy(tmp_path, monkeypatch, cons
                             text=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'passed with owned audio fakes' in result.stdout
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+@pytest.mark.parametrize("saved_engine", ["piper", "chatterbox", "PiPeR", "ChAtTeRbOx"])
+def test_chatterbox_choice_follows_installation_and_preserves_saved_preference(
+    settings_config_path, monkeypatch, bundled, saved_engine,
+):
+    import sys
+    from PyQt6.QtCore import Qt
+    from desktop_app import settings_window as sw
+
+    monkeypatch.setattr(sys, "frozen", bundled, raising=False)
+    monkeypatch.setattr(sw, "FIELD_METADATA", sw._build_field_metadata())
+    path = settings_config_path
+    path.write_text(json.dumps({"tts_engine": saved_engine, "tts_chatterbox_cfg_weight": 0.75}))
+    window = sw.SettingsWindow()
+    engines = window._widgets["tts_engine"]
+    source_engine = engines.findData("chatterbox")
+    assert source_engine >= 0
+    matching_source_choices = sum(
+        engines.itemData(i).lower() == "chatterbox" for i in range(engines.count())
+    )
+    assert matching_source_choices == 1
+    enabled = bool(engines.model().item(source_engine).flags() & Qt.ItemFlag.ItemIsEnabled)
+    assert enabled is not bundled
+    assert engines.currentData() == saved_engine.lower()
+    assert ("requires source" in engines.itemText(source_engine).lower()) == bundled
+
+    enabled = not get_default_config()["tts_enabled"]
+    window._widgets["tts_enabled"].setChecked(enabled)
+    window._on_save()
+    saved = json.loads(path.read_text())
+    assert saved.get("tts_engine", get_default_config()["tts_engine"]) == saved_engine
+    assert saved["tts_chatterbox_cfg_weight"] == 0.75
+    assert saved["tts_enabled"] == enabled
+
+    if bundled and saved_engine.lower() == "chatterbox":
+        window = sw.SettingsWindow()
+        engines = window._widgets["tts_engine"]
+        engines.setCurrentIndex(engines.findData("piper"))
+        window._on_save()
+        assert "tts_engine" not in json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_reset_replaces_a_saved_case_variant_of_piper(settings_config_path, monkeypatch, bundled):
+    import sys
+    from desktop_app import settings_window as sw
+
+    monkeypatch.setattr(sys, "frozen", bundled, raising=False)
+    monkeypatch.setattr(sw, "FIELD_METADATA", sw._build_field_metadata())
+    monkeypatch.setattr(sw.QMessageBox, "question", lambda *args: sw.QMessageBox.StandardButton.Yes)
+    path = settings_config_path
+    path.write_text(json.dumps({"tts_engine": "PiPeR"}))
+    window = sw.SettingsWindow()
+    engines = window._widgets["tts_engine"]
+    assert engines.currentData().lower() == "piper"
+    if not bundled:
+        engines.setCurrentIndex(engines.findData("chatterbox"))
+
+    window._on_reset()
+    assert engines.currentData() == "piper"
+    assert json.loads(path.read_text())["tts_engine"] == "PiPeR"
+    window._on_save()
+    assert "tts_engine" not in json.loads(path.read_text())

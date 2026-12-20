@@ -73,3 +73,21 @@ def test_configured_disabled_speech_output_is_reported_without_model_loading(mon
     monkeypatch.setattr(engine, '_ensure_initialized', lambda: pytest.fail('unexpected model load'))
     daemon._start_tts_engine(engine)
     assert 'TTS disabled' in capsys.readouterr().out
+
+
+def test_packaged_chatterbox_reports_piper_and_source_options(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    engine = speech.ChatterboxTTS()
+    outcomes = []
+    try:
+        engine.start()
+        assert not engine.enabled
+        engine.speak("A reply for an unavailable engine", terminal_callback=outcomes.append)
+        assert outcomes == ["rejected"]
+        output = capsys.readouterr()
+        diagnostic = (output.out + output.err).lower()
+        assert "choose piper" in diagnostic
+        assert "running jarvis from source" in diagnostic
+    finally:
+        engine.stop()

@@ -18,6 +18,7 @@ from typing import Optional, Callable
 from urllib.parse import urlparse
 
 from ..debug import debug_log
+from . import chatterbox_installation_hint
 from ..utils.audio_lock import portaudio_lock
 
 
@@ -709,7 +710,9 @@ class ChatterboxTTS(_QueuedSpeech):
 
     def _initialize_with_logging(self) -> None:
         """Initialize Chatterbox with proper logging."""
-        import sys
+        self._model_error = chatterbox_installation_hint()
+        if self._model_error is not None:
+            return
 
         print("🔧 [TTS] Initializing Chatterbox neural voice synthesis...", file=sys.stderr)
 
