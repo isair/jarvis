@@ -180,9 +180,9 @@ Connect MCP servers for browser automation, Home Assistant, GitHub, databases an
 - 💾 **Whisper cannot allocate memory:** Close other applications or choose a smaller Whisper model in Settings, then restart Jarvis.
 
 <details>
-<summary><strong>No default microphone found</strong></summary>
+<summary><strong>Selected or default microphone unavailable</strong></summary>
 
-Select an available microphone in Jarvis Settings, or set a default recording input in your system Settings, then restart Jarvis. Jarvis keeps the selected input throughout startup and does not choose another microphone automatically when the default is unavailable.
+Device numbers can change when you connect or disconnect a display, headset or dock. If the saved number is missing or belongs to a playback device, Jarvis stops before recording. In Jarvis Settings, choose an available microphone or **System Default** under **Input Device**, then restart Jarvis. Check your system’s default recording input if you use **System Default**.
 
 </details>
 

@@ -12,7 +12,7 @@ paths:
   - tests/test_speech_listener_playback.py
 ---
 
-- Keep inference and diagnostics off the audio callback. Use input devices only, exact then partial name matches. Report missing named inputs. Frame by actual sample rate. Apply VAD and the configured energy floor before recognition. Zero disables the floor. Warmup failure permits lazy loading.
+- Keep inference and diagnostics off the audio callback. Use input devices only. Prefer exact then partial names. Validate numeric indices against the current input channels before the permission probe or model warmup. If a selection is unavailable, direct the user to Settings without switching microphones. Frame by actual sample rate. Apply VAD and the configured energy floor before recognition. Zero disables the floor. Warmup failure permits lazy loading.
 - Use one default Ollama chat window for warmup, direct, streaming and structured calls on both tiers. Include tool helpers, location recovery, digests and background work. Switching windows can reload the same model mid-turn. Keep explicit overrides local to one request. Preserve generation caps, input bounds and deadlines. Skip startup probes in low-power mode.
 - Bind audio to its capture generation and playback timing. Drop results invalidated by shutdown or dictation. On both recognition backends deliver low-confidence events in segment order on the listener thread, checking validity after callbacks. Never dispatch rejected text.
 - Match complete Unicode names after canonical composition and case folding. Allow fuzzy matching only for a single-word primary name with at most one extra character. Substitute literal aliases only in the judge copy. Keep recognised requests separate from transcript references.
