@@ -235,6 +235,14 @@ hiddenimports = [
     'blinker',
 ] + hiddenimports_mlx
 
+# Collect the dynamically loaded Xorg modules on headless Linux builders.
+if sys.platform.startswith('linux'):
+    hiddenimports.extend([
+        'pynput._util.xorg',
+        'pynput.keyboard._xorg',
+        'pynput.mouse._xorg',
+    ])
+
 # SciPy is required by the Apple Silicon speech backend.
 _excludes = [
     # Exclude heavy packages to keep bundle size reasonable
@@ -260,6 +268,10 @@ _excludes = [
 if not hiddenimports_mlx:
     _excludes.append('scipy')
 
+runtime_hooks = ['src/desktop_app/rthook_onnxruntime.py']
+if sys.platform.startswith('linux'):
+    runtime_hooks.append('src/desktop_app/rthook_portaudio.py')
+
 a = Analysis(
     ['src/desktop_app/app.py'],
     pathex=[str(src_path)],
@@ -268,7 +280,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[str(project_root / 'installer' / 'hooks')],
     hooksconfig={},
-    runtime_hooks=['src/desktop_app/rthook_onnxruntime.py'],
+    runtime_hooks=runtime_hooks,
     excludes=_excludes,
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
