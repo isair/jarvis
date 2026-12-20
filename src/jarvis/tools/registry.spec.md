@@ -3,7 +3,8 @@
 The tool registry supplies the selected built-in and MCP tool definitions to both
 native function calling and the text tool-call protocol. Both representations
 use the same canonical name, description and complete input schema. Unselected
-tools are excluded from the presented catalogue.
+tools are excluded from the presented catalogue. An MCP tool without a
+description uses a short label identifying its server.
 
 Text help includes the tool name and description followed by `Input schema:` and
 a compact JSON object. It retains parameter descriptions, enum and constant

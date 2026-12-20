@@ -176,7 +176,9 @@ def discover_mcp_tools(mcps_config: Dict[str, Any]) -> Tuple[Dict[str, ToolSpec]
                     full_tool_name = f"{server_name}__{tool_name}"
 
                     # Create a ToolSpec for this MCP tool
-                    description = tool_info.get("description", f"Tool from {server_name} MCP server")
+                    description = tool_info.get("description")
+                    if description is None:
+                        description = f"Tool from {server_name} MCP server"
                     input_schema = tool_info.get("inputSchema", {"type": "object", "properties": {}, "required": []})
                     discovered_tools[full_tool_name] = ToolSpec(
                         name=full_tool_name,
