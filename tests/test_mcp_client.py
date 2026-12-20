@@ -15,7 +15,7 @@ def shutdown_persistent_runtime():
 
 
 def _make_tracked_doubles(call_count, enter_count, exit_count, *, fail_on_call=None,
-                          tools_payload=None):
+                          tools_payload=None, list_page=None):
     """Build patchable doubles for ``stdio_client`` and ``ClientSession``.
 
     ``fail_on_call`` may be a list whose values trigger ``call_tool`` to
@@ -53,7 +53,9 @@ def _make_tracked_doubles(call_count, enter_count, exit_count, *, fail_on_call=N
                         {"content": f"called:{name}:{arguments}", "isError": False, "meta": None},
                     )()
 
-                async def list_tools(_self):
+                async def list_tools(_self, cursor=None):
+                    if list_page is not None:
+                        return await list_page(cursor)
                     payload = tools_payload or []
                     fake_tools = [
                         type("T", (), {"name": n, "description": d, "inputSchema": s})()
@@ -299,6 +301,209 @@ def test_list_tools_uses_persistent_session(
     assert enter_count["n"] == 1, (
         "list_tools and invoke_tool should reuse the same stdio session"
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("persistent", [True, False], ids=["persistent", "one-shot"])
+def test_discovery_reads_all_tool_pages(monkeypatch, shutdown_persistent_runtime, persistent):
+    from mcp.types import ListToolsResult, Tool
+    from jarvis.tools.external.mcp_client import MCPClient
+
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+    pages = {
+        None: ListToolsResult(tools=[Tool(name="first", inputSchema={"type": "object"})],
+                              nextCursor=""),
+        "": ListToolsResult(tools=[], nextCursor="position/two"),
+        "position/two": ListToolsResult(
+            tools=[Tool(name="last", description="Final page", inputSchema=schema)],
+        ),
+    }
+
+    async def list_page(cursor):
+        return pages[cursor]
+
+    opened = {"n": 0}
+    doubles = _make_tracked_doubles({"n": 0}, opened, {"n": 0}, list_page=list_page)
+    _patch_mcp_doubles(monkeypatch, *doubles)
+    client = MCPClient({"fixture": {"command": "fixture"}})
+
+    tools = (client.list_tools("fixture") if persistent
+             else asyncio.run(client.list_tools_async("fixture")))
+    assert [tool["name"] for tool in tools] == ["first", "last"]
+    assert tools[-1]["description"] == "Final page"
+    assert tools[-1]["inputSchema"] == schema
+    if persistent:
+        result = client.invoke_tool("fixture", "last", {"name": "Ada"})
+        assert result["content"] == "called:last:{'name': 'Ada'}"
+        assert opened["n"] == 1
+
+
+@pytest.mark.unit
+def test_discovery_reports_cursor_repetition_without_publishing_a_partial_catalogue(
+    monkeypatch, shutdown_persistent_runtime,
+):
+    from mcp.types import ListToolsResult, Tool
+    from jarvis.tools.registry import discover_mcp_tools
+
+    async def list_page(cursor):
+        return ListToolsResult(tools=[Tool(name="first", inputSchema={"type": "object"})],
+                               nextCursor="same-position")
+
+    doubles = _make_tracked_doubles({"n": 0}, {"n": 0}, {"n": 0}, list_page=list_page)
+    _patch_mcp_doubles(monkeypatch, *doubles)
+
+    tools, errors = discover_mcp_tools({"fixture": {"command": "fixture", "timeout_sec": 0.5}})
+    assert tools == {}
+    assert "repeated" in errors["fixture"].lower()
+    assert "same-position" not in errors["fixture"]
+
+
+@pytest.mark.unit
+def test_later_page_timeout_releases_the_persistent_session(monkeypatch, shutdown_persistent_runtime):
+    from concurrent.futures import TimeoutError
+    from mcp.types import ListToolsResult
+    from jarvis.tools.external.mcp_client import MCPClient
+
+    async def list_page(cursor):
+        if cursor is None:
+            return ListToolsResult(tools=[], nextCursor="second")
+        await asyncio.sleep(30)
+
+    opened = {"n": 0}
+    doubles = _make_tracked_doubles({"n": 0}, opened, {"n": 0}, list_page=list_page)
+    _patch_mcp_doubles(monkeypatch, *doubles)
+    client = MCPClient({"fixture": {"command": "fixture", "timeout_sec": 0.5}})
+
+    with pytest.raises(TimeoutError):
+        client.list_tools("fixture")
+    assert client.invoke_tool("fixture", "ping", {})["content"] == "called:ping:{}"
+    assert opened["n"] == 1
+
+
+@pytest.mark.unit
+def test_invalid_later_tool_page_does_not_expose_response_values(monkeypatch, shutdown_persistent_runtime):
+    from mcp.types import ListToolsResult, Tool
+    from jarvis.tools.registry import discover_mcp_tools
+
+    async def list_page(cursor):
+        if cursor is None:
+            return ListToolsResult(tools=[Tool(name="first", inputSchema={"type": "object"})],
+                                   nextCursor="second")
+        return ListToolsResult.model_validate({"tools": [], "nextCursor": ["owned fixture value"]})
+
+    doubles = _make_tracked_doubles({"n": 0}, {"n": 0}, {"n": 0}, list_page=list_page)
+    _patch_mcp_doubles(monkeypatch, *doubles)
+
+    tools, errors = discover_mcp_tools({"fixture": {"command": "fixture"}})
+    assert tools == {}
+    assert "invalid page" in errors["fixture"].lower()
+    assert "owned fixture value" not in errors["fixture"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("persistent", [True, False], ids=["persistent", "one-shot"])
+@pytest.mark.parametrize("valid_page", [True, False], ids=["valid-page", "invalid-page"])
+def test_discovery_rejects_a_page_returned_after_the_deadline(
+    monkeypatch, shutdown_persistent_runtime, persistent, valid_page,
+):
+    import time
+    import traceback
+    from types import SimpleNamespace
+
+    from mcp.types import ListToolsResult, Tool
+    from jarvis.tools.external import mcp_client
+
+    delay = 0.0
+    raw_value = "owned fixture value"
+
+    async def list_page(cursor):
+        nonlocal delay
+        if cursor is None:
+            return ListToolsResult(tools=[], nextCursor="second")
+        delay = 2
+        if valid_page:
+            return ListToolsResult(tools=[Tool(name="late", inputSchema={"type": "object"})])
+        return ListToolsResult.model_validate({"tools": [], "nextCursor": [raw_value]})
+
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + delay)
+    monkeypatch.setattr(mcp_client, "time", clock, raising=False)
+    doubles = _make_tracked_doubles({"n": 0}, {"n": 0}, {"n": 0}, list_page=list_page)
+    _patch_mcp_doubles(monkeypatch, *doubles)
+    client = mcp_client.MCPClient({"fixture": {"command": "fixture", "timeout_sec": 1}})
+
+    with pytest.raises(TimeoutError) as error:
+        if persistent:
+            client.list_tools("fixture")
+        else:
+            asyncio.run(client.list_tools_async("fixture"))
+    assert raw_value not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.unit
+def test_discovery_caller_rejects_a_result_observed_after_the_deadline(monkeypatch):
+    from types import SimpleNamespace
+
+    from jarvis.tools.external import mcp_runtime
+
+    elapsed = 0.0
+
+    def run_then_resume_late(enqueue):
+        nonlocal elapsed
+        enqueue()
+        elapsed = 2.0
+
+    def complete(command):
+        _, _, future, *_ = command
+        future.set_result("owned catalogue")
+
+    monkeypatch.setattr(mcp_runtime, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    loop = SimpleNamespace(call_soon_threadsafe=run_then_resume_late)
+    worker = mcp_runtime._ServerWorker(loop, "owned", {})
+    worker._queue = SimpleNamespace(put_nowait=complete)
+
+    with pytest.raises(TimeoutError):
+        worker.list_tools(1.0)
+
+
+@pytest.mark.unit
+def test_real_one_shot_discovery_timeout_is_bare(tmp_path):
+    import sys
+
+    from jarvis.tools.external.mcp_client import MCPClient
+
+    reached = tmp_path / "second-page"
+    server = r'''import json
+from pathlib import Path
+import sys
+import time
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message["method"]
+    params = message.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "owned-timeout", "version": "1"}}
+    elif method == "tools/list":
+        if params.get("cursor") == "second":
+            Path(sys.argv[1]).touch()
+            time.sleep(4)
+            result = {"tools": []}
+        else:
+            result = {"tools": [], "nextCursor": "second"}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+'''
+    client = MCPClient({
+        "fixture": {"command": sys.executable, "args": ["-I", "-c", server, str(reached)], "timeout_sec": 1},
+    })
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(client.list_tools_async("fixture"))
+    assert reached.exists()
 
 
 @pytest.mark.unit
