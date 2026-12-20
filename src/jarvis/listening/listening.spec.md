@@ -536,9 +536,9 @@ Startup distinguishes checking/downloading model files, loading into memory and 
 Every faster-whisper load, including cache and CPU recovery, prepares complete
 local model files before CTranslate2 initialisation. The installed downloader
 owns model aliases and Hub cache resolution. Cached files and user-supplied local
-directories require non-empty weights, configuration, tokeniser and vocabulary;
-an incomplete local directory produces an error rather than downloading a
-replacement or a tokeniser.
+directories require non-empty weights, configuration, tokeniser and vocabulary.
+Absolute and explicitly relative model paths must resolve to a complete local
+directory before any Hub lookup.
 
 Network preparation runs in a multiprocessing spawn child, compatible with the
 desktop's frozen-process bootstrap. It has a five-minute timeout, is terminated

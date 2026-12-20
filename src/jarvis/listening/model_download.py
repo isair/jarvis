@@ -4,6 +4,7 @@ from os import stat_result
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
 
+from jarvis.config import is_explicit_relative_model_path
 from jarvis.debug import debug_log
 
 
@@ -196,10 +197,9 @@ def _run_download_worker(model_name: str, timeout_sec: float = 300) -> str:
 
 def prepare_faster_whisper_model(model_name: str) -> str:
     """Return complete local files, isolating every required network download."""
-    from faster_whisper.utils import download_model
-
+    model_path = Path(model_name)
     try:
-        model_status = _stat_if_present(Path(model_name))
+        model_status = _stat_if_present(model_path)
     except OSError as error:
         category = _download_error_category(error)
         debug_log(f'Whisper configured model path check failed: {category}', 'voice')
@@ -208,6 +208,11 @@ def prepare_faster_whisper_model(model_name: str) -> str:
         if detail := _faster_whisper_file_error(model_name):
             raise ModelDownloadError('incomplete', detail)
         return model_name
+    if model_path.anchor or is_explicit_relative_model_path(model_name):
+        raise ModelDownloadError('incomplete', 'configured local model directory is unavailable')
+
+    from faster_whisper.utils import download_model
+
     try:
         path = download_model(model_name, local_files_only=True)
         if _faster_whisper_file_error(path) is None:

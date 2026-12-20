@@ -18,6 +18,10 @@ Every declared default is represented in typed runtime Settings. Saved values ta
 
 `shush_detection_enabled` controls the acoustic interruption shortcut independently of text stop phrases. The listener reads the spectral ratio, energy floor and consecutive frame count from the same selected configuration file.
 
+Whisper model references retain explicit current- and parent-directory prefixes
+through settings loading. Home-relative model paths expand using the shared
+path resolver.
+
 ## Local document permissions
 
 `document_search_enabled` defaults to false and `document_search_paths` to an
