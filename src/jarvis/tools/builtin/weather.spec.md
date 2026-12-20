@@ -25,6 +25,13 @@ named place, the model calls with empty arguments and lets the tool resolve
 location before asking for clarification. Date and time phrases are not
 location arguments.
 
+## Duplicate requests
+
+Within one reply, an omitted location, an empty string and whitespace-only
+strings identify the same weather lookup. Model retries reuse the recorded
+outcome. Explicit place names stay distinct from the implicit location and
+from each other. A later user question can fetch a fresh forecast.
+
 ## Missing personal context
 
 When explicit arguments, detected coordinates and current-utterance extraction
