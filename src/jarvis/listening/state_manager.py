@@ -2,7 +2,7 @@
 
 import time
 import threading
-from typing import Optional
+from typing import Callable, Optional
 from enum import Enum
 from datetime import datetime
 from dataclasses import dataclass
@@ -62,6 +62,7 @@ class StateManager:
         self._hot_window_activation_timer: Optional[threading.Timer] = None
         self._hot_window_expiry_timer: Optional[threading.Timer] = None
         self._hot_window_generation = 0
+        self._hot_window_activity_release: Optional[Callable[[], bool]] = None
         self._voice_debug: bool = False  # Cache for use in timer callbacks
 
         # Stop flag for background threads
@@ -269,6 +270,31 @@ class StateManager:
                 self._hot_window_expiry_timer.cancel()
                 self._hot_window_expiry_timer = None
 
+    def _publish_hot_window_activity(self) -> None:
+        """Acquire follow-up activity with the listening state lock held."""
+        try:
+            from jarvis.activity import JarvisState, get_jarvis_state
+            manager = get_jarvis_state()
+            owner = manager.acquire_state(
+                JarvisState.LISTENING, restore_state=JarvisState.IDLE,
+                protected_states={JarvisState.THINKING, JarvisState.SPEAKING,
+                                  JarvisState.DICTATING, JarvisState.DICTATION_PROCESSING},
+            )
+            if owner is not None:
+                self._hot_window_activity_release = lambda: manager.release_state(owner)
+        except Exception as exc:
+            debug_log(f"hot window activity unavailable: {type(exc).__name__}", "state")
+
+    def _release_hot_window_activity(self) -> None:
+        """Release the publication owned by the window, if it is still current."""
+        release = self._hot_window_activity_release
+        self._hot_window_activity_release = None
+        if release is not None:
+            try:
+                release()
+            except Exception as exc:
+                debug_log(f"hot window activity release unavailable: {type(exc).__name__}", "state")
+
     def reset_hot_window_expiry(self) -> None:
         """Reset the hot window expiry timer to give the user the full window.
 
@@ -291,6 +317,7 @@ class StateManager:
                 # Expired while processing echo — reactivate
                 self._state = ListeningState.HOT_WINDOW
                 self._hot_window_start_time = time.time()
+                self._publish_hot_window_activity()
                 debug_log("hot window reactivated (expired during echo processing)", "state")
                 try:
                     print(f"👂 Listening for follow-up ({int(self.hot_window_seconds)}s)...", flush=True)
@@ -322,27 +349,21 @@ class StateManager:
                         return
                     self._hot_window_expiry_timer = None
                     self._hot_window_generation += 1
+                    expired_generation = self._hot_window_generation
                     self._state = ListeningState.WAKE_WORD
                     self._hot_window_span_end = time.time()
+                    expiry_time = self._hot_window_span_end
+                    started_at = self._hot_window_start_time
+                    self._release_hot_window_activity()
 
-                expiry_time = self._hot_window_span_end
-                duration = expiry_time - self._hot_window_start_time if self._hot_window_start_time > 0 else 0
+                duration = expiry_time - started_at if started_at > 0 else 0
                 expiry_time_str = datetime.fromtimestamp(expiry_time).strftime('%H:%M:%S.%f')[:-3]
                 debug_log(f"hot window expired (timer) at {expiry_time_str} after {duration:.2f}s", "state")
 
-                # Set face state to IDLE
-                try:
-                    from jarvis.activity import get_jarvis_state, JarvisState
-                    face_state_manager = get_jarvis_state()
-                    face_state_manager.set_state(JarvisState.IDLE)
-                    debug_log("face state set to IDLE (hot window timer expiry)", "state")
-                except ImportError:
-                    # Desktop app not available (headless mode)
-                    pass
-                except Exception as e:
-                    debug_log(f"failed to set face state to IDLE: {e}", "state")
-
-                # Always show user-facing output
+                with self._state_lock:
+                    if (self._should_stop or expired_generation != self._hot_window_generation
+                            or self._state != ListeningState.WAKE_WORD):
+                        return
                 try:
                     print("💤 Returning to wake word mode\n", flush=True)
                 except Exception:
@@ -394,24 +415,18 @@ class StateManager:
                         return
                     self._state = ListeningState.HOT_WINDOW
                     self._hot_window_start_time = time.time()
+                    activation_time = self._hot_window_start_time
                     self._hot_window_span_end = 0.0
                     generation = self._hot_window_generation
+                    self._publish_hot_window_activity()
 
-                activation_time_str = datetime.fromtimestamp(self._hot_window_start_time).strftime('%H:%M:%S.%f')[:-3]
+                activation_time_str = datetime.fromtimestamp(activation_time).strftime('%H:%M:%S.%f')[:-3]
                 debug_log(f"hot window activated at {activation_time_str} for {self.hot_window_seconds}s (after {self.echo_tolerance}s echo delay)", "state")
 
-                # Set face state to LISTENING
-                try:
-                    from jarvis.activity import get_jarvis_state, JarvisState
-                    face_state_manager = get_jarvis_state()
-                    face_state_manager.set_state(JarvisState.LISTENING)
-                    debug_log("face state set to LISTENING (hot window activated)", "state")
-                except ImportError:
-                    pass
-                except Exception as e:
-                    debug_log(f"failed to set face state to LISTENING: {e}", "state")
-
-                # Always show user-facing output
+                with self._state_lock:
+                    if (self._should_stop or generation != self._hot_window_generation
+                            or self._state != ListeningState.HOT_WINDOW):
+                        return
                 try:
                     print(f"👂 Listening for follow-up ({int(self.hot_window_seconds)}s)...", flush=True)
                 except Exception as e:
@@ -461,19 +476,9 @@ class StateManager:
 
                 self._state = ListeningState.WAKE_WORD
                 self._hot_window_span_end = time.time()
+                self._release_hot_window_activity()
 
                 debug_log("hot window expired (poll)", "state")
-
-                # Set face state to IDLE (awake and ready, waiting for wake word)
-                try:
-                    from jarvis.activity import get_jarvis_state, JarvisState
-                    face_state_manager = get_jarvis_state()
-                    face_state_manager.set_state(JarvisState.IDLE)
-                    debug_log("face state set to IDLE (hot window poll expiry)", "state")
-                except ImportError:
-                    pass
-                except Exception as e:
-                    debug_log(f"failed to set face state to IDLE: {e}", "state")
 
                 # Always show user-facing output
                 try:
@@ -499,19 +504,9 @@ class StateManager:
             if self.is_hot_window_active():
                 self._state = ListeningState.WAKE_WORD
                 self._hot_window_span_end = time.time()
+                self._release_hot_window_activity()
 
                 debug_log("hot window manually expired", "state")
-
-                # Set face state to IDLE (awake and ready, waiting for wake word)
-                try:
-                    from jarvis.activity import get_jarvis_state, JarvisState
-                    face_state_manager = get_jarvis_state()
-                    face_state_manager.set_state(JarvisState.IDLE)
-                    debug_log("face state set to IDLE (hot window manually expired)", "state")
-                except ImportError:
-                    pass
-                except Exception as e:
-                    debug_log(f"failed to set face state to IDLE: {e}", "state")
 
                 # Always show user-facing output
                 try:
@@ -543,3 +538,4 @@ class StateManager:
             self._cancel_hot_window_expiry_timer()
 
             self._state = ListeningState.WAKE_WORD
+            self._release_hot_window_activity()

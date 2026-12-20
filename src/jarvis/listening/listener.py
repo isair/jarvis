@@ -1123,12 +1123,15 @@ class VoiceListener(threading.Thread):
         )
         transferred = False
 
-        def release_query(outcome=None):
+        def release_query():
             if owner is not None:
                 released = manager.release_state(owner)
                 debug_log(f'Voice thinking cleanup: released={released}', 'voice')
 
-        def on_complete():
+        def on_terminal(outcome):
+            release_query()
+            if failed or outcome != 'completed':
+                return
             with self._audio_state_lock:
                 if self._transcription_is_current(generation):
                     self.activate_hot_window()
@@ -1158,8 +1161,7 @@ class VoiceListener(threading.Thread):
                 return
             if reply and self.tts is not None and self.tts.enabled:
                 debug_log(f'Queueing voice output ({len(reply)} chars)', 'voice')
-                self.tts.speak(reply, completion_callback=None if failed else on_complete,
-                               terminal_callback=release_query)
+                self.tts.speak(reply, terminal_callback=on_terminal)
                 transferred = True
         finally:
             self._stop_thinking_tune()
