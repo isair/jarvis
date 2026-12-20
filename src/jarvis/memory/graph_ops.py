@@ -1315,7 +1315,7 @@ def format_warm_profile_block(profile: dict[str, str]) -> str:
     produce under uncertainty ("I don't have information the user has
     shared in prior conversations"). Naming the section exactly what
     the denial refers to short-circuits the denial pattern — see the
-    CLAUDE.md note on denial-template mirroring.
+    AGENTS.md note on denial-template mirroring.
     """
     user = (profile.get("user") or "").strip()
     directives = (profile.get("directives") or "").strip()
