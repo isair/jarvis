@@ -1,6 +1,7 @@
 ## Product vision and scope
 
 - Privacy first. Keep Jarvis offline-first. Accept only backends that can run fully locally, including user-configured self-hostable endpoints. Decline vendor-only cloud integrations even as opt-ins and offer a local alternative.
+- Keep the website static. Use only public assets. No analytics, external scripts or fonts, or forms that collect visitor data.
 - Keep one voice-first conversation. Chat, accessibility, settings and visual controls should support it. Before implementation, during review and before merge, assess product fit. For features and substantial abstractions, state the user problem, how voice/chat serves it and whether simplifying the existing flow would suffice. Weigh benefit against extra UI, complexity, latency, resources, privacy and upkeep. Briefly state impact for routine fixes.
 - Passing tests or clearing a backlog cannot establish fit. Simplify, consolidate or decline weak proposals before polishing them. Record open decisions. Scope review never authorises removing features, deleting data or closing valid defects.
 
