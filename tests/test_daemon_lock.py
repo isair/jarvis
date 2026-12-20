@@ -53,7 +53,7 @@ def test_second_main_is_refused_without_reviving_a_stopping_daemon(tmp_path, mon
     from jarvis import daemon
     monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "jarvis_daemon.lock"))
     ran = []
-    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False: ran.append(smoke_test))
+    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False, **_: ran.append(smoke_test))
 
     held = acquire_daemon_lock()  # a first daemon, mid-shutdown
     monkeypatch.setattr(daemon, "_global_stop_requested", False)
@@ -124,7 +124,7 @@ sys.stdin.read()
 def test_exception_in_daemon_releases_lock(tmp_path, monkeypatch):
     from jarvis import daemon
     monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "daemon.lock"))
-    def fail(smoke_test=False):
+    def fail(smoke_test=False, **_):
         raise RuntimeError("startup failed")
     monkeypatch.setattr(daemon, "_run_daemon", fail)
     with pytest.raises(RuntimeError, match="startup failed"):
@@ -140,7 +140,7 @@ def test_smoke_initialisation_cannot_revive_active_daemon(tmp_path, monkeypatch)
     monkeypatch.setenv("JARVIS_DAEMON_LOCK", str(tmp_path / "daemon.lock"))
     held = acquire_daemon_lock()
     ran = []
-    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False: ran.append(smoke_test))
+    monkeypatch.setattr(daemon, "_run_daemon", lambda smoke_test=False, **_: ran.append(smoke_test))
     monkeypatch.setattr(daemon, "_global_stop_requested", True)
     try:
         with pytest.raises(RuntimeError, match="already running"):
