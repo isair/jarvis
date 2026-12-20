@@ -1,9 +1,11 @@
 ---
 name: spec-listening
-description: "Use when changing or reviewing voice capture, VAD, Whisper, wake names, intent, hot windows and stop controls."
+description: "Use when changing or reviewing voice capture, VAD, Whisper, wake names, model warmup, intent, hot windows and stop controls."
 paths:
   - src/jarvis/listening/**
   - src/jarvis/utils/audio_capture.py
+  - src/jarvis/llm/ollama.py
+  - src/jarvis/tools/selection.py
   - tests/test_listen*.py
   - tests/test_wake*.py
   - tests/test_hot_window_timer_ownership.py
@@ -11,6 +13,7 @@ paths:
 ---
 
 - Keep inference and diagnostics off the audio callback. Use input devices only, exact then partial name matches. Report missing named inputs. Frame by actual sample rate. Apply VAD and the configured energy floor before recognition. Zero disables the floor. Warmup failure permits lazy loading.
+- Share the chat context size across Ollama warmup, intent, LLM tool routing, planning and spoken replies. Switching windows can reload the same model mid-turn. Preserve each call's generation cap and deadline. Skip startup probes in low-power mode.
 - Bind audio to its capture generation and playback timing. Drop results invalidated by shutdown or dictation. On both recognition backends deliver low-confidence events in segment order on the listener thread, checking validity after callbacks. Never dispatch rejected text.
 - Match complete Unicode names after canonical composition and case folding. Allow fuzzy matching only for a single-word primary name with at most one extra character. Substitute literal aliases only in the judge copy. Keep recognised requests separate from transcript references.
 - Skip ambient judging. Distinguish mentions from address. Fall back to wake detection on judge failure. Allow non-echo follow-ups inside the hot window. Echo cannot extend it. Activate after echo tolerance and serialise replacement, expiry and shutdown. Stale timers have no effect.

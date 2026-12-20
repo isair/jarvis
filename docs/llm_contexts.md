@@ -206,7 +206,7 @@ limits.
 - **Inputs**: user query, tool catalogue (builtin + MCP with bounded descriptions and required input names), optional narrow-down hint and redacted speech snapshot. The router distinguishes a resolved subject from an available answer when interpreting transcript or dialogue references. User-prompt order is KV-cache-disciplined: the mostly-static catalogue opens, the dynamic hint (time + dialogue) follows, the query is the final token — consecutive router calls in one conversation share the full catalogue as prefix.
 - **System prompt**: inline (~lines 260-315). Identifies the requested operation before selecting up to five matching tool capabilities.
 - **Output**: JSON with a non-empty `requested_operation` English translation preserving the requested verb and target and a `tools` array of exact names. Only the array contributes names; invalid output uses keyword fallback. An empty array means no additional tools. Capped at `_LLM_MAX_SELECTED` (5). The router includes `stop`; the reply engine also exposes `toolSearchTool`.
-- **Limits**: `llm_timeout_sec`, `temperature: 0`. `max_tokens: 1024` (`_ROUTER_TOKEN_BUDGET`), covering reasoning plus the tool-name answer on every backend. On failure → keyword strategy.
+- **Limits**: `llm_timeout_sec`, `temperature: 0`. Ollama uses the same 8,192-token context as warmup, intent classification and chat. The generation cap is `max_tokens: 1024` (`_ROUTER_TOKEN_BUDGET`), covering reasoning plus the tool-name answer on every backend. On failure → keyword strategy.
 - **Caching**: selections reuse a namespaced canonical-JSON fingerprint of the redacted query, strategy, live context hint, redacted speech snapshot and builtin/MCP definitions (names, descriptions and input schemas). Changed dialogue, live facts or capabilities require fresh routing. Dictionary insertion order does not affect identity, and keys remain bounded. Cleared on `stop` and new-conversation entry.
 - **Carry-over guard (engine-side overlay)**: after the cache lookup/write, the engine inspects the previous assistant turn's tool calls. When a previous tool reported `success=False` on its `ToolExecutionResult` (read via the `tool_failed` flag stamped onto each recorded tool result), that tool name is unioned back into the local `routed_tools` for this turn only. Compensates for small routers that misroute follow-ups where the user is supplying missing info (e.g. "I'm in London" routing to `webSearch` after a stalled `getWeather` chain). Successful chains do not carry over — a genuine new short ask after a completed chain keeps the router pick clean. The augmentation never touches the cache; replays of the same query in future turns get the raw router output.
 
@@ -463,19 +463,16 @@ user input
 7. Narrow `llm_thinking_enabled` to router/planner only, not every context.
 8. Intent judging has a six-second configured deadline. Frame capture runs independently; intent decisions and query dispatch remain serial.
 
-## 21. Model warm-up probe (OpenAI-compatible path)
+## 21. Model warm-up probes
 
-- **Source**: `src/jarvis/llm/openai_compatible.py` — `warm_up()` (Phase 2)
-- **Trigger**: once per model (chat, judge, router) at listener startup, run in parallel daemon threads; the embed model takes a separate path via `backend.embed()` (see Notes)
-- **Model / gating**: the model being warmed, via shared `http.post` (not via `chat()`, no response parsing). The two-phase probe (GET /models + POST /chat/completions) is specific to the `openai_compatible` provider; Ollama checks `/api/version` then uses a one-token `POST /api/chat` probe.
-- **What is sent**: a fixed `{"role": "user", "content": "ping"}` message, `max_tokens=1`, `stream=False`
-- **Gating**: startup skips LLM probes in low-power mode. Otherwise, configured chat and judge models are probed; the router participates when LLM tool selection is enabled. Roles sharing a model share a probe. Ollama sends its chat probe with `keep_alive`.
-- **Output**: `True`/`False`, reported as model warmup probe passed/failed, grouped by shared chat/judge/router model. Full requests and their deadlines are explicitly not tested. The configured intent deadline is shown separately; warmup success is not a guarantee that a full intent request will meet it.
-- **Limits**: preceded by `GET /models` (Phase 1, capped at 25 % of budget, max 5 s); Phase 2 timeout is `max(0.1, timeout_sec - list_to)` with caller default 60 s. The embed warmup path does not use this two-phase split — it passes the full timeout directly to `backend.embed()`.
-- **Data flow**: `warm_up()` → shared `http.post` → `resp.ok` (any 2xx) → `bool` returned to `_start_llm_warmup()` → listener startup print
-- **Notes**: Best-effort and non-blocking. A failed warmup never prevents the listener from starting. The Ollama probe performs minimal inference, but neither provider's probe exercises the full intent prompt or router tool selection.
+The listener starts one probe per distinct chat, intent and LLM routing model in parallel. Low-power mode skips these probes. Each backend sends a fixed ping with streaming disabled and a one-token generation cap.
 
-    The **embed warmup** is a separate path: `listener.py:_start_llm_warmup` calls `backend.embed("ping", embed_model)` instead of `backend.warm_up()`. This is because embedding-only models (e.g. nomic-embed-text, modernbert) are not served on the `/chat/completions` endpoint. The embed probe uses the provider's embedding endpoint with a single-token input and has no Phase 1 reachability check. It runs independently even when the embedding model name matches chat, since chat success cannot prove embedding support or connectivity to a separately configured embedding provider.
+- **Ollama** (`src/jarvis/llm/ollama.py`) checks `GET /api/version` for up to five seconds, then sends `POST /api/chat` with a system message, `keep_alive`, zero temperature and `num_ctx: 8192`. The shared chat window avoids a change of runner settings between warmup, intent, routing, planning and speech rendering. The chat timeout is the remaining budget with a one-second minimum. HTTP 200 indicates success.
+- **OpenAI-compatible** (`src/jarvis/llm/openai_compatible.py`) checks `GET /models` with a quarter of the budget clamped to one to five seconds, then sends `POST /chat/completions` with the remaining budget and a 0.1-second minimum. The result is `resp.ok`. Ollama context and residency options stay off this path.
+
+Both `warm_up()` methods return a boolean to `_start_llm_warmup()`. The listener groups results by model and reports the intent deadline separately. A successful probe cannot guarantee a full prompt meets its deadline. Failure permits lazy loading.
+
+The **embed warmup** is a separate path: `listener.py:_start_llm_warmup` calls `backend.embed("ping", embed_model)` instead of `backend.warm_up()`. This is because embedding-only models (e.g. nomic-embed-text, modernbert) are not served on the `/chat/completions` endpoint. The embed probe uses the provider's embedding endpoint with a single-token input and has no Phase 1 reachability check. It runs independently even when the embedding model name matches chat, since chat success cannot prove embedding support or connectivity to a separately configured embedding provider.
 
 ---
 

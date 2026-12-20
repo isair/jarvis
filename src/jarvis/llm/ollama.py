@@ -18,7 +18,7 @@ from . import http
 from .errors import is_timeout_error
 from .streaming import check_stream_deadline, iter_stream_lines
 from .backend import (
-    LLMBackend, ToolsNotSupportedError, response_is_incomplete,
+    CHAT_CONTEXT_TOKENS, LLMBackend, ToolsNotSupportedError, response_is_incomplete,
     strip_nonstandard_message_fields,
 )
 
@@ -268,7 +268,7 @@ class OllamaBackend(LLMBackend):
             "messages": sanitised,
             "stream": False,
             "cache_prompt": True,
-            "options": {"num_ctx": 8192},
+            "options": {"num_ctx": CHAT_CONTEXT_TOKENS},
             "think": thinking,
         }
         # ``extra_options`` keys land at the Ollama wire root for known
@@ -415,7 +415,11 @@ class OllamaBackend(LLMBackend):
                     ],
                     "stream": False,
                     "keep_alive": keep_alive,
-                    "options": {"num_predict": 1, "temperature": 0.0},
+                    "options": {
+                        "num_ctx": CHAT_CONTEXT_TOKENS,
+                        "num_predict": 1,
+                        "temperature": 0.0,
+                    },
                 },
                 timeout=remaining,
             ) as resp:

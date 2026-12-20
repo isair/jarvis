@@ -965,3 +965,31 @@ class TestOllamaBackendSanitizesMessages:
         assert sys_msg["role"] == "system"
         assert sys_msg["content"] == "You are a helpful assistant."
         assert "_is_context_injected" not in sys_msg
+
+
+@pytest.mark.parametrize("phase", ["warmup", "routing"])
+@patch("jarvis.llm.http.post")
+@patch("jarvis.llm.http.get")
+def test_ollama_voice_requests_share_the_chat_context(mock_get, mock_post, phase):
+    from jarvis.llm import OllamaBackend
+    from jarvis.tools.registry import ToolSpec
+    from jarvis.tools.selection import ToolSelectionStrategy, select_tools
+
+    model = "local-model"
+    backend = OllamaBackend("http://localhost:11434")
+    mock_get.return_value = _make_response(json_data={"version": "0.5.1"})
+    selection = json.dumps({"requested_operation": "Get forecast", "tools": ["getWeather"]})
+    mock_post.return_value = _make_response(json_data={"message": {"content": selection}})
+
+    if phase == "warmup":
+        assert backend.warm_up(model)
+    else:
+        tools = select_tools(
+            "What is the weather?", {"getWeather": ToolSpec("getWeather", "Get forecast")},
+            {}, ToolSelectionStrategy.LLM, llm_backend=backend, llm_model=model,
+        )
+        assert "getWeather" in tools
+    requested = mock_post.call_args.kwargs["json"]["options"].get("num_ctx")
+
+    backend.chat(model, [{"role": "user", "content": "Hello"}])
+    assert requested == mock_post.call_args.kwargs["json"]["options"]["num_ctx"]

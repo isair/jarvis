@@ -16,6 +16,10 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, Optional
 
 
+# A shared window lets Ollama keep the same model loaded across a voice turn.
+CHAT_CONTEXT_TOKENS = 8192
+
+
 # Fields allowed per message ``role`` in the OpenAI Chat Completions schema.
 # Any field outside this set (e.g. engine-internal annotations like
 # ``tool_name``, ``tool_failed``, ``_is_context_injected``) MUST be
