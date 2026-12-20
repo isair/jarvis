@@ -44,35 +44,8 @@ from typing import List, Optional, Sequence, Tuple
 
 from .prompts.tool_arguments import TOOL_ARGUMENT_GUIDANCE
 from ..debug import debug_log
-from ..llm import CHAT_CONTEXT_TOKENS, get_llm_backend, resolve_model, Tier, extract_text_from_response
-
-
-def call_llm_direct(*, cfg, chat_model, system_prompt, user_content,
-                    timeout_sec=10.0, thinking=False, num_ctx=4096,
-                    temperature=None, max_tokens=None, response_schema=None):
-    """Local indirection: route the planner's chat call through the
-    backend configured by ``cfg.llm_provider``.
-
-    Kept module-level so tests can patch this single symbol to intercept
-    every planner LLM call without reaching into the backend ABC.
-    """
-    backend = get_llm_backend(cfg)
-    if response_schema is not None:
-        options = {'response_schema': response_schema, 'num_ctx': num_ctx}
-        if temperature is not None:
-            options['temperature'] = temperature
-        if max_tokens is not None:
-            options['max_tokens'] = max_tokens
-        return extract_text_from_response(backend.chat(
-            chat_model, [{'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': user_content}],
-            timeout_sec=timeout_sec, thinking=thinking, extra_options=options,
-        ))
-    return backend.direct(
-        chat_model, system_prompt, user_content,
-        timeout_sec=timeout_sec, thinking=thinking,
-        num_ctx=num_ctx, temperature=temperature,
-        max_tokens=max_tokens,
-    )
+from ..llm import CHAT_CONTEXT_TOKENS, resolve_model, Tier
+from ..llm.factory import call_llm_direct
 
 
 # Hard cap on plan length. Small models happily emit 10+ step plans that

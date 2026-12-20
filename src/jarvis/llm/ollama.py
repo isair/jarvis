@@ -104,7 +104,7 @@ class OllamaBackend(LLMBackend):
         user_content: str,
         timeout_sec: float = 10.0,
         thinking: bool = False,
-        num_ctx: int = 4096,
+        num_ctx: int = CHAT_CONTEXT_TOKENS,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> Optional[str]:
@@ -112,10 +112,8 @@ class OllamaBackend(LLMBackend):
         ``ask_coach`` features.
 
         ``num_ctx`` controls Ollama's context window for this call.
-        Default 4096 is fine for small classification-shaped passes;
-        callers that assemble richer prompts (planner with dialogue +
-        memory + tool catalogue) should pass a larger value to avoid
-        silent truncation.
+        Use the shared chat window even for short helpers so switching
+        between calls does not force a model reload.
 
         ``temperature`` is forwarded to Ollama when set. Pass ``0.0``
         for classification / extraction calls where determinism beats
@@ -205,7 +203,7 @@ class OllamaBackend(LLMBackend):
             "messages": messages,
             "stream": True,
             "cache_prompt": True,
-            "options": {"num_ctx": 4096},
+            "options": {"num_ctx": CHAT_CONTEXT_TOKENS},
             "think": _thinking_level(chat_model, thinking),
         }
 
@@ -256,7 +254,7 @@ class OllamaBackend(LLMBackend):
         raw response JSON. Caller is responsible for interpreting
         assistant content (including JSON / tool calls).
 
-        Main agentic chat uses ``num_ctx=8192`` so the system prompt
+        Chat uses the shared context window so the system prompt
         (tool list + protocol guidance + memory context) does not
         overflow and force Ollama to truncate the tool schema — small
         models like ``gemma4:e2b`` then fall back to pre-trained

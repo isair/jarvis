@@ -16,7 +16,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, Optional
 
 
-# A shared window lets Ollama keep the same model loaded across a voice turn.
+# A shared window lets Ollama keep the same model loaded across chat, voice and background helpers.
 CHAT_CONTEXT_TOKENS = 8192
 
 
@@ -106,7 +106,7 @@ class LLMBackend(ABC):
         user_content: str,
         timeout_sec: float = 10.0,
         thinking: bool = False,
-        num_ctx: int = 4096,
+        num_ctx: int = CHAT_CONTEXT_TOKENS,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> Optional[str]:
