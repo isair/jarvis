@@ -13,6 +13,11 @@ backend. The daemon reports availability after startup, and continues initialisi
 the listener and text chat when speech output is unavailable. Saved settings are
 unchanged; restarting Jarvis creates a fresh engine that can load a repaired model.
 
+For Piper voices that use eSpeak, missing or empty core phoneme tables
+disable speech at startup. The first reply must never enter the native
+phonemiser with missing tables. Voices that operate on text directly do
+not require these files.
+
 ## Queued utterance ownership
 
 Each speech submission returns a cancellable `SpeechRequest` that owns its
