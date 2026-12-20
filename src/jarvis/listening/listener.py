@@ -6,6 +6,8 @@ Coordinates audio capture, speech recognition, echo detection, and state managem
 
 from __future__ import annotations
 import functools
+import re
+import unicodedata
 import os
 import threading
 import time
@@ -51,6 +53,24 @@ class LowConfidenceEvent:
     confidence: float
     transcript: str
     reason: Literal["low_confidence"] = "low_confidence"
+
+
+def _continues_exchange(heard: str, spoken: str) -> bool:
+    """Conservative cues for a hot-window follow-up when inference fails."""
+    questions = ("?", "？", "؟")
+    if not heard:
+        return False
+    if heard.endswith(questions) or spoken.rstrip().endswith(questions):
+        return True
+    if unicodedata.category(heard[-1]).startswith("P"):
+        return False
+
+    # ASR can omit punctuation. Require a word in common with playback.
+    # Literal echoes are checked separately with combining marks intact.
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"\w+", unicodedata.normalize("NFC", text).casefold()))
+
+    return bool(words(heard) & words(spoken))
 
 
 def is_whisper_hallucination(no_speech_prob: float, threshold: float) -> bool:
@@ -350,7 +370,6 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
 
     Returns ``True`` if a cache directory was found and deleted.
     """
-    import re
     import shutil
 
     # CTranslate2 error format:
@@ -978,11 +997,10 @@ class VoiceListener(threading.Thread):
                 reason = self._intent_judge.last_failure_reason or "no segments or unavailable"
                 print(f"  🧠 Intent judge: unavailable ({reason})", flush=True)
                 debug_log(f"intent judge returned None — falling back ({reason})", "voice")
-                # A recovered interruption can span the end of playback.
-                # Ordinary ambient speech needs a verdict or a wake word.
-                if could_be_hot_window and accepted_text != text.strip():
-                    last_tts_text_fb = (self.echo_detector._last_tts_text or "") if same_tts_context else ""
-                    is_pure_echo = self.echo_detector.is_hot_window_echo(text_lower, last_tts_text_fb)
+                if could_be_hot_window and (
+                    accepted_text != text.strip() or _continues_exchange(accepted_text, last_tts_text)
+                ):
+                    is_pure_echo = self.echo_detector.is_hot_window_echo(text_lower, last_tts_text)
                     if not is_pure_echo:
                         print(f"  🧠 Intent fallback: accepting hot window speech", flush=True)
                         debug_log(f"✅ Hot window fallback (judge unavailable): \"{text_lower}\"", "voice")
@@ -1290,7 +1308,6 @@ class VoiceListener(threading.Thread):
         Returns:
             True if the text appears to be a hallucination
         """
-        import re
         from collections import Counter
 
         if not text:

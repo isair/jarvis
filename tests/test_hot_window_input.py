@@ -1590,6 +1590,8 @@ def test_hot_window_does_not_collect_an_earlier_tts_fragment_as_new_query(heard)
 @pytest.mark.parametrize("judgment", [None, _make_judgment(confidence="low")])
 @pytest.mark.parametrize("heard,expected", [
     ("Asia.", ""),
+    ("Asia", ""),
+    ("South America", ""),
     ("Jarvin, search for Asia.", ""),
     ("Jarvis, search for Asia.", "Jarvis, search for Asia."),
     ("Computer, search for Asia.", "Computer, search for Asia."),
@@ -1632,5 +1634,19 @@ def test_hot_window_judge_receives_recognised_casing():
         speech = json.loads(prompt.split("<<<BEGIN SPEECH>>>")[1].split("<<<END SPEECH>>>")[0])
         assert speech["current_utterance"] == speech["transcript"][-1]["text"] == heard
         assert _accepted_query(listener) == heard
+    finally:
+        listener.state_manager.stop()
+
+
+@pytest.mark.unit
+def test_hot_window_question_can_receive_a_short_answer_on_timeout():
+    listener, _ = _create_listener(echo_tolerance=0.02, hot_window_seconds=3.0)
+    try:
+        listener.echo_detector.track_tts_start("Which continent?")
+        _simulate_tts_finish(listener)
+        _wait_for_hot_window_state(listener)
+        _install_intent_judge(listener, None)
+        _process_transcript(listener, "Asia.", utterance_energy=0.01)
+        assert _accepted_query(listener) == "Asia."
     finally:
         listener.state_manager.stop()
