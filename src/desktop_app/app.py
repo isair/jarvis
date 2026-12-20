@@ -2241,7 +2241,7 @@ class JarvisSystemTray:
 
                     result = progress_dialog.exec()
                     if result == QDialog.DialogCode.Accepted:
-                        # Update successful, exit app (diary already saved via pre_install_callback)
+                        # The installer waits for this process to exit before applying the update.
                         self.quit_app(skip_diary=True)
             elif show_no_update_dialog:
                 show_no_update(status.current_version)
