@@ -1046,45 +1046,50 @@ def _run_daemon(smoke_test: bool = False) -> None:
     else:
         print("📍 Location services disabled", flush=True)
 
-    # Initialize TTS
-    print(f"🔊 Initializing TTS engine ({cfg.tts_engine})...", flush=True)
-    tts = create_tts_engine(
-        engine=cfg.tts_engine,
-        enabled=cfg.tts_enabled,
-        voice=cfg.tts_voice,
-        rate=cfg.tts_rate,
-        # Chatterbox parameters
-        device=cfg.tts_chatterbox_device,
-        audio_prompt_path=cfg.tts_chatterbox_audio_prompt,
-        exaggeration=cfg.tts_chatterbox_exaggeration,
-        cfg_weight=cfg.tts_chatterbox_cfg_weight,
-        # Piper parameters
-        piper_model_path=cfg.tts_piper_model_path,
-        piper_speaker=cfg.tts_piper_speaker,
-        piper_length_scale=cfg.tts_piper_length_scale,
-        piper_noise_scale=cfg.tts_piper_noise_scale,
-        piper_noise_w=cfg.tts_piper_noise_w,
-        piper_sentence_silence=cfg.tts_piper_sentence_silence,
-    )
-    _global_tts_engine = tts  # Expose for face widget speaking animation
-    _start_tts_engine(tts)
+    tts = None
+    if not is_stop_requested():
+        print(f"🔊 Initializing TTS engine ({cfg.tts_engine})...", flush=True)
+    if not is_stop_requested():
+        tts = create_tts_engine(
+            engine=cfg.tts_engine,
+            enabled=cfg.tts_enabled,
+            voice=cfg.tts_voice,
+            rate=cfg.tts_rate,
+            # Chatterbox parameters
+            device=cfg.tts_chatterbox_device,
+            audio_prompt_path=cfg.tts_chatterbox_audio_prompt,
+            exaggeration=cfg.tts_chatterbox_exaggeration,
+            cfg_weight=cfg.tts_chatterbox_cfg_weight,
+            # Piper parameters
+            piper_model_path=cfg.tts_piper_model_path,
+            piper_speaker=cfg.tts_piper_speaker,
+            piper_length_scale=cfg.tts_piper_length_scale,
+            piper_noise_scale=cfg.tts_piper_noise_scale,
+            piper_noise_w=cfg.tts_piper_noise_w,
+            piper_sentence_silence=cfg.tts_piper_sentence_silence,
+        )
+        _global_tts_engine = tts  # Expose for face widget speaking animation
+        if not is_stop_requested():
+            _start_tts_engine(tts)
 
-    _global_task_manager = _create_task_service(db, cfg, _global_dialogue_memory)
-    if _global_task_manager is not None:
-        print("📋 Task service ready", flush=True)
+    if not is_stop_requested():
+        _global_task_manager = _create_task_service(db, cfg, _global_dialogue_memory)
+        if _global_task_manager is not None:
+            print("📋 Task service ready", flush=True)
 
-    # Initialize voice listening (only if dependencies available)
-    print("🎤 Preparing speech recognition in the background...", flush=True)
     voice_thread: Optional[threading.Thread] = None
-    voice_thread = VoiceListener(
-        db, cfg, tts, _global_dialogue_memory,
-    )
-    voice_thread.start()
-    _global_voice_listener = voice_thread
+    if not is_stop_requested():
+        print("🎤 Preparing speech recognition in the background...", flush=True)
+    if not is_stop_requested():
+        voice_thread = VoiceListener(db, cfg, tts, _global_dialogue_memory)
+        if not is_stop_requested():
+            voice_thread.start()
+            _global_voice_listener = voice_thread
 
     # Initialize dictation engine (hold-to-dictate)
     dictation = None
-    if bool(getattr(cfg, "dictation_enabled", True)):
+    dictation_enabled = bool(getattr(cfg, "dictation_enabled", True))
+    if voice_thread is not None and dictation_enabled and not is_stop_requested():
         try:
             from .dictation.dictation_engine import DictationEngine as _DE  # noqa: F811
 
@@ -1114,40 +1119,47 @@ def _run_daemon(smoke_test: bool = False) -> None:
                     pass
                 debug_log("dictation ended — listener resumed", "dictation")
 
-            dictation = _DE(
-                whisper_model_ref=lambda: voice_thread.model,
-                whisper_backend_ref=lambda: voice_thread._whisper_backend,
-                mlx_repo_ref=lambda: voice_thread._mlx_model_repo,
-                hotkey=cfg.dictation_hotkey,
-                sample_rate=int(getattr(cfg, "sample_rate", 16000)),
-                on_dictation_start=_on_dictation_start,
-                on_dictation_processing_start=_on_dictation_processing_start,
-                on_dictation_end=_on_dictation_end,
-                transcribe_lock=voice_thread.transcribe_lock,
-                voice_device=getattr(cfg, "voice_device", None),
-                filler_removal=getattr(cfg, "dictation_filler_removal", False),
-                custom_dictionary=getattr(cfg, "dictation_custom_dictionary", []),
-                cfg=cfg,
-                chat_model=cfg.llm_chat_model,
-                thinking=getattr(cfg, "dictation_thinking_enabled", False),
-            )
-            dictation.start()
-            _global_dictation_engine = dictation
-            if dictation._started:
-                from jarvis.dictation.dictation_engine import format_hotkey_display
-                hotkey_display = format_hotkey_display(cfg.dictation_hotkey)
-                print(f"🎙️ Dictation enabled (hold {hotkey_display} to dictate)", flush=True)
+            if not is_stop_requested():
+                dictation = _DE(
+                    whisper_model_ref=lambda: voice_thread.model,
+                    whisper_backend_ref=lambda: voice_thread._whisper_backend,
+                    mlx_repo_ref=lambda: voice_thread._mlx_model_repo,
+                    hotkey=cfg.dictation_hotkey,
+                    sample_rate=int(getattr(cfg, "sample_rate", 16000)),
+                    on_dictation_start=_on_dictation_start,
+                    on_dictation_processing_start=_on_dictation_processing_start,
+                    on_dictation_end=_on_dictation_end,
+                    transcribe_lock=voice_thread.transcribe_lock,
+                    voice_device=getattr(cfg, "voice_device", None),
+                    filler_removal=getattr(cfg, "dictation_filler_removal", False),
+                    custom_dictionary=getattr(cfg, "dictation_custom_dictionary", []),
+                    cfg=cfg,
+                    chat_model=cfg.llm_chat_model,
+                    thinking=getattr(cfg, "dictation_thinking_enabled", False),
+                )
+                if not is_stop_requested():
+                    dictation.start()
+                    _global_dictation_engine = dictation
+                    if dictation._started:
+                        from jarvis.dictation.dictation_engine import format_hotkey_display
+                        hotkey_display = format_hotkey_display(cfg.dictation_hotkey)
+                        print(f"🎙️ Dictation enabled (hold {hotkey_display} to dictate)", flush=True)
         except Exception as e:
             debug_log(f"dictation engine init failed: {e}", "dictation")
             print(f"  ⚠ Dictation not available: {e}", flush=True)
-    else:
+    elif not dictation_enabled:
         print("🎙️ Dictation disabled", flush=True)
+
+    startup_cancelled = is_stop_requested()
+    if startup_cancelled:
+        debug_log("daemon startup cancelled; cleaning up initialised services", "jarvis")
 
     if smoke_test:
         request_stop()
         timer_manager.shutdown(timeout_sec=0)
-        print("SMOKE_TEST_INIT_OK", flush=True)
-        debug_log("smoke test: all components initialised successfully", "jarvis")
+        if not startup_cancelled:
+            print("SMOKE_TEST_INIT_OK", flush=True)
+            debug_log("smoke test: all components initialised successfully", "jarvis")
 
         # Clean shutdown: stop engines, close database, tear down MCP runtime.
         # The caller is responsible for printing SMOKE_TEST_PASSED / FAILED.
@@ -1197,6 +1209,8 @@ def _run_daemon(smoke_test: bool = False) -> None:
         _global_tts_engine = None
         _global_dictation_engine = None
 
+        if startup_cancelled:
+            raise RuntimeError("Daemon smoke initialisation was cancelled")
         return
 
     # Periodic diary update checking
@@ -1258,7 +1272,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
             and os.environ.get("JARVIS_STDIN_IPC") == "1"
         )
     )
-    if _start_stdin_monitor:
+    if _start_stdin_monitor and not is_stop_requested():
         stdin_thread = threading.Thread(target=stdin_monitor, daemon=True)
         stdin_thread.start()
 

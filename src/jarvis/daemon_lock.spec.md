@@ -5,7 +5,10 @@ and cleanup. Independent handles contend both within a process and between
 processes. Unix uses non-blocking `flock`; Windows locks one byte with
 `msvcrt.locking`. Refused entry returns before resetting stop flags or
 changing runtime globals. Smoke initialisation follows the same ownership
-rule and raises on contention so it cannot report successful initialisation.
+rule and raises on contention. Once Stop reaches the lock owner, later
+speech, task, voice and dictation stages stay stopped. A stage that has
+already started can finish, and its resources go through normal shutdown.
+A cancelled smoke run reports failure after cleanup.
 
 The default file is `jarvis_daemon.lock` under macOS Application Support/Jarvis,
 Windows LOCALAPPDATA/Jarvis or Unix ~/.jarvis. `JARVIS_DAEMON_LOCK` overrides
