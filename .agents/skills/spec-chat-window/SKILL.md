@@ -1,10 +1,13 @@
 ---
 name: spec-chat-window
-description: 'Use for changes or reviews involving desktop text chat, shared voice history, redaction and daemon IPC.'
+description: "Use when changing or reviewing silent text chat, transcript seeding, IPC submission, Stop and daemon shutdown."
 paths:
   - src/desktop_app/chat_window.py
   - tests/test_chat*.py
   - src/jarvis/daemon.py
 ---
 
-Read the [behaviour contract](references/contract.md) before changing or reviewing `src/desktop_app/chat_window.py` or related behaviour. Keep typed and spoken turns in one redacted conversation. Never synthesise speech for a typed reply.
+- Accept directed text only while running. Use one worker and the voice query lock, dialogue, redaction and reply flow. Pass `tts=None` and `language=None`. Seed once from redacted history. Show no fabricated messages. Keep the visible transcript in memory.
+- Match in-process callbacks and `__CHAT__:` events. Deliver UI updates on the Qt thread. Log accepted queries even on cancellation or failure. Exclude busy or invalid submissions and cancelled or empty answers.
+- Stop cancels only the active query. Signal its owning process (`__CHAT_CANCEL__` over stdin for subprocesses). Suppress late results. Do not stop voice or assume in-flight inference has aborted.
+- Recheck shutdown under the lock. Close admission before normal or smoke cleanup. Five seconds triggers a warning only. Wait for admitted replies before final diary save and database closure under the same lock.

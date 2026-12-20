@@ -1,29 +1,14 @@
 ---
 name: spec-daemon-lock
-description: 'Use for changes or reviews involving per-user daemon lock, startup contention and shutdown ownership.'
+description: "Use when changing or reviewing daemon ownership, single-instance startup and cross-process activity snapshots."
 paths:
   - src/jarvis/daemon_lock.py
   - src/jarvis/daemon.py
   - tests/*daemon_lock*.py
+  - src/jarvis/activity.py
+  - tests/*activity*.py
 ---
 
-# Daemon ownership
-
-`daemon.main()` holds one per-user OS file lock for initialisation, execution
-and cleanup. Independent handles contend both within a process and between
-processes. Unix uses non-blocking `flock`; Windows locks one byte with
-`msvcrt.locking`. Refused entry returns before resetting stop flags or
-changing runtime globals. Smoke initialisation follows the same ownership
-rule and raises on contention so it cannot report successful initialisation.
-
-The default file is `jarvis_daemon.lock` under macOS Application Support/Jarvis,
-Windows LOCALAPPDATA/Jarvis or Unix ~/.jarvis. `JARVIS_DAEMON_LOCK` overrides
-the path. Parent directories are created on acquisition. The owner writes a
-fixed-width diagnostic PID field before the Windows lock byte. PID contents
-are advisory; lock acquisition determines ownership.
-
-Contention returns no handle. Other filesystem and lock errors propagate.
-Failure while recording ownership closes the handle. Normal release,
-exceptions from the runtime and process death release the OS lock. The file
-is retained and never unlinked during release, preserving a common inode for
-all contenders.
+- Hold the per-user OS lock through initialisation, runtime and cleanup, including smoke startup. Contention exits before changing globals. Treat PID text as diagnostic only. Propagate other failures, close handles on every exit and retain the lock file so contenders use the same inode.
+- Keep `activity.py` standard-library only. Start asleep. Serialise local assignment and publication. Close a unique sibling before recording its identity and atomically replacing `jarvis_state`. Replace a symlink itself. On unavailable or invalid snapshots fall back to the latest local state.
+- Temporary activity respects protected states. Acquire a token only after publication. Inherit the original restoration state on replacement unless overridden. Release only if both token and snapshot still match. Test a newer publication of the same enum and overlapping speech, query and dictation cleanup.

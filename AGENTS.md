@@ -37,7 +37,7 @@
 ## Maintaining AGENTS.md and skills
 
 - Keep only decision-changing rules in `AGENTS.md`. Put repo-specific rules above `---` and portable ones below, including when asked to remember something. Revise in place and prune stale or duplicate rules.
-- Before work, read `spec-*` skills matching the task or paths. Keep behaviour contracts there. Use targeted `paths` globs and link longer references from `SKILL.md`. Link each skill folder into both `.agents/skills/` and `.claude/skills/` via one source and a relative symlink.
+- Read matching `spec-*` skills before work. Keep only non-obvious behaviour and exceptions there. Use focused `paths` globs. Share one skill folder between `.agents/skills/` and `.claude/skills/` via a relative symlink.
 - Put repeatable workflows in skills. Extend an existing skill where possible. In `<name>/SKILL.md`, match YAML `name` to the folder and state purpose and triggers in `description`. State the goal, permissions and stopping conditions. Link optional detail where needed.
 - Check callers and links. Preserve exceptions and approval boundaries. Test decisions with a realistic request and a similar one outside scope.
 

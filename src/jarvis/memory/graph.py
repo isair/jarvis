@@ -637,7 +637,7 @@ class GraphMemoryStore:
 
         Root and the seeded fixed branches (see ``FIXED_BRANCHES``) are
         non-deletable — the warm profile and extractor routing rely on
-        their stable presence (spec-memory-graph §"Fixed Top-Level Branches").
+        their stable presence (spec-memory-graph).
         """
         if node_id == "root" or node_id in FIXED_BRANCH_IDS:
             return False

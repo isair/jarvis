@@ -1,20 +1,21 @@
 ---
 name: spec-local-files
-description: 'Use for changes or reviews involving localFiles operations, home-directory confinement and listing limits.'
+description: "Use when changing or reviewing local file operations and authorised document indexing, retrieval and citations."
 paths:
   - src/jarvis/tools/builtin/local_files.py
   - tests/tools/builtin/test_local_files*.py
+  - src/jarvis/tools/builtin/document_search.py
+  - src/jarvis/memory/document_*.py
+  - tests/tools/builtin/test_document_search*.py
 ---
 
-# Local files tool
+## File tools
 
-`localFiles` reads, writes, appends, lists and deletes files locally. It does not call an LLM or a network service. Paths are expanded and resolved before use, and the resolved target must be the user's home directory or a descendant.
+- `localFiles` requires a non-empty string path resolved inside home. Validate every glob prefix and matched parent before inspection. Label links without following targets. Hide rejected names and paths. Require a real boolean for recursion. Cap sorted listings at 50 with overflow count.
+- Write and append literal UTF-8 strings. Create parents on write. Decode only a bounded prefix with replacement and flag truncation beyond 10,000 characters.
 
-- `operation` and `path` are required. Supported operations are `list`, `read`, `write`, `append` and `delete`.
-- `path` must be a non-empty JSON string. Numbers, booleans, arrays and objects return a correctable error before path resolution or file access. Relative paths, including numeric filenames represented as strings, are supported.
-- Write and append require string `content`, which is stored literally as UTF-8. Write creates parent directories.
-- Listings use `glob` (default `*`). `recursive` defaults to false and must be a JSON boolean when supplied. Strings, numbers, null, arrays and objects return a correctable tool error without producing a listing.
-- False and omitted recursion apply the supplied glob to the target directory. True recursion applies the pattern recursively. Listings show at most 50 sorted entries and report the count of additional entries.
-- Listing directory prefixes and each matched entry's parent must resolve within the home directory. Expanded intermediate directories and links are checked before the next pattern component can inspect them, independently of whether the final filename exists. Patterns cannot expose filenames through external parents or directory links. Symbolic link entries in directory listings are labelled `LINK` using metadata that does not follow their targets. In-home parent selectors and directory links retain their matching behaviour. Listing failures return a generic correction hint without external filenames or resolved paths.
-- Reads decode a bounded prefix and return at most 10,000 characters, with an explicit truncation marker for longer text. One additional decoded character detects truncation without allocating the whole source. Invalid UTF-8 is replaced.
-- Errors return unsuccessful tool results. The reply engine decides how to explain errors or request corrected arguments.
+## Document search
+
+- Require enabled, explicitly granted folders. Only regular `.txt` and `.md` entries and resolved targets qualify. Never traverse directory links. Recheck granting root, target and source identity before reads, embedding and final delivery, including revocation during ranking.
+- Enforce `IndexLimits` across traversal, inference and cache. Cap calls by remaining deadline. Admit and publish whole files only, atomically with identity and normalised vectors in an independent SQLite index. Skip oversized files without starving smaller ones. Evict revoked, deleted or incompatible entries. Never publish cancelled work.
+- Return at most ten local matches with path, lines and excerpt as fenced, angle-escaped JSON data. Preserve citations and completeness outside digested prose. Report partial reasons even on empty searches. Cancellation or query embedding failure is unsuccessful.
