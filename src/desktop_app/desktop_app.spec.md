@@ -565,6 +565,10 @@ requirements of each bundled ELF file against the build baseline of 2.39.
 
 ## Speech packaging
 
+- Desktop builds collect Piper's local phoneme tables and language resources
+  beside the package that supplies the phonemiser. The build requires a
+  non-empty eSpeak phoneme table. A frozen voice can phonemise text offline
+  without a sound device or a downloaded voice model.
 - Frozen Linux builds use normal system lookup for PortAudio, with the bundled
   library as a fallback when ALSA configuration is available.
 - Desktop builds include faster-whisper's local speech detector assets. The installed engine's Turbo capability remains available in the frozen executable.
