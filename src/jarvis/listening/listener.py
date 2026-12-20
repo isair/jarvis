@@ -143,6 +143,44 @@ def _get_mic_permission_hint() -> str:
     else:
         return "`pactl list sources` or audio settings for your desktop environment"
 
+def _report_windows_mic_recovery(error: Exception) -> None:
+    """Guide recovery for a Windows probe or continuous input opening failure."""
+    message = str(error).casefold()
+    # PortAudio's unanticipated host error can include a native Windows code.
+    portaudio_code = error.args[1] if len(error.args) > 1 else None
+    host_error = error.args[2] if portaudio_code == -9999 and len(error.args) > 2 else ()
+    host_code = host_error[1] if isinstance(host_error, tuple) and len(host_error) == 3 else None
+    # E_ACCESSDENIED can be returned as a signed or unsigned HRESULT.
+    windows_denied = isinstance(host_code, int) and (host_code & 0xFFFFFFFF) == 0x80070005
+    access_denied = isinstance(error, PermissionError) or windows_denied or any(
+        detail in message for detail in (
+            "access denied", "access is denied", "permission denied", "unapproved",
+        )
+    )
+    debug_log(f"microphone startup failed (access denied: {access_denied})", "voice")
+    if access_denied:
+        print("     🔒 MICROPHONE ACCESS DENIED", flush=True)
+        print("        Open Windows Settings → Privacy & security → Microphone.", flush=True)
+        print("        Enable Microphone access and Let apps access your microphone.", flush=True)
+        print("        Enable Let desktop apps access your microphone, then restart Jarvis.", flush=True)
+        return
+
+    if "device" in message and ("in use" in message or "busy" in message):
+        print("     💡 If another app is using the microphone, close it and try again.", flush=True)
+    print(
+        "     💡 Test the selected microphone in Windows Sound settings, "
+        "or choose an available input in Jarvis Settings and restart Jarvis.",
+        flush=True,
+    )
+    # MME code 1 is a generic error, so the cause can still be permission-related.
+    if portaudio_code == -9999 and host_code in (None, 0, 1):
+        print(
+            "     🔒 If the problem persists, also check "
+            "Privacy & security → Microphone in Windows Settings.",
+            flush=True,
+        )
+
+
 def _resample(audio, src_rate: int, dst_rate: int):
     """Resample a 1-D float32 numpy array from *src_rate* to *dst_rate*.
 
@@ -1928,24 +1966,9 @@ class VoiceListener(threading.Thread):
                     print("     This may indicate Windows is blocking microphone access.", flush=True)
                     print("     Continuing anyway — voice input may not work.", flush=True)
                 elif mic_error[0] is not None:
-                    e = mic_error[0]
-                    error_str = str(e).lower()
-                    print(f"  ❌ Microphone permission check failed: {e}", flush=True)
-                    if "unapproved" in error_str or "denied" in error_str or "access" in error_str or "-9999" in str(e):
-                        print("", flush=True)
-                        print("  ┌─────────────────────────────────────────────────────────┐", flush=True)
-                        print("  │  🔒 MICROPHONE ACCESS BLOCKED BY WINDOWS               │", flush=True)
-                        print("  │                                                         │", flush=True)
-                        print("  │  To fix this:                                          │", flush=True)
-                        print("  │  1. Open Windows Settings                              │", flush=True)
-                        print("  │  2. Go to Privacy & security → Microphone              │", flush=True)
-                        print("  │  3. Turn ON 'Microphone access'                        │", flush=True)
-                        print("  │  4. Turn ON 'Let apps access your microphone'          │", flush=True)
-                        print("  │  5. Turn ON 'Let desktop apps access your microphone'  │", flush=True)
-                        print("  │                                                         │", flush=True)
-                        print("  │  Then restart Jarvis.                                  │", flush=True)
-                        print("  └─────────────────────────────────────────────────────────┘", flush=True)
-                        print("", flush=True)
+                    error = mic_error[0]
+                    print(f"  ❌ Microphone startup check failed: {error}", flush=True)
+                    _report_windows_mic_recovery(error)
                     return
                 elif mic_ok.is_set():
                     print("  ✅ Microphone stream startup OK (signal levels checked after capture starts)", flush=True)
@@ -2303,6 +2326,11 @@ class VoiceListener(threading.Thread):
         if open_error is not None:
             error_msg = str(open_error).lower()
             debug_log(f"failed to open input stream: {open_error}", "voice")
+
+            if sys.platform == "win32":
+                print(f"  ❌ Failed to open microphone: {open_error}", flush=True)
+                _report_windows_mic_recovery(open_error)
+                return
 
             # Provide helpful error messages for common issues
             if "access" in error_msg or "permission" in error_msg:
