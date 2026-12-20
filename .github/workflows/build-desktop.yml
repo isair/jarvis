@@ -199,7 +199,8 @@ jobs:
 
   # ── Linux: build + optional smoke test ──────────────────────────────────
   build-linux:
-    runs-on: ubuntu-latest
+    # Keep the installer build and its glibc baseline aligned.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     steps:
@@ -258,6 +259,10 @@ jobs:
         run: |
           pyinstaller jarvis_desktop.spec
 
+      - name: 🔍 Verify Linux bundle glibc compatibility
+        id: linux-glibc
+        run: python installer/check_linux_glibc.py dist/Jarvis 2.39
+
       - name: 🔍 Smoke test bundled app
         if: inputs.smoke_test
         run: |
@@ -268,13 +273,14 @@ jobs:
           echo "✅ Smoke test passed"
 
       - name: 📦 Package Linux build
-        if: always()
+        id: package-linux
+        if: always() && steps.linux-glibc.outcome == 'success'
         run: |
           cd dist
           tar -czf Jarvis-Linux-x64.tar.gz Jarvis/
 
       - name: 📤 Upload Linux artifact
-        if: always()
+        if: always() && steps.package-linux.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: Jarvis-Linux

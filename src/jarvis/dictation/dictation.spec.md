@@ -141,6 +141,9 @@ After transcription, text passes through these stages in order:
   PortAudio shared library is absent; `pynput` can raise display errors on
   headless Linux). Importers such as the setup wizard rely on this — a
   missing audio backend must never crash the app.
+- Dictation startup distinguishes an absent `pynput` package from a keyboard
+  backend that cannot initialise. On Linux, a backend failure directs the user
+  to check X11 support. Voice listening is independent of this keyboard backend.
 
 ### Audio Device Handling
 

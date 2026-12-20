@@ -38,10 +38,15 @@ except (ImportError, OSError) as _audio_import_error:
 
 # pynput can fail with non-ImportError exceptions too (e.g. no X display
 # on headless Linux), and a broken hotkey backend must not crash the app.
+_pynput_package_missing = False
 try:
     from pynput import keyboard as pynput_keyboard
 except Exception as _pynput_import_error:
     pynput_keyboard = None
+    _pynput_package_missing = (
+        isinstance(_pynput_import_error, ModuleNotFoundError)
+        and _pynput_import_error.name == "pynput"
+    )
     debug_log(f"pynput unavailable, dictation hotkey disabled: {_pynput_import_error!r}", "dictation")
 
 
@@ -536,7 +541,12 @@ def parse_hotkey(combo: str):
     ``None`` and the hotkey activates when all modifiers are held.
     """
     if pynput_keyboard is None:
-        raise RuntimeError("pynput is not installed")
+        if _pynput_package_missing:
+            raise RuntimeError("pynput is not installed")
+        message = "pynput could not initialise the keyboard backend"
+        if sys.platform.startswith("linux"):
+            message += ". Check X11 support in your desktop session"
+        raise RuntimeError(message)
 
     parts = [p.strip().lower() for p in combo.split("+") if p.strip()]
     if not parts:
@@ -701,7 +711,7 @@ class DictationEngine:
     def start(self) -> None:
         """Start listening for the hotkey."""
         if pynput_keyboard is None:
-            debug_log("pynput not installed — dictation disabled", "dictation")
+            debug_log("pynput keyboard unavailable, dictation disabled", "dictation")
             return
         if sd is None:
             debug_log("sounddevice not available — dictation disabled", "dictation")

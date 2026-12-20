@@ -553,8 +553,20 @@ content and the report-issue body, so these aborts become diagnosable.
 | Crash logs | `~/Library/Logs/Jarvis/` | `%LOCALAPPDATA%\Jarvis\` | `~/.jarvis/` |
 | Instance lock | `~/Library/Application Support/Jarvis/` | `%LOCALAPPDATA%\Jarvis\` | `~/.jarvis/` |
 
+## Linux release packaging
+
+The x64 release build uses Ubuntu 24.04. Packaging checks the glibc
+requirements of each bundled ELF file against the build baseline of 2.39.
+
+## Dictation packaging
+
+- Linux desktop builds explicitly include the `pynput` Xorg backends so the
+  build can collect them without an active X11 display.
+
 ## Speech packaging
 
+- Frozen Linux builds use normal system lookup for PortAudio, with the bundled
+  library as a fallback when ALSA configuration is available.
 - Desktop builds include faster-whisper's local speech detector assets. The installed engine's Turbo capability remains available in the frozen executable.
 - The speech runtime uses faster-whisper 1.2.1 with PyAV 11 or 12. Recognition and speech detection run locally.
 
