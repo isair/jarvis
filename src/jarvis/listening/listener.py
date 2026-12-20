@@ -96,6 +96,43 @@ class _TranscriptionResult:
     captured_during_tts: bool
     captured_tts_start_time: float
 
+
+class _TranscriptionBacklogNotices:
+    """A coalescing notice mailbox with no reference to the capture pipeline."""
+
+    def __init__(self) -> None:
+        self._ready = threading.Condition()
+        self._pending = 0
+        self._stopped = False
+
+    def record_drop(self) -> None:
+        with self._ready:
+            if not self._stopped:
+                self._pending += 1
+                self._ready.notify()
+
+    def stop(self) -> None:
+        with self._ready:
+            self._stopped = True
+            self._pending = 0
+            self._ready.notify()
+
+    def run(self) -> None:
+        while True:
+            with self._ready:
+                self._ready.wait_for(lambda: self._stopped or self._pending > 0)
+                if self._stopped:
+                    return
+                dropped = self._pending
+                self._pending = 0
+            debug_log(f"transcription backlog full; skipped utterances ({dropped})", "voice")
+            try:
+                print(f"  ⚠️  Whisper is behind. Utterances skipped ({dropped}).", flush=True)
+            except (OSError, ValueError):
+                # A closed console must not stop voice processing.
+                continue
+
+
 # Audio processing imports (optional)
 try:
     import sounddevice as sd
@@ -489,6 +526,7 @@ class VoiceListener(threading.Thread):
         self._audio_q: queue.Queue = queue.Queue(maxsize=64)
         self._transcription_jobs_q: queue.Queue = queue.Queue(maxsize=8)
         self._transcription_results_q: queue.Queue = queue.Queue(maxsize=8)
+        self._transcription_backlog_notices = _TranscriptionBacklogNotices()
         self._transcription_worker_thread: Optional[threading.Thread] = None
         self._audio_worker_thread: Optional[threading.Thread] = None
         self._audio_state_lock = threading.RLock()
@@ -571,6 +609,7 @@ class VoiceListener(threading.Thread):
     def stop(self) -> None:
         """Stop the voice listener."""
         self._should_stop = True
+        self._transcription_backlog_notices.stop()
         self.state_manager.stop()
         self._stop_thinking_tune()
 
@@ -2392,6 +2431,11 @@ class VoiceListener(threading.Thread):
             except Exception:
                 pass
 
+            threading.Thread(
+                target=self._transcription_backlog_notices.run,
+                name="jarvis-whisper-backlog-notices",
+                daemon=True,
+            ).start()
             self._start_audio_worker(frame_ms)
             while not self._should_stop:
                 self.apply_capture_pause_reset()
@@ -2647,9 +2691,7 @@ class VoiceListener(threading.Thread):
         try:
             self._transcription_jobs_q.put_nowait(job)
         except queue.Full:
-            debug_log("transcription backlog full; utterance discarded", "voice")
-            print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)
-            self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
+            self._transcription_backlog_notices.record_drop()
 
     def _decode_faster_whisper(self, audio):
         """Decode under the shared lock, recovering once from a CUDA runtime error."""
