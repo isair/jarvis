@@ -31,23 +31,6 @@ datas = [
     (str(src_path / 'desktop_app' / 'desktop_assets' / 'alarm.wav'), 'desktop_app/desktop_assets'),
 ]
 
-# Collect Piper TTS data files (espeak-ng-data is required for phonemization)
-try:
-    import piper
-    piper_path = Path(piper.__file__).parent
-    # espeak-ng-data contains phoneme data needed for TTS
-    espeak_data = piper_path / 'espeak-ng-data'
-    if espeak_data.exists():
-        datas.append((str(espeak_data), 'piper/espeak-ng-data'))
-        print(f"Bundling Piper espeak-ng-data from {espeak_data}")
-    # tashkeel contains Arabic diacritization data
-    tashkeel_data = piper_path / 'tashkeel'
-    if tashkeel_data.exists():
-        datas.append((str(tashkeel_data), 'piper/tashkeel'))
-        print(f"Bundling Piper tashkeel from {tashkeel_data}")
-except ImportError:
-    print("Warning: piper not installed, TTS may not work in bundle")
-
 # Bundle tzdata on Windows so zoneinfo can resolve IANA zones (Windows has no
 # system zoneinfo database). macOS/Linux read /usr/share/zoneinfo at runtime
 # and do not need the pip package.
@@ -130,12 +113,6 @@ hiddenimports = [
     'jarvis.output.tune_player',
     # Piper TTS (local neural TTS)
     'piper',
-    'piper.voice',
-    'piper.config',
-    'piper.download',
-    'piper.download_voices',
-    'piper.phonemize_espeak',
-    'piper.phoneme_ids',
     # ONNX Runtime (required by Piper for model inference)
     'onnxruntime',
     'onnxruntime.capi',
@@ -235,6 +212,14 @@ hiddenimports = [
     'blinker',
 ] + hiddenimports_mlx
 
+# Collect the dynamically loaded Xorg modules on headless Linux builders.
+if sys.platform.startswith('linux'):
+    hiddenimports.extend([
+        'pynput._util.xorg',
+        'pynput.keyboard._xorg',
+        'pynput.mouse._xorg',
+    ])
+
 # SciPy is required by the Apple Silicon speech backend.
 _excludes = [
     # Exclude heavy packages to keep bundle size reasonable
@@ -260,6 +245,10 @@ _excludes = [
 if not hiddenimports_mlx:
     _excludes.append('scipy')
 
+runtime_hooks = ['src/desktop_app/rthook_onnxruntime.py']
+if sys.platform.startswith('linux'):
+    runtime_hooks.append('src/desktop_app/rthook_portaudio.py')
+
 a = Analysis(
     ['src/desktop_app/app.py'],
     pathex=[str(src_path)],
@@ -268,7 +257,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[str(project_root / 'installer' / 'hooks')],
     hooksconfig={},
-    runtime_hooks=['src/desktop_app/rthook_onnxruntime.py'],
+    runtime_hooks=runtime_hooks,
     excludes=_excludes,
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

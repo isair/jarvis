@@ -18,7 +18,7 @@ from enum import Enum
 from typing import Dict, List, Optional, TYPE_CHECKING
 
 from ..debug import debug_log
-from ..llm import LLMBackend
+from ..llm import CHAT_CONTEXT_TOKENS, LLMBackend
 
 if TYPE_CHECKING:
     from .base import Tool
@@ -407,6 +407,7 @@ def _select_llm(
         resp = llm_backend.direct(
             llm_model, sys_prompt, user_prompt,
             timeout_sec=llm_timeout_sec,
+            num_ctx=CHAT_CONTEXT_TOKENS,
             max_tokens=_ROUTER_TOKEN_BUDGET,
             temperature=0.0,
         )

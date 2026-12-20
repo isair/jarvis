@@ -35,7 +35,7 @@ from . import http
 from .errors import is_timeout_error
 from .streaming import check_stream_deadline, iter_stream_lines
 from .backend import (
-    LLMBackend, ToolsNotSupportedError, response_is_incomplete,
+    CHAT_CONTEXT_TOKENS, LLMBackend, ToolsNotSupportedError, response_is_incomplete,
     strip_nonstandard_message_fields,
 )
 
@@ -126,7 +126,7 @@ class OpenAICompatibleBackend(LLMBackend):
         user_content: str,
         timeout_sec: float = 10.0,
         thinking: bool = False,
-        num_ctx: int = 4096,
+        num_ctx: int = CHAT_CONTEXT_TOKENS,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> Optional[str]:

@@ -965,3 +965,85 @@ class TestOllamaBackendSanitizesMessages:
         assert sys_msg["role"] == "system"
         assert sys_msg["content"] == "You are a helpful assistant."
         assert "_is_context_injected" not in sys_msg
+
+
+@pytest.mark.parametrize("phase", ["warmup", "routing"])
+@patch("jarvis.llm.http.post")
+@patch("jarvis.llm.http.get")
+def test_ollama_voice_requests_share_the_chat_context(mock_get, mock_post, phase):
+    from jarvis.llm import OllamaBackend
+    from jarvis.tools.registry import ToolSpec
+    from jarvis.tools.selection import ToolSelectionStrategy, select_tools
+
+    model = "local-model"
+    backend = OllamaBackend("http://localhost:11434")
+    mock_get.return_value = _make_response(json_data={"version": "0.5.1"})
+    selection = json.dumps({"requested_operation": "Get forecast", "tools": ["getWeather"]})
+    mock_post.return_value = _make_response(json_data={"message": {"content": selection}})
+
+    if phase == "warmup":
+        assert backend.warm_up(model)
+    else:
+        tools = select_tools(
+            "What is the weather?", {"getWeather": ToolSpec("getWeather", "Get forecast")},
+            {}, ToolSelectionStrategy.LLM, llm_backend=backend, llm_model=model,
+        )
+        assert "getWeather" in tools
+    requested = mock_post.call_args.kwargs["json"]["options"].get("num_ctx")
+
+    backend.chat(model, [{"role": "user", "content": "Hello"}])
+    assert requested == mock_post.call_args.kwargs["json"]["options"]["num_ctx"]
+
+
+@pytest.mark.parametrize("phase", ["direct", "streaming", "url", "memory", "nutrition", "enrichment", "planner", "structured"])
+@patch("jarvis.llm.http.post")
+def test_ollama_helpers_reuse_chat_window(mock_post, phase):
+    from types import SimpleNamespace
+
+    from jarvis.llm import OllamaBackend, call_llm_direct
+    from jarvis.memory import graph_ops
+    from jarvis.reply import enrichment, planner
+    from jarvis.tools.builtin.nutrition import log_meal
+
+    url = "http://localhost:11434"
+    cfg = SimpleNamespace(llm_provider="ollama", ollama_base_url=url)
+    backend = OllamaBackend(url)
+    message = {"message": {"content": "ok"}}
+    mock_post.return_value = _make_response(json_data=message, iter_lines=[json.dumps(message).encode()])
+    backend.chat("local-model", [{"role": "user", "content": "Hello"}])
+    window = mock_post.call_args.kwargs["json"]["options"]["num_ctx"]
+
+    args = dict(chat_model="local-model", system_prompt="system", user_content="query", timeout_sec=7)
+    if phase == "streaming":
+        result = backend.streaming(**args)
+    elif phase == "structured":
+        schema = {"type": "string"}
+        result = planner.call_llm_direct(cfg=cfg, **args, max_tokens=23, response_schema=schema)
+        assert mock_post.call_args.kwargs["json"]["format"] == schema
+    elif phase == "direct":
+        result = backend.direct(**args, max_tokens=23)
+    elif phase == "url":
+        result = call_llm_direct(url, **args, max_tokens=23)
+    else:
+        module = {"memory": graph_ops, "nutrition": log_meal, "enrichment": enrichment, "planner": planner}[phase]
+        result = module.call_llm_direct(cfg=cfg, **args, max_tokens=23)
+
+    assert result == "ok"
+    sent = mock_post.call_args.kwargs
+    assert sent["timeout"] == args["timeout_sec"]
+    assert sent["json"]["options"]["num_ctx"] == window
+    if phase != "streaming":
+        assert sent["json"]["options"]["num_predict"] == 23
+
+
+@patch("jarvis.llm.http.post")
+def test_direct_context_override_is_scoped_to_one_request(mock_post):
+    from jarvis.llm import CHAT_CONTEXT_TOKENS, call_llm_direct
+
+    mock_post.return_value = _make_response(json_data={"message": {"content": "ok"}})
+    args = ("http://localhost:11434", "local-model", "system", "query")
+    custom = CHAT_CONTEXT_TOKENS // 2
+    call_llm_direct(*args, num_ctx=custom)
+    assert mock_post.call_args.kwargs["json"]["options"]["num_ctx"] == custom
+    call_llm_direct(*args)
+    assert mock_post.call_args.kwargs["json"]["options"]["num_ctx"] == CHAT_CONTEXT_TOKENS

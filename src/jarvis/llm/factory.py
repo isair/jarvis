@@ -16,8 +16,8 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any, Optional
 
-from .backend import LLMBackend
-from .ollama import OllamaBackend
+from .backend import CHAT_CONTEXT_TOKENS, LLMBackend
+from .ollama import OllamaBackend, extract_text_from_response
 from .openai_compatible import OpenAICompatibleBackend
 
 
@@ -62,6 +62,31 @@ def get_llm_backend(settings: Any) -> LLMBackend:
         base_url = _str_attr(settings, "ollama_base_url", _DEFAULT_OLLAMA_URL)
     api_key = _str_attr(settings, "llm_api_key") or None
     return _build(provider, base_url, api_key)
+
+
+def call_llm_direct(
+    *, cfg, chat_model: str, system_prompt: str, user_content: str,
+    timeout_sec: float = 10.0, thinking: bool = False, num_ctx: int = CHAT_CONTEXT_TOKENS,
+    temperature: Optional[float] = None, max_tokens: Optional[int] = None,
+    response_schema: Optional[dict] = None,
+) -> Optional[str]:
+    """Run a configured helper, using structured chat when a schema is required."""
+    backend = get_llm_backend(cfg)
+    if response_schema is None:
+        return backend.direct(
+            chat_model, system_prompt, user_content, timeout_sec=timeout_sec,
+            thinking=thinking, num_ctx=num_ctx, temperature=temperature, max_tokens=max_tokens,
+        )
+    options = {"response_schema": response_schema, "num_ctx": num_ctx}
+    if temperature is not None:
+        options["temperature"] = temperature
+    if max_tokens is not None:
+        options["max_tokens"] = max_tokens
+    return extract_text_from_response(backend.chat(
+        chat_model,
+        [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
+        timeout_sec=timeout_sec, thinking=thinking, extra_options=options,
+    ))
 
 
 @lru_cache(maxsize=1)

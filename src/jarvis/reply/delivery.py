@@ -6,7 +6,7 @@ import time
 import pycountry
 
 from ..debug import debug_log
-from ..llm import get_llm_backend, resolve_model, Tier
+from ..llm import CHAT_CONTEXT_TOKENS, get_llm_backend, resolve_model, Tier
 from ..system_prompt import ENGLISH_SPEECH_RENDER_PROMPT, REPLY_RENDER_PROMPT, WRITTEN_LANGUAGE_PROMPT, REQUEST_LANGUAGE_PROMPT
 
 _MAX_RENDER_INPUT_BYTES = 4096
@@ -46,7 +46,7 @@ def _render(cfg, text, prompt, timeout, prepared):
     try:
         rendered = get_llm_backend(cfg).direct(
             resolve_model(cfg, Tier.CHAT), prompt, content, timeout_sec=timeout,
-            thinking=False, num_ctx=8192, temperature=0.0, max_tokens=2048,
+            thinking=False, num_ctx=CHAT_CONTEXT_TOKENS, temperature=0.0, max_tokens=2048,
         )
     except Exception as exc:
         debug_log(f'reply rendering unavailable: {type(exc).__name__}', 'planning')
@@ -114,7 +114,7 @@ def _render_request_text(cfg, request, text, language_prompt, known_language, ca
         language = get_llm_backend(cfg).direct(
             resolve_model(cfg, Tier.CHAT), language_prompt, reference,
             timeout_sec=remaining, thinking=False,
-            num_ctx=8192, temperature=0.0, max_tokens=8,
+            num_ctx=CHAT_CONTEXT_TOKENS, temperature=0.0, max_tokens=8,
         )
     except Exception as exc:
         debug_log(f'written language unavailable: {type(exc).__name__}', 'planning')

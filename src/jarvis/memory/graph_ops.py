@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from typing import Iterator, NamedTuple, Optional
 
 from ..debug import debug_log
-from ..llm import get_llm_backend
+from ..llm import CHAT_CONTEXT_TOKENS
+from ..llm.factory import call_llm_direct
 from .graph import (
     BRANCH_DIRECTIVES,
     BRANCH_USER,
@@ -34,20 +35,6 @@ from .graph import (
     SPLIT_THRESHOLD,
     normalise_fact,
 )
-
-
-def call_llm_direct(*, cfg, chat_model, system_prompt, user_content,
-                    timeout_sec=10.0, thinking=False, num_ctx=4096,
-                    temperature=None, max_tokens=None):
-    """Local indirection: route graph-ops LLM calls through the backend
-    configured by ``cfg.llm_provider``. Tests patch this single symbol
-    to intercept every LLM round-trip in this module."""
-    return get_llm_backend(cfg).direct(
-        chat_model, system_prompt, user_content,
-        timeout_sec=timeout_sec, thinking=thinking,
-        num_ctx=num_ctx, temperature=temperature,
-        max_tokens=max_tokens,
-    )
 
 
 # Mapping from the branch id the extractor emits to its human-readable
@@ -910,7 +897,7 @@ def auto_split_node(
         timeout_sec=timeout_sec,
         thinking=thinking,
         # Splitting returns the organised facts as well as category metadata.
-        num_ctx=8192,
+        num_ctx=CHAT_CONTEXT_TOKENS,
         max_tokens=4096,
     )
 
@@ -1315,7 +1302,7 @@ def format_warm_profile_block(profile: dict[str, str]) -> str:
     produce under uncertainty ("I don't have information the user has
     shared in prior conversations"). Naming the section exactly what
     the denial refers to short-circuits the denial pattern — see the
-    CLAUDE.md note on denial-template mirroring.
+    AGENTS.md note on denial-template mirroring.
     """
     user = (profile.get("user") or "").strip()
     directives = (profile.get("directives") or "").strip()

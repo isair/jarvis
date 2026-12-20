@@ -149,6 +149,13 @@ class WeatherTool(Tool):
             "required": []
         }
 
+    def retry_arguments(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Blank locations use the same local forecast as an omitted location."""
+        location = args.get("location")
+        if isinstance(location, str) and not location.strip():
+            return {key: value for key, value in args.items() if key != "location"}
+        return args
+
     def _get_user_location(self, context: ToolContext) -> Optional[Dict[str, Any]]:
         """Get user's current location from config/auto-detection.
 
