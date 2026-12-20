@@ -46,7 +46,7 @@ def test_shutdown_finishes_async_connection_cleanup(monkeypatch, busy):
         async def list_tools(self):
             return 'ready'
 
-    monkeypatch.setattr(mcp_client.MCPClient, '_connect_stdio', lambda *args: Connection())
+    monkeypatch.setattr(mcp_client.MCPClient, '_connect_stdio', lambda *args, **kwargs: Connection())
     monkeypatch.setattr(mcp_client, 'ClientSession', Session)
     runtime = mcp_runtime._PersistentMCPRuntime()
     def invoke():

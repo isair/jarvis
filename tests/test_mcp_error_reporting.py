@@ -30,7 +30,7 @@ def test_mcp_faults_report_nested_or_empty_causes(monkeypatch, phase, error, exp
         def __init__(self, config):
             if phase == 'construction':
                 raise error
-        def list_tools(self, name):
+        def list_tools(self, name, *, stop_requested):
             if name == 'healthy':
                 return [{'name': 'available'}]
             raise error
@@ -57,7 +57,7 @@ def test_discovery_preserves_shutdown_signals(monkeypatch, signal):
     class Client:
         def __init__(self, config):
             pass
-        def list_tools(self, name):
+        def list_tools(self, name, *, stop_requested):
             raise signal
     monkeypatch.setattr(registry, 'MCPClient', Client)
     with pytest.raises(type(signal)):
@@ -70,7 +70,7 @@ def test_large_group_diagnostic_is_bounded_and_keeps_more_than_one_cause(monkeyp
     class Client:
         def __init__(self, config):
             pass
-        def list_tools(self, name):
+        def list_tools(self, name, *, stop_requested):
             raise error
     monkeypatch.setattr(registry, 'MCPClient', Client)
     _, errors = registry.discover_mcp_tools({'broken': {}})

@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from typing import Any, Dict, Optional, List
+from concurrent.futures import CancelledError
+from typing import Any, Callable, Dict, Optional, List
 from contextlib import asynccontextmanager
 
 from jarvis.debug import debug_log
@@ -111,12 +112,16 @@ def _resolve_command(command: str, search_path: str) -> str:
 class _StdioConnection:
     """Own the transport's log through setup, cancellation and teardown."""
 
-    def __init__(self, inner_cm, errlog) -> None:
+    def __init__(self, inner_cm, errlog, stop_requested: Callable[[], bool] | None) -> None:
         self._cm = inner_cm
         self._errlog = errlog
+        self._stop_requested = stop_requested
 
     async def __aenter__(self):
         try:
+            if self._stop_requested is not None and self._stop_requested():
+                debug_log("MCP transport entry cancelled before opening stdio", "mcp")
+                raise CancelledError
             return await self._cm.__aenter__()
         except BaseException:
             self._close_log()
@@ -141,7 +146,9 @@ class MCPClient:
     def __init__(self, mcps_config: Dict[str, Any]) -> None:
         self.server_configs: Dict[str, Dict[str, Any]] = mcps_config or {}
 
-    def _connect_stdio(self, server_cfg: Dict[str, Any]):
+    def _connect_stdio(
+        self, server_cfg: Dict[str, Any], *, stop_requested: Callable[[], bool] | None = None,
+    ):
         """Build an async context manager for the stdio transport.
 
         Returns an ``_StdioConnection`` that owns both the stdio_client
@@ -159,6 +166,9 @@ class MCPClient:
         if "PATH" in user_env:
             debug_log("Resolving MCP command with the server's PATH override", "mcp")
         command = _resolve_command(command, current_path)
+        if stop_requested is not None and stop_requested():
+            debug_log("MCP transport startup cancelled after command lookup", "mcp")
+            raise CancelledError
         # Expand user (~) in args for filesystem paths
         raw_args = server_cfg.get("args") or []
         args = [os.path.expanduser(str(a)) if isinstance(a, str) else a for a in raw_args]
@@ -189,7 +199,7 @@ class MCPClient:
         except BaseException:
             devnull.close()
             raise
-        return _StdioConnection(inner, errlog=devnull)
+        return _StdioConnection(inner, errlog=devnull, stop_requested=stop_requested)
 
     @asynccontextmanager
     async def _session(self, server_name: str):
@@ -233,7 +243,9 @@ class MCPClient:
             return _result_to_dict(res)
 
     # Convenience sync wrappers
-    def list_tools(self, server_name: str) -> List[Dict[str, Any]]:
+    def list_tools(
+        self, server_name: str, *, stop_requested: Callable[[], bool] | None = None,
+    ) -> List[Dict[str, Any]]:
         """Discover tools from the named server.
 
         Routes through the persistent MCP runtime so the same stdio
@@ -245,7 +257,7 @@ class MCPClient:
 
         runtime = get_runtime()
         try:
-            res = runtime.list_tools(server_name, cfg)
+            res = runtime.list_tools(server_name, cfg, stop_requested=stop_requested)
         except _WorkerDeadError as e:
             raise MCPServerSessionError(str(e)) from e
 

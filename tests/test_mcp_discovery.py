@@ -22,7 +22,7 @@ def discover_servers(monkeypatch):
             def __init__(self, config):
                 self.config = config
 
-            def list_tools(self, server_name):
+            def list_tools(self, server_name, *, stop_requested):
                 reply = replies[server_name]
                 if isinstance(reply, BaseException):
                     raise reply
