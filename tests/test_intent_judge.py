@@ -119,6 +119,18 @@ class TestIntentJudge:
         )
         assert "HOT WINDOW" in prompt
 
+    def test_follow_up_includes_the_question_at_the_end_of_a_long_reply(self):
+        reply = "Here are the available routes. " * 12 + "Which one should I use?"
+        prompt = IntentJudge()._build_user_prompt(
+            [TranscriptSegment("the first", 1000.0, 1001.0)],
+            wake_timestamp=None,
+            last_tts_text=reply,
+            last_tts_finish_time=999.0,
+            in_hot_window=True,
+        )
+        assert "Which one should I use?" in prompt
+        assert reply not in prompt
+
     def test_build_user_prompt_normalises_aliases(self):
         """Aliases (Whisper variants) are replaced with the assistant name in the prompt."""
         config = IntentJudgeConfig(

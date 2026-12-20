@@ -19,7 +19,7 @@ Talk naturally, as if Jarvis were a third person in the room.
 
 Jarvis is built to be part of the conversation. Talk through an idea, discuss plans with a friend, then ask “Jarvis, what do you think?” While listening, it keeps a short, temporary rolling transcript of nearby speech so it can join an ongoing conversation using what was just discussed.
 
-Address Jarvis by name anywhere in a sentence and follow up naturally. Speech recognition, language models and speech synthesis run on hardware you control.
+Address Jarvis by name anywhere in a sentence and follow up naturally. If Jarvis misses a short reply, say its name again. Speech recognition, language models and speech synthesis run on hardware you control.
 
 Your diary and knowledge graph stay on your computer. Speech and chat models run locally when you use a local model server. Sensitive information is redacted before reaching model context or the saved diary. Web search, weather and connected tools use the network for those requests.
 

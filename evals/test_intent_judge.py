@@ -906,3 +906,50 @@ class TestProcessedSegmentFiltering:
         assert not hasattr(result, "query")
 
         print("✅ Current speech classified without synthesising a query")
+
+
+@pytest.mark.parametrize('last_reply,text,directed', [
+    ('The search was blocked. Please try again later.', 'Asia.', False),
+    ('The search was blocked. Please try again later.', 'South America.', False),
+    ('I have finished reading the headlines.', 'Cinnamon.', False),
+    ('Your timer is running.', 'On the top shelf.', False),
+    ('La recherche a échoué.', 'Europe.', False),
+    ('Arama sonuç vermedi.', 'Asya.', False),
+    ('Which continent should I search?', 'Asia.', True),
+    ('Where should I check the forecast?', 'São Paulo.', True),
+    ('Hangi kıtayı araştırayım?', 'Asya.', True),
+    ('We can talk about Europe or Asia.', 'Asia.', True),
+    ('The search was blocked. Please try again later.', 'Asia?', True),
+    ('The search was blocked. Please try again later.', 'What about Asia?', True),
+    ('The search was blocked. Please try again later.', 'Jarvis, search for Asia.', True),
+    ('The search was blocked. Please try again later.', 'Thanks.', True),
+])
+def test_follow_up_requires_conversational_evidence(last_reply, text, directed):
+    if not is_intent_judge_available():
+        pytest.skip('🎤 Selected voice evaluation model is unavailable')
+    case = MultiSegmentTestCase(
+        name='follow_up_evidence', segments=[(text, False)],
+        last_tts_text=last_reply, in_hot_window=True, wake_timestamp=None,
+        expected_directed=directed,
+    )
+    decision = run_intent_judge_multi_segment(case)
+    assert decision is not None, 'Intent classification must return a usable decision'
+    assert decision.directed is directed, decision
+    if directed:
+        assert decision.confidence != 'low', decision
+    assert decision.stop is False, decision
+
+
+def test_background_fragment_after_search_with_playback_in_transcript():
+    if not is_intent_judge_available():
+        pytest.skip('🎤 Selected voice evaluation model is unavailable')
+    reply = 'The search provider blocked my request. Please try again later.'
+    case = MultiSegmentTestCase(
+        name='background_after_search',
+        segments=[('When should I eat protein, Jarvis?', False),
+                  ('The search provider blocked my request.', True),
+                  ('Please try again later.', True), ('asia.', False)],
+        last_tts_text=reply, in_hot_window=True, wake_timestamp=None, expected_directed=False,
+    )
+    decision = run_intent_judge_multi_segment(case)
+    assert decision is not None and not decision.directed and not decision.stop, decision

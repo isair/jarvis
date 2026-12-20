@@ -978,9 +978,9 @@ class VoiceListener(threading.Thread):
                 reason = self._intent_judge.last_failure_reason or "no segments or unavailable"
                 print(f"  🧠 Intent judge: unavailable ({reason})", flush=True)
                 debug_log(f"intent judge returned None — falling back ({reason})", "voice")
-                # Hot window fallback: if the early echo check already cleared
-                # this text, accept it even without the judge's verdict.
-                if could_be_hot_window:
+                # A recovered interruption can span the end of playback.
+                # Ordinary ambient speech needs a verdict or a wake word.
+                if could_be_hot_window and accepted_text != text.strip():
                     last_tts_text_fb = (self.echo_detector._last_tts_text or "") if same_tts_context else ""
                     is_pure_echo = self.echo_detector.is_hot_window_echo(text_lower, last_tts_text_fb)
                     if not is_pure_echo:
@@ -1016,7 +1016,7 @@ class VoiceListener(threading.Thread):
                     wake_word = getattr(self.cfg, "wake_word", "jarvis")
                     aliases = list(set(getattr(self.cfg, "wake_aliases", [])) | {wake_word})
                     has_wake_word = self._wake_timestamp is not None or is_wake_word_detected(text_lower, wake_word, aliases)
-                    if could_be_hot_window or has_wake_word:
+                    if has_wake_word or (could_be_hot_window and intent_judgment.confidence != "low"):
                         debug_log(f"✅ Intent judge accepted ({intent_judgment.confidence})", "voice")
                         self.state_manager.cancel_hot_window_activation()
                         self._transcript_buffer.mark_segment_processed(text_lower)
@@ -1025,7 +1025,7 @@ class VoiceListener(threading.Thread):
                         self._start_thinking_tune()
                         print(f"\n✨ Working on it: {self.state_manager.get_pending_query()}")
                         return
-                    debug_log("⚠️ Directed decision ignored without a current wake signal", "voice")
+                    debug_log("Insufficient evidence of address without a wake word", "voice")
 
                 # Engagement timing cannot turn another person's speech into a request.
                 if not intent_judgment.directed and intent_judgment.confidence == "high":

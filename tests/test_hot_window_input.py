@@ -1584,3 +1584,19 @@ def test_hot_window_does_not_collect_an_earlier_tts_fragment_as_new_query(heard)
         assert _accepted_query(listener) == heard, 'The decision replaced heard speech with earlier TTS'
     finally:
         listener.state_manager.stop()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("judgment", [None, _make_judgment(confidence="low")])
+@pytest.mark.parametrize("heard,expected", [("Asia.", ""), ("Jarvis, search for Asia.", "Jarvis, search for Asia.")])
+def test_uncertain_hot_window_speech_needs_a_wake_word(judgment, heard, expected):
+    listener, _ = _create_listener(echo_tolerance=0.02, hot_window_seconds=3.0)
+    try:
+        listener.echo_detector.track_tts_start("The search was blocked. Please try again later.")
+        _simulate_tts_finish(listener)
+        _wait_for_hot_window_state(listener)
+        _install_intent_judge(listener, judgment)
+        _process_transcript(listener, heard, utterance_energy=0.01)
+        assert _accepted_query(listener) == expected
+    finally:
+        listener.state_manager.stop()
