@@ -7,6 +7,8 @@ paths:
   - src/jarvis/tools/builtin/document_search.py
   - src/jarvis/memory/document_*.py
   - tests/tools/builtin/test_document_search*.py
+  - tests/test_document_*.py
+  - tests/fixtures/document_windows_probe.py
 ---
 
 ## File tools
@@ -16,6 +18,7 @@ paths:
 
 ## Document search
 
-- Require enabled, explicitly granted folders. Only regular `.txt` and `.md` entries and resolved targets qualify. Never traverse directory links. Recheck granting root, target and source identity before reads, embedding and final delivery, including revocation during ranking.
+- Without enabled, explicitly granted folders, do no indexing or embedding. Disabled construction and close create no files. Only regular `.txt` and `.md` entries and resolved targets qualify. Never traverse directory links. Recheck granting root, target and source identity before reads, embedding and final delivery, including revocation during ranking.
+- Pin each ancestor relative to its parent. Use POSIX no-follow descriptors or Windows handles with kernel reparse rejection. Enumerate through pinned directories. Read only from the verified regular-file handle. Path checks alone race replacement. Close every handle on all exits.
 - Enforce `IndexLimits` across traversal, inference and cache. Cap calls by remaining deadline. Admit and publish whole files only, atomically with identity and normalised vectors in an independent SQLite index. Skip oversized files without starving smaller ones. Evict revoked, deleted or incompatible entries. Never publish cancelled work.
 - Return at most ten local matches with path, lines and excerpt as fenced, angle-escaped JSON data. Preserve citations and completeness outside digested prose. Report partial reasons even on empty searches. Cancellation or query embedding failure is unsuccessful.
