@@ -1,5 +1,17 @@
 # LLM Contexts Map
 
+## Shared Ollama window
+
+All Jarvis inference for FAST and CHAT defaults to `CHAT_CONTEXT_TOKENS`
+(8,192 tokens), including direct and streaming calls, structured chat and
+warmup. Place extraction, missing-input recovery and verification, tool and
+memory digests, nutrition and background graph work share that window.
+A smaller helper request can otherwise force Ollama to reload the same
+model twice in a single reply. An explicit context override applies to
+one request only. Generation caps, input byte limits and deadlines are
+independent. Embeddings use their own endpoint. OpenAI-compatible
+providers receive no Ollama window setting.
+
 Optional local skills (`skills_enabled`, false by default) use the existing reply and
 coverage contexts. A reply-owned local lexical index searches
 only configured `skills_paths` and places at most five metadata matches in the
@@ -271,7 +283,7 @@ LLM routing strategy and its prompts are independent of this cache.
 - **System prompt**: inline — asks for JSON array of `{"branch": "USER|DIRECTIVES|WORLD", "fact": "..."}` objects, repeating both named keys in every object even for consecutive facts in the same branch, with a heuristic ("user telling the assistant how to behave → DIRECTIVES; user telling the assistant about themselves → USER; external facts → WORLD"). Unknown branches default to USER. The DO-NOT-EXTRACT block hardens two recurring traps: assistant-generated recommendations (would-a-different-assistant-give-the-same-answer? heuristic separates these from external lookups, which DO count as facts) and transient snapshots like the current weather / time of day (described as "moments not facts" so the model stops conflating ephemera with persistent climate / location knowledge).
 - **Output**: candidate `(branch_id, fact_text)` tuples → semantic hygiene review (#10b) → branch-pinned descent. Missing, blank and non-string facts, and candidates introducing model protocol tokens absent from the source summary, are discarded before review; valid sibling entries and source-established literal syntax remain eligible. Completed record operations, resource opening and task confirmations remain diary interactions; independently established user facts and standing directives can be retained alongside them.
 - **Directive scope**: indirect reporting retains an active instruction as a Directives imperative. Explicit cancellation/replacement governs scope; reporting tense does not expire rules. Completed writing/test tasks and quoted examples do not establish standing rules. This assistant's own identity, age and capabilities are not World discoveries.
-- **Limits**: `max_tokens: 2048`, `temperature: 0`, 4096-token context. Extraction and hygiene review share `timeout_sec`. Failures → empty list.
+- **Limits**: `max_tokens: 2048`, `temperature: 0`, shared 8,192-token context. Extraction and hygiene review share `timeout_sec`. Failures → empty list.
 
 ## 10b. Knowledge Graph Fact Hygiene
 
@@ -282,7 +294,7 @@ LLM routing strategy and its prompts are independent of this cache.
 - **System prompt**: `_FACT_HYGIENE_PROMPT` independently evaluates source support and durability as `DURABLE`, `TRANSIENT`, `INTERACTION`, `ADVICE` or `UNSUPPORTED`, and meaning as `USER`, `DIRECTIVES`, `WORLD`, `REQUEST_HISTORY`, `ASSISTANT_SELF` or `OTHER`, in every language. A plausible personal claim can be kind `USER` but verdict `UNSUPPORTED`. Source support requires the same subject, relationship and temporal status; quoted examples, third-party facts and task parameters cannot establish current user facts. Weather forecasts and conversation descriptions are excluded; personal facts, explicit assistant style rules, business details and enduring climate facts are retained.
 - **Output**: a JSON object maps every supplied candidate ID to an object containing exactly `verdict` and `kind`, with source-attribution contrasts covering task text and genuine declarations. Completed assistant transactions and their confirmations are `INTERACTION`, including when phrased as user facts. Record operations alone do not establish real-world events; explicit corrections govern the supported claim. Only verdict `DURABLE` with a kind matching the proposed destination retains the original branch and text. Branch disagreements, excluded kinds and non-durable verdicts discard that candidate. The model cannot rewrite candidates or introduce facts. Invalid, duplicate, missing or out-of-range fields discard that graph cycle; the diary remains available.
 - **Branch hygiene**: Request narratives are `REQUEST_HISTORY`; this assistant's identity, age and capabilities are `ASSISTANT_SELF`. Both are excluded. Canonical active instructions classified as Directives remain eligible only in that branch.
-- **Limits**: the remaining extraction timeout, 4096-token context, `temperature: 0`, `max_tokens: 2048`. No retries. Empty candidates or an exhausted budget skip review.
+- **Limits**: the remaining extraction timeout, shared 8,192-token context, `temperature: 0`, `max_tokens: 2048`. No retries. Empty candidates or an exhausted budget skip review.
 
 ## 11. Knowledge Graph Best-Child Picker
 

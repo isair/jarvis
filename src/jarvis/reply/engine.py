@@ -24,6 +24,7 @@ from ..skills import SkillSession, SKILL_TOOLS, without_skill_messages
 from ..tools.builtin.stop import STOP_SIGNAL
 from ..debug import debug_log
 from ..llm import (
+    CHAT_CONTEXT_TOKENS,
     extract_text_from_response,
     get_embedding_backend,
     get_llm_backend,
@@ -2635,7 +2636,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 llm_resp = chat_with_messages(
                     cfg=cfg, messages=_interpret_messages,
                     timeout_sec=min(20.0, float(cfg.llm_chat_timeout_sec)), thinking=False,
-                    extra_options={'response_schema': _record_schema, 'num_ctx': 8192,
+                    extra_options={'response_schema': _record_schema, 'num_ctx': CHAT_CONTEXT_TOKENS,
                                    'temperature': 0.0, 'max_tokens': 512}, tools=None,
                 )
                 _record_interpreted = True

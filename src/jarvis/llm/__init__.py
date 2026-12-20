@@ -55,7 +55,7 @@ def call_llm_direct(
     user_content: str,
     timeout_sec: float = 10.0,
     thinking: bool = False,
-    num_ctx: int = 4096,
+    num_ctx: int = CHAT_CONTEXT_TOKENS,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
 ) -> Optional[str]:

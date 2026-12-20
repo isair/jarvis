@@ -217,7 +217,7 @@ Open **Logs** from the tray. The progress card shows transfer details when avail
 <details>
 <summary><strong>Warmup passed, but a request timed out</strong></summary>
 
-Ollama warmup prepares the same context window Jarvis uses for voice requests. A short probe can still succeed when a full request times out. Voice intent detection has its own deadline. Check the limit in the log and your local server's response time.
+Ollama warmup, voice and chat share a context window with tool and memory helpers to avoid reloading models mid-reply. A short probe can still succeed when a full request times out. Voice intent detection has its own deadline. Check the limit in the log and your local server's response time.
 
 </details>
 

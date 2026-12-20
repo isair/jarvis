@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 
 from ....debug import debug_log
 from ....memory.db import Database
-from ....llm import get_llm_backend, Tier, resolve_model
+from ....llm import Tier, resolve_model
+from ....llm.factory import call_llm_direct
 from ...base import Tool, ToolContext
 from ...types import ToolExecutionResult
 from .amounts import normalise_amount
@@ -15,20 +16,6 @@ from .amounts import normalise_amount
 
 # Shared generation room includes reasoning and the structured or coaching answer.
 _NUTRITION_TOKEN_BUDGET = 1024
-
-
-def call_llm_direct(*, cfg, chat_model, system_prompt, user_content,
-                    timeout_sec=10.0, thinking=False, num_ctx=4096,
-                    temperature=None, max_tokens=None):
-    """Local indirection: route logMeal LLM calls through the backend
-    configured by ``cfg.llm_provider``. Tests patch this single symbol
-    to intercept the nutrition extractor and follow-up generator."""
-    return get_llm_backend(cfg).direct(
-        chat_model, system_prompt, user_content,
-        timeout_sec=timeout_sec, thinking=thinking,
-        num_ctx=num_ctx, temperature=temperature,
-        max_tokens=max_tokens,
-    )
 
 
 _MEAL_INPUT_CHARACTER_LIMIT = 1200
