@@ -281,6 +281,7 @@ Connect Jarvis to external tools via [MCP servers](https://github.com/topics/mcp
 - **Slack/Discord** - Team communication
 - **Databases** - MySQL, PostgreSQL, MongoDB
 - **Composio** - 500+ apps in one integration
+- **Floo** - Build and run production web apps
 
 See [full MCP setup guide](#mcp-integrations) below.
 
@@ -389,6 +390,35 @@ Setup: [taylorwilsdon/google_workspace_mcp](https://github.com/taylorwilsdon/goo
 }
 ```
 Get API key at [composio.dev](https://composio.dev)
+
+</details>
+
+<details>
+<summary><strong>Floo</strong> - Build and run production web apps</summary>
+
+Floo lets an agent build and run production web apps: hosting, Postgres, sign-in for people and agents, scheduled jobs, file storage, secrets and logs, managed through its remote MCP server. Floo is a cloud service, so tool calls leave your machine for Floo's servers. Only enable it if you are happy with that.
+
+Jarvis speaks to MCP servers over stdio, and Floo's server is remote (Streamable HTTP), so bridge it with the same `mcp-proxy` used for Home Assistant above:
+
+1. Get a Floo API key (the `FLOO_KEY` value) from your Floo account and paste it in place of `YOUR_FLOO_KEY` below.
+2. Install proxy: `uv tool install git+https://github.com/sparfenyuk/mcp-proxy`
+3. Add to config:
+```json
+{
+  "mcps": {
+    "floo": {
+      "command": "mcp-proxy",
+      "args": ["--transport", "streamablehttp", "https://api.getfloo.com/mcp"],
+      "env": { "API_ACCESS_TOKEN": "YOUR_FLOO_KEY" }
+    }
+  }
+}
+```
+`mcp-proxy` sends `API_ACCESS_TOKEN` as the `Authorization: Bearer` header, which is how Floo's server accepts an API key. OAuth sign-in is also supported by Floo's server, but the proxy path above uses the API key. Floo exposes tools such as `list_orgs`, `list_apps`, `create_app`, `plan_deploy`, `list_deploys`, `get_logs` and `set_env_var`.
+
+"Jarvis, list my Floo apps" / "deploy my Floo app" / "show the latest Floo deploy logs"
+
+Docs: [getfloo.com/docs/guides/mcp](https://getfloo.com/docs/guides/mcp)
 
 </details>
 
