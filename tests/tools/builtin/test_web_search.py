@@ -645,6 +645,26 @@ class TestWebSearchTool:
         # Wikipedia success line must still appear.
         assert "wikipedia" in printed.lower()
 
+    @pytest.mark.parametrize("locale", ["en-US", "bad-host", "中文"])
+    def test_invalid_locale_searches_english_wikipedia_only_once(self, locale):
+        self.context.language = locale
+        self.context.cfg.wikipedia_fallback_enabled = True
+        instant = Mock(status_code=200)
+        instant.json.return_value = {}
+        challenge = Mock(status_code=202, content=b"")
+        prefix = Mock(status_code=200)
+        prefix.json.return_value = ["q", [], [], []]
+        fulltext = Mock(status_code=200)
+        fulltext.json.return_value = {"query": {"search": []}}
+        related = Mock(status_code=200)
+        related.iter_content.return_value = [b'{"query":{"pages":[]}}']
+        with patch("requests.get", side_effect=[instant, challenge, prefix, fulltext, related]) as fetch:
+            result = self.tool.run({"search_query": "Arctic fox winter migration"}, self.context)
+        assert "blocked by duckduckgo" in result.reply_text.lower()
+        searches = [call.args[0] for call in fetch.call_args_list
+                    if call.kwargs.get("params", {}).get("action") == "opensearch"]
+        assert searches == ["https://en.wikipedia.org/w/api.php"]
+
     @patch('jarvis.tools.builtin.web_search._wikipedia_summary')
     @patch('requests.get')
     def test_wikipedia_fallback_uses_detected_language(self, mock_get, mock_wiki):
@@ -1036,7 +1056,12 @@ class TestWikipediaSummaryHelper:
         if expected:
             title, extract = expected
             assert result == (title, "https://en.wikipedia.org/wiki/Arctic_fox", extract)
-            assert fetch.call_args.kwargs["params"]["gsrsearch"] == query
+            params = fetch.call_args.kwargs["params"]
+            assert params["gsrsearch"] == query
+            assert params["generator"] == "search"
+            assert params["gsrqdprofile"] == "perfield_builder_relaxed"
+            assert params["prop"] == "extracts"
+            assert params["exintro"] and params["explaintext"]
             assert fetch.call_args.kwargs["allow_redirects"] is False
             response.close.assert_called_once()
         else:
@@ -1085,7 +1110,8 @@ class TestWikipediaSummaryHelper:
             assert _wikipedia_summary(query, deadline=5) is None
             fetch.assert_not_called()
 
-    def test_localised_wikipedia_discards_late_content(self):
+    @pytest.mark.parametrize("late_eof", [False, True])
+    def test_localised_wikipedia_discards_late_content(self, late_eof):
         from jarvis.tools.builtin.web_search import _wikipedia_summary
 
         with patch("jarvis.tools.builtin.web_search.requests.get", side_effect=[
@@ -1095,8 +1121,10 @@ class TestWikipediaSummaryHelper:
         ) as clock:
             def delayed_chunks(chunk_size):
                 yield b'{"query":{"pages":['
-                clock.return_value = 2
+                if not late_eof:
+                    clock.return_value = 2
                 yield b'{"index":1,"title":"Renard polaire","extract":"Le renard polaire vit au nord."}]}}'
+                clock.return_value = 2
 
             response = fetch.return_value
             response.status_code = 200

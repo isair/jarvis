@@ -388,6 +388,9 @@ def _relaxed_wikipedia_match(
     finally:
         response.close()
 
+    # The stream can finish after its last data chunk.
+    if deadline is not None and time.monotonic() >= deadline:
+        return None
     data = json.loads(body)
     if not isinstance(data, dict) or "error" in data:
         return None
@@ -489,18 +492,19 @@ def _wikipedia_match(
     return title, None
 
 
+def _wikipedia_language(language: Optional[str]) -> str:
+    """Use the same language subdomain for the request and the English retry decision."""
+    code = (language or "").strip().lower()
+    return code if code.isascii() and code.isalpha() and 2 <= len(code) <= 3 else "en"
+
+
 def _wikipedia_summary(
     query: str,
     lang: str = "en",
     deadline: Optional[float] = None,
 ) -> Optional[Tuple[str, str, str]]:
     """Read a localised REST summary or an inline introduction from related articles."""
-    lang = (lang or "en").strip().lower() or "en"
-    # Sanitise: Wikipedia's language subdomains are 2–3 letter codes. If
-    # Whisper returned something odd, fall back to English rather than
-    # hitting a non-existent subdomain.
-    if not lang.isascii() or not lang.isalpha() or not (2 <= len(lang) <= 3):
-        lang = "en"
+    lang = _wikipedia_language(lang)
     headers = {
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -775,7 +779,7 @@ class WebSearchTool(Tool):
                 and getattr(cfg, "wikipedia_fallback_enabled", True)
                 and _budget_left() > 0
             ):
-                lang = (context.language or "en").strip().lower() or "en"
+                lang = _wikipedia_language(context.language)
                 # Script-vs-language sanity check. Whisper sometimes
                 # misdetects the language of short or noisy utterances,
                 # returning e.g. "ko"/"ja"/"zh"/"ru" for clearly Latin-
