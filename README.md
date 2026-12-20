@@ -21,7 +21,7 @@ Jarvis is built to be part of the conversation. Talk through an idea, discuss pl
 
 Address Jarvis by name anywhere in a sentence and follow up naturally. If Jarvis misses a short reply, say its name again. Speech recognition, language models and speech synthesis run on hardware you control.
 
-Your diary and knowledge graph stay on your computer. Speech and chat models run locally when you use a local model server. Sensitive information is redacted before reaching model context or the saved diary. Web search, weather and connected tools use the network for those requests. If a search is blocked, Jarvis can check Wikipedia for a partial answer.
+Your diary and knowledge graph stay on your computer. Speech and chat models run locally when you use a local model server. Sensitive information is redacted before reaching model context or the saved diary. Web search, weather and connected tools use the network for those requests. If a search is blocked, Jarvis can check relevant sections of Wikipedia articles for a partial answer.
 
 <p align="center">
   <img src="docs/img/face.png" alt="Jarvis's floating amber face, with no frame or background" width="420">
