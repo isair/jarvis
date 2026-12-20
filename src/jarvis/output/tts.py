@@ -971,8 +971,16 @@ class PiperTTS(_QueuedSpeech):
                 # Import piper and load model
                 from piper.voice import PiperVoice
 
-                self._voice = PiperVoice.load(model_path, config_path)
-                self._sample_rate = self._voice.config.sample_rate
+                voice = PiperVoice.load(model_path, config_path)
+                # Native eSpeak can exit the entire process on its first utterance
+                # if the installed phoneme tables are missing.
+                if voice.config.phoneme_type in {"espeak", "lithuanian"}:
+                    for table in ("phontab", "phondata", "phonindex", "intonations"):
+                        resource = voice.espeak_data_dir / table
+                        if not resource.is_file() or not resource.stat().st_size:
+                            raise RuntimeError("Missing Piper phoneme data. Reinstall Jarvis.")
+                self._sample_rate = voice.config.sample_rate
+                self._voice = voice
 
                 debug_log(f"Piper TTS initialized: sample_rate={self._sample_rate}", "tts")
 
