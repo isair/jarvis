@@ -769,7 +769,7 @@ def test_listener_reports_missing_default_before_loading_whisper(monkeypatch, ca
 def cached_whisper_files(monkeypatch):
     """Model-loading tests use synthetic local files and never access the Hub."""
     monkeypatch.setattr("jarvis.listening.model_download.prepare_faster_whisper_model",
-                        lambda name: name)
+                        lambda name, *, stop_requested: name)
 
 
 @pytest.mark.parametrize('frame_ms,tts_speaking,limit_frames,silent_endpoint', [

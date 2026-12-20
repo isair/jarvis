@@ -56,7 +56,7 @@ def test_resource_failure_explains_recovery_and_keeps_existing_cache(monkeypatch
     def no_complete_cache(*args, **kwargs):
         return str(cached.parent)
     monkeypatch.setattr('faster_whisper.utils.download_model', no_complete_cache)
-    def fail_worker(*args):
+    def fail_worker(*args, stop_requested):
         raise model_download.ModelDownloadError(category, 'OSError')
     monkeypatch.setattr(model_download, '_run_download_worker', fail_worker)
     with pytest.raises(model_download.ModelDownloadError) as failure:

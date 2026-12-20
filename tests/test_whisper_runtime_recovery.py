@@ -114,16 +114,25 @@ def test_startup_warmup_recovers_cuda_before_listening(monkeypatch):
         return cpu if kwargs['device'] == 'cpu' else gpu
     monkeypatch.setattr('jarvis.listening.listener.WhisperModel', load)
     monkeypatch.setattr('jarvis.listening.listener.FASTER_WHISPER_AVAILABLE', True)
+    monkeypatch.setattr('jarvis.listening.listener.sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr('jarvis.listening.listener.resolve_input_device',
+                        lambda *a, **k: {'device': 0})
     monkeypatch.setattr(listener, '_start_llm_warmup', lambda: [])
     sd = MagicMock()
     sd.query_devices.return_value = [{'name': 'Test Mic', 'max_input_channels': 1}]
-    sd.InputStream.side_effect = RuntimeError('No physical microphone in test')
     monkeypatch.setattr('jarvis.listening.listener.sd', sd)
+    before_capture = []
+
+    def stop_before_capture(*args, **kwargs):
+        before_capture.append((listener.model, listener._transcribe_audio(np.zeros(16000))))
+        raise RuntimeError('Owned fixture exits after startup')
+
+    monkeypatch.setattr('jarvis.listening.listener.open_input_stream', stop_before_capture)
     listener.run()
-    assert listener._transcribe_audio(np.zeros(16000)) == ('hello Jarvis', 'en', ())
+    assert before_capture == [(cpu, ('hello Jarvis', 'en', ()))]
 
 @pytest.fixture(autouse=True)
 def cached_whisper_files(monkeypatch):
     """Model-loading tests use synthetic local files and never access the Hub."""
     monkeypatch.setattr("jarvis.listening.model_download.prepare_faster_whisper_model",
-                        lambda name: name)
+                        lambda name, *, stop_requested: name)
