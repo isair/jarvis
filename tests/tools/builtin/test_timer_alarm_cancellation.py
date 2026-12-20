@@ -3,6 +3,7 @@ import heapq
 
 import pytest
 
+from jarvis.tools.base import ToolContext
 from jarvis.tools.builtin import timer
 
 pytestmark = pytest.mark.unit
@@ -109,6 +110,43 @@ def test_cancellation_during_announcement_prevents_a_later_alarm(countdowns, sel
 
     assert registry.active_ids() == []
     assert events == []
+
+
+@pytest.mark.parametrize('selector', ['timer_id', 'label', 'all'])
+def test_cancel_receipt_excludes_notifications_already_cancelled(countdowns, monkeypatch, selector):
+    manager, registry, advance, events = countdowns
+    monkeypatch.setattr(timer, '_manager_instance', manager)
+    expired = manager.start(5, 'tea')
+    future = manager.start(60, 'tea')
+    output = []
+    context = ToolContext(None, None, '', '', '', 1, output.append)
+    tool = timer.TimerTool()
+    target = {'timer_id': expired.id, 'label': 'TEA', 'all': True}[selector]
+    receipts = []
+
+    def announce(entry, on_terminal):
+        registry.start(entry)
+        receipts.append(tool.run({'action': 'cancel', 'timer_id': expired.id}, context))
+        # The announcement has yet to return, so the manager still owns it.
+        for _ in range(2):
+            receipts.append(tool.run({'action': 'cancel', selector: target}, context))
+
+    manager.set_announcer(announce)
+    advance(5)
+
+    ids_per_receipt = [[expired.id], [] if selector == 'timer_id' else [future.id], []]
+    assert len(receipts) == len(ids_per_receipt)
+    for receipt, ids in zip(receipts, ids_per_receipt):
+        assert receipt.success
+        assert receipt.result_metadata == {
+            'cancelled_timer_ids': ids,
+            'cancelled_timer_count': len(ids),
+        }
+        assert f'Cancelled timer count: {len(ids)}' in receipt.reply_text
+    assert output == [f'⏲️ Cancelled {len(ids)} timer(s)' for ids in ids_per_receipt]
+    assert manager.list() == ([future] if selector == 'timer_id' else [])
+    assert registry.active_ids() == []
+    assert events[-1] == ('stop', {'id': expired.id})
 
 
 def test_cancel_during_alarm_delivery_leaves_the_alarm_stopped(countdowns, monkeypatch):
