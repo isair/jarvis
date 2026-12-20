@@ -1,6 +1,8 @@
 """Web search tool implementation using DuckDuckGo."""
 
+import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 
@@ -344,32 +346,82 @@ def _wikipedia_request_timeout(deadline: Optional[float]) -> Optional[float]:
     """
     if deadline is None:
         return _WIKIPEDIA_REQUEST_TIMEOUT_SEC
-    import time as _time
-    remaining = deadline - _time.monotonic()
+    remaining = deadline - time.monotonic()
     if remaining < _WIKIPEDIA_MIN_TIMEOUT_SEC:
         return None
     return min(_WIKIPEDIA_REQUEST_TIMEOUT_SEC, remaining)
 
 
-def _resolve_wikipedia_title(
+def _relaxed_wikipedia_match(
+    query: str, search_url: str, headers: Dict[str, str], deadline: Optional[float],
+) -> Optional[Tuple[str, str]]:
+    """Read up to three ranked article introductions in one bounded request."""
+    tokens = set(_extract_content_tokens(query))
+    if len(tokens) < 3:
+        return None
+    timeout = _wikipedia_request_timeout(deadline)
+    if timeout is None:
+        return None
+    debug_log("Wikipedia full text empty, checking related articles", "web")
+    limit = 3
+    chars = 1200
+    params = {
+        "action": "query", "format": "json", "formatversion": 2,
+        "generator": "search", "gsrsearch": query, "gsrnamespace": 0,
+        "gsrqdprofile": "perfield_builder_relaxed", "gsrlimit": limit,
+        "prop": "extracts", "exintro": 1, "explaintext": 1, "exlimit": limit, "exchars": chars,
+    }
+    response = public_http.get(
+        search_url, params=params, headers=headers, timeout=timeout, stream=True,
+        allow_redirects=False, hooks={"response": discard_redirect_body},
+    )
+    try:
+        if response.status_code != 200:
+            return None
+        body = bytearray()
+        for chunk in response.iter_content(chunk_size=8192):
+            if len(body) + len(chunk) > _MAX_FETCH_BYTES:
+                return None
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+            body.extend(chunk)
+    finally:
+        response.close()
+
+    # The stream can finish after its last data chunk.
+    if deadline is not None and time.monotonic() >= deadline:
+        return None
+    data = json.loads(body)
+    if not isinstance(data, dict) or "error" in data:
+        return None
+    pages = data.get("query", {}).get("pages")
+    if not isinstance(pages, list) or len(pages) > limit:
+        return None
+    # The order of pages can differ from the search rank.
+    for rank in range(1, limit + 1):
+        for page in pages:
+            if not isinstance(page, dict) or type(page.get("index")) is not int or page["index"] != rank:
+                continue
+            title, extract = page.get("title"), page.get("extract")
+            if not isinstance(title, str) or not isinstance(extract, str):
+                continue
+            title, extract = title.strip(), extract[:chars].strip()
+            if len(title) > 255 or "<<<" in title or "<<<" in extract:
+                continue
+            if (_score_extract_against_query(title, tokens)
+                    and _score_extract_against_query(extract, tokens) >= 2):
+                debug_log(f"Wikipedia related article accepted at rank {rank}", "web")
+                return title, extract
+    return None
+
+
+def _wikipedia_match(
     query: str,
     search_url: str,
     headers: Dict[str, str],
     deadline: Optional[float] = None,
-) -> Optional[str]:
-    """Resolve a Wikipedia article title for `query`, or return None.
-
-    Cascade: opensearch first (cheap, exact-prefix match for entity queries),
-    then `list=search` (full-text relevance) when opensearch comes up empty.
-    Opensearch is a title-prefix matcher, so verbose conversational queries
-    like "modern scientists similar to Albert Einstein" return zero titles
-    from it; without the full-text cascade the Wikipedia fallback never
-    fires for the phrasings the planner produces from voice utterances.
-
-    `deadline` (monotonic timestamp) bounds total time spent here so the
-    helper cannot blow the chain-level wall-clock budget. Returns None when
-    the deadline expires or either endpoint refuses / yields nothing usable.
-    """
+) -> Optional[Tuple[str, Optional[str]]]:
+    """Return a title and any inline extract. Only a clean full-text miss can broaden the query."""
     timeout = _wikipedia_request_timeout(deadline)
     if timeout is None:
         return None
@@ -399,7 +451,7 @@ def _resolve_wikipedia_title(
     raw_titles = payload[1] if len(payload) > 1 else []
     titles: List[str] = raw_titles if isinstance(raw_titles, list) else []
     if titles and isinstance(titles[0], str) and titles[0].strip():
-        return titles[0]
+        return titles[0], None
 
     # Cascade to full-text search when opensearch found no prefix match.
     timeout = _wikipedia_request_timeout(deadline)
@@ -424,19 +476,26 @@ def _resolve_wikipedia_title(
             "web",
         )
         return None
-    raw_search = ((fulltext_resp.json() or {}).get("query") or {}).get("search")
-    hits = raw_search if isinstance(raw_search, list) else []
-    if not hits:
+    payload = fulltext_resp.json()
+    if not isinstance(payload, dict) or "error" in payload:
         return None
+    hits = (payload.get("query") or {}).get("search")
+    if not isinstance(hits, list):
+        return None
+    if not hits:
+        return _relaxed_wikipedia_match(query, search_url, headers, deadline)
     first = hits[0] if isinstance(hits[0], dict) else {}
     title = first.get("title")
     if not isinstance(title, str) or not title.strip():
         return None
-    debug_log(
-        f"Wikipedia fulltext resolved '{query}' → '{title}'",
-        "web",
-    )
-    return title
+    debug_log("Wikipedia full text resolved an article", "web")
+    return title, None
+
+
+def _wikipedia_language(language: Optional[str]) -> str:
+    """Use the same language subdomain for the request and the English retry decision."""
+    code = (language or "").strip().lower()
+    return code if code.isascii() and code.isalpha() and 2 <= len(code) <= 3 else "en"
 
 
 def _wikipedia_summary(
@@ -444,35 +503,8 @@ def _wikipedia_summary(
     lang: str = "en",
     deadline: Optional[float] = None,
 ) -> Optional[Tuple[str, str, str]]:
-    """Last-resort Wikipedia lookup.
-
-    Returns `(title, url, extract)` for the best match, or None on miss.
-    Resolves a title via `_resolve_wikipedia_title` (opensearch with a
-    full-text fallback) and then fetches the REST summary endpoint for
-    that title. Uses `lang.wikipedia.org` so the reply is in the user's
-    spoken language when Whisper gave us a non-English code.
-
-    We deliberately do NOT reuse the generic cascade fetcher: the REST
-    summary API returns a curated `extract` field — short, clean, no
-    navigation cruft — which is a better fit for the untrusted-extract
-    fence than the full HTML page.
-
-    `deadline` (monotonic timestamp) is forwarded to every request so a
-    nearly-exhausted chain budget cannot be blown by tail latency in this
-    branch. None means "use the default per-request timeout".
-    """
-    lang = (lang or "en").strip().lower() or "en"
-    # Sanitise: Wikipedia's language subdomains are 2–3 letter codes. If
-    # Whisper returned something odd, fall back to English rather than
-    # hitting a non-existent subdomain.
-    if not lang.isalpha() or not (2 <= len(lang) <= 3):
-        lang = "en"
-    # Generic desktop UA — we deliberately do NOT identify as Jarvis here.
-    # Wikimedia asks for a meaningful UA for *high-volume* bots; a per-
-    # utterance voice assistant is closer to a browser in request shape,
-    # and a branded UA would reveal Jarvis installs to Wikimedia's
-    # logs for every fallback query (a minor privacy leak that privacy-
-    # first messaging in CLAUDE.md tells us to avoid).
+    """Read a localised REST summary or an inline introduction from related articles."""
+    lang = _wikipedia_language(lang)
     headers = {
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -480,11 +512,13 @@ def _wikipedia_summary(
     try:
         import urllib.parse
         search_url = f"https://{lang}.wikipedia.org/w/api.php"
-        title = _resolve_wikipedia_title(
-            query, search_url, headers, deadline=deadline
-        )
-        if not title:
+        match = _wikipedia_match(query, search_url, headers, deadline)
+        if not match:
             return None
+        title, intro = match
+        page_url = f"https://{lang}.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"), safe="")
+        if intro:
+            return title, page_url, intro
         timeout = _wikipedia_request_timeout(deadline)
         if timeout is None:
             return None
@@ -503,14 +537,10 @@ def _wikipedia_summary(
         extract = (summary_data.get("extract") or "").strip()
         if not extract:
             return None
-        page_url = (
-            (summary_data.get("content_urls") or {}).get("desktop", {}).get("page")
-            or f"https://{lang}.wikipedia.org/wiki/"
-            + urllib.parse.quote(title.replace(" ", "_"), safe="")
-        )
+        page_url = (summary_data.get("content_urls") or {}).get("desktop", {}).get("page") or page_url
         return (summary_data.get("title") or title, page_url, extract)
     except Exception as e:
-        debug_log(f"Wikipedia fallback failed: {e}", "web")
+        debug_log(f"Wikipedia fallback failed ({type(e).__name__})", "web")
         return None
 
 
@@ -560,7 +590,6 @@ class WebSearchTool(Tool):
             # reach ~40s. The deadline is checked before each provider —
             # once exceeded, remaining providers are skipped and the honest-
             # block envelope is emitted.
-            import time
             chain_deadline = time.monotonic() + _TOTAL_WALL_CLOCK_SEC
 
             def _budget_left() -> float:
@@ -743,19 +772,14 @@ class WebSearchTool(Tool):
                                 "web",
                             )
 
-            # Wikipedia: last-resort, runs if we still have no content. The
-            # REST summary endpoint is key-free and gives us a curated
-            # extract in the user's spoken language (via Whisper-detected
-            # ISO code on the tool context). Narrower than a full web
-            # search by nature but perfect for the entity/definition
-            # queries that dominate voice use.
+            # Search the spoken language first, within the shared deadline.
             if (
                 not instant_results
                 and not fetched_content
                 and getattr(cfg, "wikipedia_fallback_enabled", True)
                 and _budget_left() > 0
             ):
-                lang = (context.language or "en").strip().lower() or "en"
+                lang = _wikipedia_language(context.language)
                 # Script-vs-language sanity check. Whisper sometimes
                 # misdetects the language of short or noisy utterances,
                 # returning e.g. "ko"/"ja"/"zh"/"ru" for clearly Latin-
@@ -800,21 +824,17 @@ class WebSearchTool(Tool):
                         lang = "en"
                 if wiki:
                     title, url, extract = wiki
-                    fetched_content = extract
+                    fetched_content = f"{title}\n{extract}"
                     used_source = "wikipedia"
                     # Overwrite link list so provenance matches the answer.
                     result_urls = [(title, url)]
                     search_results = [
-                        f"1. **{title}**",
+                        "1. **Wikipedia**",
                         f"   Link: {url}",
                         "",
                     ]
                     fetch_attempted_any = True
-                    debug_log(
-                        f"Wikipedia ({lang}) returned {len(extract)} chars for "
-                        f"'{title}'",
-                        "web",
-                    )
+                    debug_log(f"Wikipedia ({lang}) returned {len(extract)} characters", "web")
 
             # If DDG served its bot-challenge page we have neither links nor
             # content. Skip the generic "Search Information" fallback — it
@@ -910,6 +930,12 @@ class WebSearchTool(Tool):
                         f"the pages and the user explicitly needs fresh information. If "
                         f"you state any such fact, you have failed. Keep the reply to two "
                         f"short sentences at most.\n\n"
+                    )
+                elif used_source == "wikipedia":
+                    envelope = (
+                        f"Wikipedia result for '{search_query}'. Read the untrusted extract below. "
+                        "Answer directly using only the facts it supports. If a detail is missing, "
+                        "say what you could not verify. Never infer an answer from the link.\n\n"
                     )
                 elif fetched_content:
                     # Happy path: we fetched real page content for the top
