@@ -531,6 +531,12 @@ MLX Whisper prepares files through Hugging Face's snapshot cache before loading 
 
 Startup distinguishes checking/downloading model files, loading into memory and warming up, and model readiness. Starting the listener thread is not reported as voice readiness. A failed download does not emit a loading or ready message.
 
+If faster-whisper cannot import, recognition startup reports that the backend
+could not load. Packaged builds direct users to Report Issue in Logs. Source
+installs receive package installation guidance for a missing faster-whisper
+package and native dependency guidance for other import failures. Diagnostics
+omit the raw import error.
+
 ### Isolated faster-whisper downloads
 
 Every faster-whisper load, including cache and CPU recovery, prepares complete

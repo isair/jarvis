@@ -128,6 +128,7 @@ except Exception as e:
 # Whisper backend imports - try MLX first on Apple Silicon, fall back to faster-whisper
 MLX_WHISPER_AVAILABLE = False
 FASTER_WHISPER_AVAILABLE = False
+_FASTER_WHISPER_PACKAGE_MISSING = False
 
 def _is_apple_silicon() -> bool:
     """Check if running on Apple Silicon Mac."""
@@ -317,6 +318,10 @@ except Exception as _faster_whisper_error:
     # Catch broad: the faster-whisper import chain can raise ValueError
     # (e.g. "psutil.__spec__ is not set") in some environments.
     WhisperModel = None
+    _FASTER_WHISPER_PACKAGE_MISSING = (
+        isinstance(_faster_whisper_error, ModuleNotFoundError)
+        and _faster_whisper_error.name == "faster_whisper"
+    )
     debug_log(f"faster-whisper unavailable: {type(_faster_whisper_error).__name__}", "voice")
 
 
@@ -2033,8 +2038,18 @@ class VoiceListener(threading.Thread):
         else:
             # faster-whisper backend
             if not FASTER_WHISPER_AVAILABLE:
-                debug_log("faster-whisper not available", "voice")
-                print("  ❌ faster-whisper not available. Install with: pip install faster-whisper", flush=True)
+                debug_log("Voice startup stopped because faster-whisper could not load", "voice")
+                print("  ❌ Speech recognition unavailable because faster-whisper could not load.", flush=True)
+                if getattr(sys, "frozen", False):
+                    print("     📋 Use Report Issue in Logs to share startup diagnostics.", flush=True)
+                elif _FASTER_WHISPER_PACKAGE_MISSING:
+                    print(
+                        "     💡 Install faster-whisper in Jarvis's Python environment: "
+                        "pip install faster-whisper", flush=True,
+                    )
+                else:
+                    print("     💡 Check native dependencies and application permissions, then restart Jarvis.",
+                          flush=True)
                 return
 
             device = getattr(self.cfg, "whisper_device", "auto")
