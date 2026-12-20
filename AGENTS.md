@@ -23,7 +23,7 @@
 ## Delivery
 
 - Base feature branches and all PRs on `develop`. Use Conventional Commits for commits and PR titles. Reserve `feat:` and `fix:` for CLI/desktop. Website content uses `docs:`, build/deployment `chore:`. Pages deploys only from `main`, even manually.
-- Commit each completed fix or feature before moving on. Check `git log --oneline -3` before amending. Update the whole PR title and description on every push. Run `/review-pr` after opening a PR. Use `/triage` for issues and discussions. Repository skills live in `.agents/skills/`.
+- Commit each completed fix or feature before moving on. Check `git log --oneline -3` before amending. Update the whole PR title and description on every push. Run `/review-pr` after opening a PR. Use `/triage` for issues and discussions.
 - Use real newlines and UTF-8 `--body-file` for multiline `gh` text. In squash titles include only the PR number as a reference. Put each `Closes #NNN` on its own body line. Verify closures after release before completing triage.
 - Batch validated, user-visible stable releases. Keep fixes flowing into `develop`. Only urgent regressions, security or data loss justify another release that day. Sync `develop` with `origin/develop`, then fast-forward `main` to it (`git merge --ff-only develop` on `main`) and `git push origin main`. Never force-push a release.
 
@@ -37,8 +37,8 @@
 ## Maintaining AGENTS.md and skills
 
 - Keep only decision-changing rules in `AGENTS.md`. Put repo-specific rules above `---` and portable ones below, including when asked to remember something. Revise in place and prune stale or duplicate rules.
-- Read matching `spec-*` skills before work. Keep only non-obvious behaviour and exceptions there. Use focused `paths` globs. Share one skill folder between `.agents/skills/` and `.claude/skills/` via a relative symlink.
-- Put repeatable workflows in skills. Extend an existing skill where possible. In `<name>/SKILL.md`, match YAML `name` to the folder and state purpose and triggers in `description`. State the goal, permissions and stopping conditions. Link optional detail where needed.
+- Read matching `spec-*` skills before work. Reserve them for non-obvious decisions that code, tests and docs leave unclear. Use focused `paths` globs.
+- Put repeatable workflows in skills. Extend an existing skill where possible. In `.agents/skills/<name>/SKILL.md`, match YAML `name` to the folder and state purpose and triggers in `description`. State the goal, permissions and stopping conditions. Link optional detail where needed.
 - Check callers and links. Preserve exceptions and approval boundaries. Test decisions with a realistic request and a similar one outside scope.
 
 ## Testing and CI

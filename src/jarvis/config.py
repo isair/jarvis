@@ -107,9 +107,6 @@ class Settings:
     sqlite_vss_path: str | None
 
     # LLM & AI Models
-    # Provider-aware fields (see spec-llm). The
-    # `ollama_*` fields below are kept as aliases so any caller still
-    # reading them keeps working when the provider is Ollama.
     llm_provider: str  # "ollama" | "openai_compatible"
     llm_base_url: str
     llm_api_key: str
@@ -205,13 +202,7 @@ class Settings:
     echo_energy_threshold: float
     echo_tolerance: float
 
-    # Fast tier — the small, warm, low-latency model behind the real-time
-    # classification passes (the Model tiers table in spec-llm is the
-    # authoritative context list).
-    # Always resolved at config load: an explicit user value wins; unset
-    # resolves to the small Ollama default on the Ollama chat path and to
-    # the active chat model on an OpenAI-compatible provider. Read via
-    # ``jarvis.llm.resolve_model(cfg, Tier.FAST)``.
+    # Use ``jarvis.llm.resolve_model(cfg, Tier.FAST)`` for classification.
     fast_model: str
     intent_judge_timeout_sec: float
     intent_judge_thinking_enabled: bool
@@ -655,8 +646,7 @@ def get_default_config() -> Dict[str, Any]:
         "tool_selection_strategy": "llm",
         # Cap the number of toolSearchTool invocations per reply.
         "tool_search_max_calls": 3,
-        # Task-list planner (see spec-planner). Runs on
-        # the chat model; the fast tier resolves its steps for small models.
+        # Planning and step resolution both use the chat model.
         "planner_enabled": True,
         "planner_timeout_sec": 3.0,
 
@@ -836,13 +826,7 @@ def load_settings() -> Settings:
     echo_energy_threshold = float(merged.get("echo_energy_threshold", 2.0))
     echo_tolerance = float(merged.get("echo_tolerance", 0.3))
 
-    # Fast tier — the small, warm model behind the real-time classification
-    # passes (see the Model tiers table in spec-llm for the context
-    # list). An explicit value wins; the
-    # automatic default is the small Ollama pull on the Ollama chat path and
-    # the active chat model on an OpenAI-compatible provider, where that
-    # pull-name does not exist and the chat model is the one name the user's
-    # server is known to serve.
+    # Compatible servers may only serve the configured chat model.
     fast_model = str(merged.get("fast_model", "") or "").strip()
     if not fast_model:
         fast_model = (

@@ -9,9 +9,7 @@ Jarvis runs every LLM context on one of two models:
 - ``Tier.CHAT`` — the capable model that writes replies, plans,
   summarises, and extracts knowledge. Long-form output; quality dominates.
 
-The Model tiers table in ``spec-llm`` is the authoritative list of
-which context runs on which tier; docstrings elsewhere point here rather
-than re-enumerating it.
+See ``docs/llm_contexts.md`` for the tier used by each context.
 
 Both fields are fully resolved at config load (``fast_model`` /
 ``llm_chat_model`` always hold a provider-valid model name), so resolution

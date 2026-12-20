@@ -1,8 +1,7 @@
 """toolSearchTool — mid-loop escape hatch for widening the tool allow-list.
 
 Wraps ``select_tools`` so the chat model can re-run the router with a
-refined query when the initial routing was too narrow. See
-``spec-tool-selection``.
+refined query when the initial routing was too narrow.
 """
 
 from __future__ import annotations
