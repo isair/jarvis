@@ -1588,15 +1588,49 @@ def test_hot_window_does_not_collect_an_earlier_tts_fragment_as_new_query(heard)
 
 @pytest.mark.unit
 @pytest.mark.parametrize("judgment", [None, _make_judgment(confidence="low")])
-@pytest.mark.parametrize("heard,expected", [("Asia.", ""), ("Jarvis, search for Asia.", "Jarvis, search for Asia.")])
+@pytest.mark.parametrize("heard,expected", [
+    ("Asia.", ""),
+    ("Jarvin, search for Asia.", ""),
+    ("Jarvis, search for Asia.", "Jarvis, search for Asia."),
+    ("Computer, search for Asia.", "Computer, search for Asia."),
+])
 def test_uncertain_hot_window_speech_needs_a_wake_word(judgment, heard, expected):
     listener, _ = _create_listener(echo_tolerance=0.02, hot_window_seconds=3.0)
     try:
+        listener.cfg.wake_fuzzy_ratio = 1.0
+        listener.cfg.wake_aliases = ["computer"]
         listener.echo_detector.track_tts_start("The search was blocked. Please try again later.")
         _simulate_tts_finish(listener)
         _wait_for_hot_window_state(listener)
         _install_intent_judge(listener, judgment)
         _process_transcript(listener, heard, utterance_energy=0.01)
         assert _accepted_query(listener) == expected
+    finally:
+        listener.state_manager.stop()
+
+
+@pytest.mark.unit
+def test_hot_window_judge_receives_recognised_casing():
+    import json
+    from jarvis.listening.intent_judge import IntentJudge
+
+    listener, _ = _create_listener(echo_tolerance=0.02, hot_window_seconds=3.0)
+    try:
+        listener.echo_detector.track_tts_start("Which place?")
+        _simulate_tts_finish(listener)
+        _wait_for_hot_window_state(listener)
+        listener._intent_judge = IntentJudge()
+        heard = "Reading."
+        now = time.time()
+        listener._transcript_buffer.add(heard, now, now)
+        with patch("jarvis.listening.intent_judge.get_llm_backend") as backend:
+            backend.return_value.chat.return_value = {"message": {"content": json.dumps({
+                "directed": True, "stop": False, "confidence": "high",
+            })}}
+            _process_transcript(listener, heard, utterance_energy=0.01)
+        prompt = backend.return_value.chat.call_args.args[1][-1]["content"]
+        speech = json.loads(prompt.split("<<<BEGIN SPEECH>>>")[1].split("<<<END SPEECH>>>")[0])
+        assert speech["current_utterance"] == speech["transcript"][-1]["text"] == heard
+        assert _accepted_query(listener) == heard
     finally:
         listener.state_manager.stop()

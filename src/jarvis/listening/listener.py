@@ -959,7 +959,7 @@ class VoiceListener(threading.Thread):
                 last_tts_text=last_tts_text,
                 last_tts_finish_time=last_tts_finish_time,
                 in_hot_window=could_be_hot_window,
-                current_text=text_lower,
+                current_text=accepted_text if could_be_hot_window else text_lower,
             )
 
             if not self._transcription_is_current(generation):
@@ -1013,10 +1013,9 @@ class VoiceListener(threading.Thread):
                             debug_log("🔇 Directed echo rejected", "voice")
                             self._stop_thinking_tune()
                             return
-                    wake_word = getattr(self.cfg, "wake_word", "jarvis")
-                    aliases = list(set(getattr(self.cfg, "wake_aliases", [])) | {wake_word})
-                    has_wake_word = self._wake_timestamp is not None or is_wake_word_detected(text_lower, wake_word, aliases)
-                    if has_wake_word or (could_be_hot_window and intent_judgment.confidence != "low"):
+                    if self._wake_timestamp is not None or (
+                        could_be_hot_window and intent_judgment.confidence != "low"
+                    ):
                         debug_log(f"✅ Intent judge accepted ({intent_judgment.confidence})", "voice")
                         self.state_manager.cancel_hot_window_activation()
                         self._transcript_buffer.mark_segment_processed(text_lower)
