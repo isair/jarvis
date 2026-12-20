@@ -15,6 +15,8 @@ A non-empty name is passed as a geocoding query through the existing fixed
 geocoding endpoint. Detection/extraction failure requests a city from the user;
 the helper does not invent coordinates or produce weather data. Explicit
 location arguments and successfully detected coordinates retain precedence.
+When location services are disabled, weather skips GeoIP lookup, including
+lookups from a configured IP, and continues with the named-place paths.
 
 ## Tool-call guidance
 

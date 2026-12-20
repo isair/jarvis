@@ -24,6 +24,7 @@ class TestWeatherTool:
         self.context = Mock(spec=ToolContext)
         self.context.user_print = Mock()
         self.context.cfg = Mock()
+        self.context.cfg.location_enabled = True
         # Default to empty user text + empty ollama config so the auto-detect
         # fallback path short-circuits the LLM-backed place extractor. Tests
         # that want to exercise the extractor override these.
@@ -42,9 +43,11 @@ class TestWeatherTool:
         assert "location" in self.tool.inputSchema["properties"]
         assert self.tool.inputSchema["required"] == []
 
+    @pytest.mark.parametrize("location_enabled", [True, False])
     @patch('requests.get')
-    def test_run_success(self, mock_get):
-        """Test successful weather retrieval with current + forecast data."""
+    def test_run_success(self, mock_get, location_enabled):
+        """An explicitly named place works with location services disabled."""
+        self.context.cfg.location_enabled = location_enabled
         # First call: geocoding
         geo_response = Mock()
         geo_response.status_code = 200
@@ -176,18 +179,46 @@ class TestWeatherTool:
         # Verify only one request (weather, not geocoding)
         assert mock_get.call_count == 1
 
+    def test_disabled_location_requests_a_city_without_using_geoip(self, monkeypatch):
+        self.context.cfg.location_enabled = False
+        self.context.cfg.location_ip_address = "192.0.2.42"
+        geoip_requests = []
+        forecast_requests = []
+
+        def synthetic_location(**kwargs):
+            geoip_requests.append(kwargs)
+            return {"city": "Synthetic city", "latitude": 12.5, "longitude": 13.5}
+
+        def synthetic_forecast(url, **kwargs):
+            forecast_requests.append(url)
+            response = Mock()
+            response.json.return_value = {"current": {"temperature_2m": 15.5}}
+            return response
+
+        monkeypatch.setattr("jarvis.tools.builtin.weather.get_location_info", synthetic_location)
+        monkeypatch.setattr("requests.get", synthetic_forecast)
+
+        result = self.tool.run({}, self.context)
+
+        assert not result.success
+        assert result.missing_context == "location"
+        assert "which city" in result.reply_text
+        assert not geoip_requests
+        assert not forecast_requests
+
+    @pytest.mark.parametrize("location_enabled", [True, False])
     @patch('requests.get')
     @patch('jarvis.tools.builtin.weather._extract_place_from_user_text')
     @patch('jarvis.tools.builtin.weather.get_location_info')
     def test_auto_detect_fail_falls_back_to_user_text(
-        self, mock_location, mock_extract, mock_get,
+        self, mock_location, mock_extract, mock_get, location_enabled,
     ):
-        """When auto-detect fails but the user's utterance names a city, the
-        tool must pull that city from the text and fetch weather for it — not
-        ask the user to repeat themselves. Regression for the "I need it for
-        London" → "please tell me which city" ping-pong loop.
-        """
-        mock_location.return_value = {"error": "Location not available"}
+        """A city named in the utterance works without detected coordinates."""
+        self.context.cfg.location_enabled = location_enabled
+        mock_location.return_value = (
+            {"error": "Location not available"} if location_enabled else
+            {"city": "Synthetic city", "latitude": 12.5, "longitude": 13.5}
+        )
         mock_extract.return_value = "London"
 
         geo_response = Mock()

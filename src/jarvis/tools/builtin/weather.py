@@ -154,6 +154,10 @@ class WeatherTool(Tool):
 
         Returns dict with 'lat', 'lon', and 'display_name' keys, or None if unavailable.
         """
+        if not getattr(context.cfg, "location_enabled", True):
+            debug_log("    📍 location services disabled for weather", "tools")
+            return None
+
         try:
             location_info = get_location_info(
                 config_ip=getattr(context.cfg, 'location_ip_address', None),
