@@ -44,7 +44,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from .prompts.tool_arguments import TOOL_ARGUMENT_GUIDANCE
 from ..debug import debug_log
-from ..llm import get_llm_backend, resolve_model, Tier, extract_text_from_response
+from ..llm import CHAT_CONTEXT_TOKENS, get_llm_backend, resolve_model, Tier, extract_text_from_response
 
 
 def call_llm_direct(*, cfg, chat_model, system_prompt, user_content,
@@ -507,7 +507,7 @@ def plan_query(
             user_content=user_content,
             timeout_sec=effective_timeout,
             thinking=False,
-            num_ctx=8192,
+            num_ctx=CHAT_CONTEXT_TOKENS,
             max_tokens=_PLANNER_TOKEN_BUDGET,
             temperature=0.0,
         )
@@ -1033,7 +1033,7 @@ def resolve_next_tool_call(
             user_content=user_content,
             timeout_sec=effective_timeout,
             thinking=False,
-            num_ctx=8192,
+            num_ctx=CHAT_CONTEXT_TOKENS,
             max_tokens=_PLANNER_TOKEN_BUDGET,
             response_schema=tool_call_output_schema({name: parameter_schemas[name] for name in (referenced_names or allowed_names)}, nullable=True),
         )

@@ -129,13 +129,14 @@ The migration in `_migrate_config` runs once when `_config_version < 2`:
 
 ### Ollama (`OllamaBackend`)
 
-- Endpoints: `POST /api/chat`, `POST /api/embeddings`, `GET /api/tags`, `POST /api/generate` (used by `warm_up`).
+- Endpoints: `POST /api/chat`, `POST /api/embeddings`, `GET /api/tags`, `GET /api/version` (server verification).
 - GPT-OSS Ollama requests use named reasoning levels: boolean `thinking=False` selects `low`, and `True` selects `high`. Reasoning cannot be disabled for this model. Explicit named levels are preserved, including `extra_options["think"]` overrides applied before translation. Canonical `gpt-oss` names may include namespace prefixes and size tags; other model names retain their own controls.
 - Streaming: JSON-lines (`{...}\n`).
 - Tool calls: native `tools` parameter (Ollama 0.4+); arguments returned as a Python dict.
 - Prompt caching: every chat payload (`chat()`, `direct()`, `streaming()`) sets `cache_prompt: true` explicitly so the server retains the request's KV state and reuses it when the next request shares the same prefix. Callers keep prefixes cacheable by keeping system prompts byte-static and pushing per-call data (time, hints) to the tail of the prompt (see `docs/llm_contexts.md` "KV-cache discipline").
 - `extra_options` keys map onto the wire shape: `keep_alive` / `format` / `think` go to the payload root; `max_tokens` (the canonical generation cap across backends) is translated to `num_predict`; everything else (incl. `temperature`, `num_ctx`, `num_predict`) folds into the nested `options` object. Callers can also pass an explicit `options` sub-dict for explicit nesting (its `max_tokens` is likewise translated).
-- `warm_up(model, keep_alive="30m")` first verifies the endpoint is actually an Ollama server via `GET /api/version`, then issues a minimal `POST /api/chat` (system + user message pair, `stream: false`, `options: {num_predict: 1, temperature: 0.0}`) with the requested `keep_alive`, exercising the full inference pipeline (JIT compilation, KV-cache allocation) so the first real call does not time out. The model stays resident for the requested `keep_alive` duration; low power mode passes a short residency instead of the default half hour.
+- Voice warmup, intent classification, LLM tool routing, planning, chat and spoken reply rendering share the 8,192-token chat context. This keeps the requested window stable when successive calls use the same Ollama model. Generation limits and deadlines belong to each call. Unrelated direct calls keep their 4,096-token default and explicit context overrides take precedence.
+- `warm_up(model, keep_alive="30m")` first verifies the endpoint is actually an Ollama server via `GET /api/version`, then issues a minimal `POST /api/chat` (system + user message pair, `stream: false`, `options: {num_ctx: 8192, num_predict: 1, temperature: 0.0}`) with the requested `keep_alive`, exercising the full inference pipeline (JIT compilation, KV-cache allocation) to reduce the cost of the first request. A successful probe cannot guarantee that a full prompt meets its deadline. The model stays resident for the requested `keep_alive` duration; low power mode passes a short residency instead of the default half hour.
 
 ### OpenAI-compatible (`OpenAICompatibleBackend`)
 

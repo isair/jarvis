@@ -14,7 +14,7 @@ from typing import Any, Optional, List
 
 from ..debug import debug_log
 from ..utils.redact import scrub_secrets
-from ..llm import get_llm_backend, resolve_model, Tier
+from ..llm import CHAT_CONTEXT_TOKENS, get_llm_backend, resolve_model, Tier
 from .transcript_buffer import TranscriptSegment
 from .wake_detection import normalise_wake_aliases
 
@@ -463,7 +463,7 @@ Examples:
                         # still bounds slow or runaway generations; the
                         # model normally stops long before the cap.
                         "max_tokens": 1500,
-                        "num_ctx": 8192,
+                        "num_ctx": CHAT_CONTEXT_TOKENS,
                         "keep_alive": _ollama_keep_alive_for_power_mode(
                             self.config.cfg
                         ),
