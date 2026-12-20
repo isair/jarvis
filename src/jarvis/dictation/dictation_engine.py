@@ -21,6 +21,7 @@ import wave
 from typing import Any, Callable, Optional
 
 from ..debug import debug_log
+from ..listening import whisper_capabilities
 from ..utils.audio_lock import portaudio_lock
 from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input_device
 from .history import DictationHistory, HistoryUpdateError
@@ -1196,8 +1197,10 @@ class DictationEngine:
         repo = self._mlx_repo_ref()
         if not repo:
             return ""
+        mlx_whisper = whisper_capabilities.load_mlx_whisper()
+        if mlx_whisper is None:
+            return ""
         try:
-            import mlx_whisper
             result = mlx_whisper.transcribe(audio, path_or_hf_repo=repo, language=None)
             text = result.get("text", "").strip() if isinstance(result, dict) else ""
             return text

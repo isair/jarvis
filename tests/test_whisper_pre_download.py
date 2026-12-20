@@ -127,7 +127,7 @@ def listener_for_loading(monkeypatch):
     from jarvis.listening import listener as module
 
     monkeypatch.setattr(module, 'FASTER_WHISPER_AVAILABLE', True)
-    monkeypatch.setattr(module, 'MLX_WHISPER_AVAILABLE', False)
+    monkeypatch.setattr(module.whisper_capabilities, 'load_mlx_whisper', lambda: None)
     audio = MagicMock()
     _mock_input_devices(audio, [{'name': 'Test microphone', 'max_input_channels': 1}])
     audio.InputStream.side_effect = RuntimeError('No physical microphone in test')

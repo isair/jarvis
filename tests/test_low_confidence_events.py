@@ -44,7 +44,7 @@ def transcribe(request, monkeypatch):
             model = SimpleNamespace(transcribe=lambda *args, **kwargs: {
                 "segments": segments, "language": "en",
             })
-            monkeypatch.setattr(listener_module, "mlx_whisper", model, raising=False)
+            monkeypatch.setattr(listener_module.whisper_capabilities, "load_mlx_whisper", lambda: model)
         else:
             listener.model = SimpleNamespace(transcribe=lambda *args, **kwargs: (
                 iter(SimpleNamespace(**seg) for seg in segments),
@@ -190,7 +190,7 @@ def test_invalidated_transcription_does_not_emit_events(
 
     if backend == "mlx":
         monkey_model = SimpleNamespace(transcribe=recognise)
-        monkeypatch.setattr(listener_module, "mlx_whisper", monkey_model, raising=False)
+        monkeypatch.setattr(listener_module.whisper_capabilities, "load_mlx_whisper", lambda: monkey_model)
     else:
         listener.model = SimpleNamespace(transcribe=recognise)
 
