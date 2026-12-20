@@ -149,7 +149,7 @@ class TestWhisperHallucinationFilterDefaults:
     Both the faster-whisper `_filter_noisy_segments` path and the MLX
     `_finalize_utterance` path read these via `getattr(cfg, ..., fallback)`;
     the defaults must stay in sync with the `Settings` dataclass field and
-    the values documented in README and `listening.spec.md`.
+    the values documented in README.
     """
 
     def test_no_speech_threshold_default(self):

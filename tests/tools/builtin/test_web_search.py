@@ -560,8 +560,7 @@ class TestWebSearchTool:
         lowered = result.reply_text.lower()
         assert "blocked by duckduckgo" not in lowered
         # The 🚧 bot-challenge console line MUST fire even though Brave rescued —
-        # spec §Progress messages: "Rate-limit detection fires regardless of
-        # fallback availability."
+        # Report rate limiting even without a fallback.
         printed = "\n".join(call.args[0] for call in self.context.user_print.call_args_list)
         assert "🚧 DuckDuckGo served a bot-challenge page" in printed
 
@@ -574,9 +573,7 @@ class TestWebSearchTool:
         query, the console must still print the bot-challenge warning AND the
         Wikipedia success line — both, not just the latter.
 
-        Spec says (web_search.spec.md line 175-178): "Rate-limit detection
-        fires regardless of fallback availability: the 🚧 … line is printed
-        … even if a fallback then rescues the query."
+        Report rate limiting even when fallback succeeds (spec-web-search).
 
         The bug: the status block used elif, so used_source == "wikipedia"
         fired first and silently swallowed the bot-challenge message.

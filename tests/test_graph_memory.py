@@ -190,7 +190,7 @@ class TestNodeCRUD:
 
     def test_cannot_delete_fixed_branches(self, store):
         """The seeded preset branches (user / directives / world) are
-        non-deletable per graph.spec.md."""
+        non-deletable per spec-memory-graph."""
         for branch_id, _name, _desc in FIXED_BRANCHES:
             assert store.delete_node(branch_id) is False, (
                 f"Fixed branch {branch_id!r} must not be deletable"
