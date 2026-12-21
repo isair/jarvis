@@ -185,7 +185,7 @@ Connect MCP servers for browser automation, Home Assistant, GitHub, databases an
 <details>
 <summary><strong>Selected or default microphone unavailable</strong></summary>
 
-Device numbers can change when you connect or disconnect a display, headset or dock. If the saved number is missing or belongs to a playback device, Jarvis stops before recording. In Jarvis Settings, choose an available microphone or **System Default** under **Input Device**, then restart Jarvis. Check your system’s default recording input if you use **System Default**.
+Device numbers can change when you connect or disconnect a display, headset or dock. If your saved microphone is missing or the number points to a playback device, Jarvis uses the system default microphone for listening and dictation. It logs the switch and keeps your saved choice. If the default is unavailable or silent, choose a working microphone under **Settings → Input Device** and restart Jarvis.
 
 </details>
 

@@ -8,35 +8,51 @@ from .audio_lock import portaudio_lock
 _SELECTED_INPUT_UNAVAILABLE = 'Selected microphone not found. Choose an available input in Settings.'
 
 
+def _default_input(sounddevice, *, fallback=False):
+    try:
+        info = sounddevice.query_devices(kind='input')
+        if info['index'] < 0 or info['max_input_channels'] <= 0:
+            raise ValueError('Default device has no microphone input')
+    except Exception as exc:
+        if fallback:
+            raise ValueError(_SELECTED_INPUT_UNAVAILABLE) from exc
+        raise ValueError(
+            'System default microphone unavailable. Choose an available input '
+            'in Jarvis Settings or set a default microphone in system Settings.'
+        ) from exc
+    if fallback:
+        print(f"  ⚠️  Selected microphone unavailable. Using system default microphone: "
+              f"{info.get('name', 'Unknown')} (index {info['index']}).", flush=True)
+    debug_log(f"Resolved default microphone: {info.get('name', 'Unknown')} (index {info['index']})", 'audio')
+    return {'device': info['index']}
+
+
 def resolve_input_device(sounddevice, voice_device, devices=None):
     """Resolve one input index for every phase of a capture session."""
     selected = str(voice_device if voice_device is not None else '').strip()
     if not selected or selected.lower() in ('default', 'system'):
-        try:
-            info = sounddevice.query_devices(kind='input')
-            if info['index'] < 0 or info['max_input_channels'] <= 0:
-                raise ValueError('Default device has no microphone input')
-        except Exception as exc:
-            raise ValueError(
-                'System default microphone unavailable. Choose an available input '
-                'in Jarvis Settings or set a default microphone in system Settings.'
-            ) from exc
-        debug_log(f"Resolved default microphone: {info.get('name', 'Unknown')} (index {info['index']})", 'audio')
-        return {'device': info['index']}
+        return _default_input(sounddevice)
     try:
         index = int(selected)
     except ValueError:
         pass
     else:
+        if index < 0:
+            return _default_input(sounddevice, fallback=True)
         try:
-            if index < 0:
-                raise ValueError('Negative microphone index')
             info = devices[index] if devices is not None else sounddevice.query_devices(index)
-            if (info.get('max_input_channels') or 0) <= 0:
-                raise ValueError('Selected device has no microphone input')
         except Exception as exc:
             debug_log(f'Configured microphone index unavailable: {type(exc).__name__}', 'audio')
-            raise ValueError(_SELECTED_INPUT_UNAVAILABLE) from exc
+            # A failed lookup alone cannot distinguish device loss from denied access.
+            try:
+                available = devices if devices is not None else sounddevice.query_devices()
+            except Exception:
+                raise ValueError(_SELECTED_INPUT_UNAVAILABLE) from exc
+            if index < len(available):
+                raise ValueError(_SELECTED_INPUT_UNAVAILABLE) from exc
+            return _default_input(sounddevice, fallback=True)
+        if (info.get('max_input_channels') or 0) <= 0:
+            return _default_input(sounddevice, fallback=True)
         return {'device': index}
 
     if devices is None:
@@ -55,7 +71,7 @@ def resolve_input_device(sounddevice, voice_device, devices=None):
     if partial_match is not None:
         debug_log(f'Resolved microphone name to input index {partial_match} (partial match)', 'audio')
         return {'device': partial_match}
-    raise ValueError(_SELECTED_INPUT_UNAVAILABLE)
+    return _default_input(sounddevice, fallback=True)
 
 
 def _is_input_format_error(exc):

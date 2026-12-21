@@ -239,7 +239,7 @@ class TestRecordingStateMachine:
             engine._stop_recording(discard=True)
 
     @pytest.mark.parametrize('selected', ['Disconnected Headset', '-1', '0', '2'])
-    def test_unavailable_microphone_does_not_use_default_for_dictation(self, capsys, selected):
+    def test_dictation_stops_when_selection_and_default_are_unavailable(self, capsys, selected):
         ended = threading.Event()
         engine = _make_engine(voice_device=selected, on_dictation_end=ended.set)
         engine._recording = True
@@ -1055,10 +1055,11 @@ def test_unavailable_default_ends_dictation_without_recording(capsys):
 
 
 @pytest.mark.unit
-def test_dictation_keeps_default_input_during_native_rate_query():
+@pytest.mark.parametrize('preference', [None, '0'])
+def test_dictation_keeps_default_input_during_native_rate_query(preference):
     with patch('jarvis.dictation.dictation_engine.parse_hotkey',
                return_value=(frozenset(), None)):
-        engine = _make_engine()
+        engine = _make_engine(voice_device=preference)
     engine._recording = True
     engine._session = 1
     selected = {'index': 3, 'name': 'Selected microphone', 'max_input_channels': 1,
@@ -1069,6 +1070,8 @@ def test_dictation_keeps_default_input_during_native_rate_query():
         def query(device=None, *, kind=None):
             if kind == 'input':
                 return selected.copy()
+            if device == 0:
+                return {'name': 'Speaker', 'max_input_channels': 0}
             assert device == 3
             selected['index'] = 7
             return dict(selected, index=device)

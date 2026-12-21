@@ -244,7 +244,7 @@ def test_stream_open_lock_policy_includes_retries(monkeypatch, serialise):
 
 
 @pytest.mark.parametrize('selected', ['Disconnected Headset', '-1', '0', '2'])
-def test_unavailable_input_does_not_record_another_microphone(monkeypatch, capsys, selected):
+def test_missing_selection_and_default_never_use_an_arbitrary_microphone(monkeypatch, capsys, selected):
     obj = listener()
     obj.cfg.voice_device = selected
     monkeypatch.setattr(capture.sd, 'query_devices', lambda: [
@@ -1006,3 +1006,45 @@ def test_brief_capture_pause_discards_pre_pause_signal_levels(monkeypatch, capsy
     output = capsys.readouterr().out
     assert 'channel_rms=[0.000000]' in output
     assert 'silent samples' in output
+
+
+@pytest.mark.parametrize('selected', ['Missing headset', '0', '99', '-1'])
+@pytest.mark.parametrize('prefetched', [True, False])
+def test_unavailable_input_uses_only_validated_default(selected, prefetched, capsys):
+    devices = [
+        {'name': 'Display', 'max_input_channels': 0},
+        {'name': 'Other mic', 'max_input_channels': 1},
+        {'name': 'Default mic', 'max_input_channels': 1, 'index': 2},
+    ]
+
+    def query(device=None, *, kind=None):
+        if kind == 'input':
+            return devices[2]
+        return devices if device is None else devices[device]
+
+    audio = SimpleNamespace(query_devices=query)
+    assert audio_capture.resolve_input_device(
+        audio, selected, devices if prefetched else None
+    ) == {'device': 2}
+    warning = capsys.readouterr().out
+    assert 'system default' in warning and 'Default mic' in warning
+
+
+@pytest.mark.parametrize('default', [{'index': -1, 'max_input_channels': 1},
+                                     {'index': 0, 'max_input_channels': 0}])
+def test_unavailable_input_rejects_invalid_default(default):
+    audio = SimpleNamespace(query_devices=lambda **kwargs: default)
+    with pytest.raises(ValueError, match='Settings'):
+        audio_capture.resolve_input_device(audio, '9', [{'name': 'Other', 'max_input_channels': 1}])
+
+
+def test_input_access_failure_cannot_trigger_a_microphone_switch():
+    def query(device=None, *, kind=None):
+        if device is not None:
+            raise PermissionError('Access denied')
+        if kind == 'input':
+            return {'index': 1, 'max_input_channels': 1}
+        return [{'max_input_channels': 1}, {'max_input_channels': 1}]
+
+    with pytest.raises(ValueError, match='Settings'):
+        audio_capture.resolve_input_device(SimpleNamespace(query_devices=query), '0')
