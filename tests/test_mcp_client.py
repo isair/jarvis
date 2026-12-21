@@ -760,16 +760,23 @@ class TestResolveCommand:
         result = _resolve_command("npx", os.environ.get("PATH", ""))
         assert "v22.22.0" in result
 
-    def test_raises_when_not_found_anywhere(self, monkeypatch):
-        """When all resolution methods fail, raises FileNotFoundError."""
+    @pytest.mark.parametrize("command, expects_node_hint", [
+        ("npx", True), ("NPX.CMD", True), ("uvx", False), ("owned-local-server", False),
+    ])
+    def test_missing_command_explains_its_own_prerequisites(self, monkeypatch, command, expects_node_hint):
+        """Discovery gives a usable next step for the missing executable."""
         from jarvis.tools.external.mcp_client import _resolve_command
         monkeypatch.setattr("jarvis.tools.external.mcp_client.shutil.which", lambda cmd, path=None: None)
         monkeypatch.setattr("jarvis.tools.external.mcp_client._EXTRA_PATH_DIRS", [])
         monkeypatch.setattr("jarvis.tools.external.mcp_client._EXTRA_PATH_GLOBS", [])
         monkeypatch.setattr("jarvis.tools.external.mcp_client._sys.platform", "win32")
 
-        with pytest.raises(FileNotFoundError, match="not found on PATH"):
-            _resolve_command("nonexistent-command", os.environ.get("PATH", ""))
+        with pytest.raises(FileNotFoundError, match="not found on PATH") as error:
+            _resolve_command(command, os.environ.get("PATH", ""))
+        message = str(error.value)
+        assert command in message
+        assert ("Node.js" in message) is expects_node_hint
+        assert "absolute path" in message
 
     def test_absolute_path_verified_directly(self, tmp_path):
         """Absolute paths bypass PATH lookup entirely."""

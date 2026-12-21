@@ -102,9 +102,13 @@ def _resolve_command(command: str, search_path: str) -> str:
         except Exception:
             pass
 
+    debug_log("MCP server command lookup exhausted its configured and fallback paths", "mcp")
+    installation = "Ensure the command is installed."
+    if command.casefold() in {"npx", "npx.cmd"}:
+        installation = "Ensure Node.js and npx are installed."
     raise FileNotFoundError(
-        f"MCP server command not found on PATH: {command}. "
-        "Ensure Node.js and npx are installed and available."
+        f"MCP server command not found on PATH: {command}. {installation} "
+        "Add its directory to the server's PATH or set the command to its absolute path."
     )
 
 
