@@ -2,7 +2,7 @@
 import json
 
 import pytest
-from PyQt6.QtWidgets import QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QFileDialog, QLabel, QMessageBox, QPushButton
 
 from desktop_app import settings_window as ui
 from jarvis.config import load_settings
@@ -93,6 +93,7 @@ def test_existing_server_is_never_replaced_or_removed(plugin):
     window = ui.SettingsWindow()
     window.plugins.install.click()
     assert not window.plugins.review.isEnabled()
+    assert window.plugins.revoke.isHidden()
     window.plugins.remove.click()
     window._on_save()
     assert load_settings().mcps == {'brew': {'command': 'mine'}}
@@ -166,16 +167,24 @@ def test_installed_plugin_and_review_at_minimum_size(plugin, monkeypatch, qapp):
     assert 'Tea and coffee' in window.plugins.details.text()
     assert window.plugins.servers.count() == 2
 
+    reviews = []
+
     def review(dialog):
         dialog.show()
         qapp.processEvents()
-        assert dialog.command.isReadOnly()
-        assert 'example-server' in dialog.command.toPlainText()
+        disclosure = ' '.join(label.text() for label in dialog.findChildren(QLabel))
+        defaults = [b.text() for b in dialog.findChildren(QPushButton) if b.isDefault()]
+        reviews.append((disclosure, defaults, dialog.command.isReadOnly(), dialog.command.toPlainText()))
         dialog.reject()
         return dialog.result()
 
     monkeypatch.setattr(ServerReview, 'exec', review)
     window.plugins.review.click()
+    (disclosure, defaults, read_only, command), = reviews
+    assert defaults == ['Cancel']
+    assert 'without asking again' in disclosure
+    assert 'Local Skills' in disclosure
+    assert read_only and 'example-server' in command
     assert window.plugins.review.isEnabled()
     window.close()
 
@@ -212,7 +221,7 @@ def test_empty_argv_element_is_shown_for_review(plugin, monkeypatch):
     window.plugins.review.click()
 
 
-@pytest.mark.parametrize('removal', ['revoke', 'uninstall', 'failed_start'])
+@pytest.mark.parametrize('removal', ['revoke', 'plugin_revoke', 'uninstall', 'failed_start'])
 def test_restart_does_not_rediscover_removed_plugin_servers(plugin, monkeypatch, tmp_path,
                                                             mock_config, removal):
     from copy import copy
@@ -281,7 +290,10 @@ def test_restart_does_not_rediscover_removed_plugin_servers(plugin, monkeypatch,
         window.plugins.remove.click()
     else:
         monkeypatch.setattr(QMessageBox, 'question', lambda *a, **kw: QMessageBox.StandardButton.Yes)
-        window._on_mcp_remove()
+        if removal == 'plugin_revoke':
+            window.plugins.revoke.click()
+        else:
+            window._on_mcp_remove()
     window._on_save()
     updated = copy(mock_config)
     updated.mcps = load_settings().mcps
@@ -344,3 +356,38 @@ def test_saving_unchanged_long_command_keeps_plugin_ownership(plugin, monkeypatc
     window._on_save()
     assert not load_settings().mcps
     assert saved == args
+
+
+def test_revoke_only_the_selected_plugin_server(plugin, monkeypatch):
+    from desktop_app.plugins_page import ServerReview
+    _, cfg = plugin
+    monkeypatch.setattr(ServerReview, 'exec', lambda self: ui.QDialog.DialogCode.Accepted)
+    window = ui.SettingsWindow()
+    window.plugins.install.click()
+    for name in ('brew', 'pour'):
+        window.plugins.servers.setCurrentText(name)
+        window.plugins.review.click()
+    assert window._config_path == cfg
+    window._on_save()
+    assert set(load_settings().mcps) == {'brew', 'pour'}
+
+    window = ui.SettingsWindow()
+    window._mcp_search.setText('pour')
+    page = window.plugins
+    page.servers.setCurrentText('brew')
+    revoke = page.revoke
+    assert not revoke.isHidden() and revoke.isEnabled()
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.No)
+    revoke.click()
+    assert 'Approved' in page.status.text()
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
+    revoke.click()
+    assert 'Not approved' in page.status.text()
+    assert page.review.isEnabled() and not page.review.isHidden()
+    assert set(load_settings().mcps) == {'brew', 'pour'}
+    assert window._config_path == cfg
+    window._on_save()
+    saved = load_settings()
+    assert set(saved.mcps) == {'pour'}
+    assert SkillSession(saved).catalogue_size == 1
+    assert json.loads(cfg.read_text())['installed_plugins']['kitchen']['approved'] == ['pour']

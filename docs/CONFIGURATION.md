@@ -339,8 +339,12 @@ Keep the folder in place. Its skill contents are read when needed.
 For each server, select **Review server** to check the command and arguments.
 Allow it only if you trust the program and what it can access. It runs with
 your permissions, including file and network access, independently of the
-Local Skills switch. Jarvis stores the command and arguments you approved.
-The executable itself can change. Use **MCP Servers** to edit or remove it.
+Local Skills switch. Jarvis can call its tools without asking again. Jarvis
+stores the command and arguments you approved. The executable itself can change.
+
+To keep a plugin’s skills and remove one server, select it in **Plugins**,
+choose **Revoke access**, save and restart Jarvis. Manage servers you edited
+or added independently under **MCP Servers**.
 
 Settings stores the manifest snapshot and ownership in `installed_plugins`.
 To import a changed manifest, uninstall and reinstall. Uninstall removes

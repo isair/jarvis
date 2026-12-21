@@ -96,7 +96,8 @@ class ServerReview(QDialog):
         self.command.setPlainText(json.dumps(spec, indent=2, ensure_ascii=True))
         layout.addWidget(self.command)
         layout.addWidget(_label('Jarvis resolves commands on your system and expands ~ in arguments. '
-                                'The server can start after Save and restart.'))
+                                'After you save and restart, Jarvis can use this server’s tools without asking again, '
+                                'even when Local Skills is off.'))
         buttons = QHBoxLayout()
         cancel = QPushButton('Cancel')
         cancel.setDefault(True)
@@ -158,9 +159,12 @@ class PluginsPage(QScrollArea):
         self.servers.setAccessibleName('Optional MCP servers')
         self.review = QPushButton('Review server')
         self.review.clicked.connect(self.approve)
+        self.revoke = QPushButton('Revoke access')
+        self.revoke.clicked.connect(self.revoke_access)
         row = QHBoxLayout()
         row.addWidget(self.servers, 1)
         row.addWidget(self.review)
+        row.addWidget(self.revoke)
         layout.addLayout(row)
         self.status = _label()
         layout.addWidget(self.status)
@@ -215,21 +219,26 @@ class PluginsPage(QScrollArea):
         else:
             self.details.setText('No plugins installed.')
         self.servers.addItems(list(servers))
-        for widget in (self.servers, self.review, self.status):
+        for widget in (self.servers, self.status):
             widget.setVisible(bool(servers))
         self.update_status()
 
+    def _owns_server(self, record, name):
+        return (name in record['approved']
+                and self.settings._mcp_configs.get(name) == _server(record['manifest']['mcpServers'][name]))
+
     def update_status(self):
         name = self.servers.currentText()
+        approved = bool(name) and self._owns_server(self.records[self.list.currentItem().text()], name)
+        self.revoke.setVisible(approved)
+        self.review.setVisible(bool(name) and not approved)
         self.review.setEnabled(bool(name) and name not in self.settings._mcp_configs)
         if not name:
             return
-        record = self.records[self.list.currentItem().text()]
         if name not in self.settings._mcp_configs:
             self.status.setText('Not approved. Review the command before allowing it.')
-        elif (name in record['approved']
-              and self.settings._mcp_configs[name] == _server(record['manifest']['mcpServers'][name])):
-            self.status.setText('Approved. Remove the server in MCP Servers to revoke access.')
+        elif approved:
+            self.status.setText('Approved. Save and restart Jarvis to apply changes.')
         else:
             self.status.setText('This name is already in use. Manage the existing server in MCP Servers.')
 
@@ -249,6 +258,12 @@ class PluginsPage(QScrollArea):
         self.update_status()
         debug_log('Approved one plugin server for the staged configuration', 'settings')
 
+    def revoke_access(self):
+        name = self.servers.currentText()
+        if name and self._owns_server(self.records[self.list.currentItem().text()], name):
+            self.settings.remove_mcp_server(name)
+            self.update_status()
+
     def forget_server(self, name):
         for record in self.records.values():
             if name in record['approved']:
@@ -264,7 +279,7 @@ class PluginsPage(QScrollArea):
         for relative in record['owned']:
             self.settings.skills.installed.pop(str(Path(record['root']) / relative), None)
         for name in record['approved']:
-            if self.settings._mcp_configs.get(name) == _server(record['manifest']['mcpServers'][name]):
+            if self._owns_server(record, name):
                 del self.settings._mcp_configs[name]
         self.settings.skills.refresh()
         self.settings._refresh_mcp_list()

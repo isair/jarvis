@@ -912,11 +912,14 @@ class SettingsWindow(QDialog):
     def _on_mcp_remove(self) -> None:
         """Remove the selected MCP server."""
         name = self._selected_server()
-        if name is None:
-            return
+        if name is not None:
+            self.remove_mcp_server(name)
+
+    def remove_mcp_server(self, name: str) -> None:
+        """Confirm removal from either the Plugins or MCP Servers page."""
         reply = QMessageBox.question(
             self, "🔌 Remove MCP Server",
-            f"Remove '{name}'?\n\nYou can always re-add it later.",
+            f"Remove '{name}'?\n\nSave and restart Jarvis to revoke access.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -924,6 +927,7 @@ class SettingsWindow(QDialog):
             self.plugins.forget_server(name)
             del self._mcp_configs[name]
             self._refresh_mcp_list()
+            debug_log("MCP server removal staged", "settings")
 
     # -- Value extraction ---------------------------------------------------
 
