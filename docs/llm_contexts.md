@@ -35,9 +35,11 @@ The router and planner see two optional tool definitions, never the installed
 skill catalogue. Both tools are always exposed to enabled reply loops, and
 absent from disabled routing. Models, deadlines and turn limits are unchanged.
 
-In the text tool protocol, a successful `readSkill` result can trigger the
-existing coverage-recovery inference for a single question before the candidate
-answer is delivered. This uses the same per-reply coverage limit and the current
+In the text tool protocol, a successful `readSkill` result can trigger a
+single-question reference check before delivery if the reply has loaded
+a package from disk. Bundled skills have no reference files, so a reply using
+only bundled skills skips this check. Compound questions retain their own
+coverage checks. The reference check uses the same per-reply limit and current
 scoped schemas, request and observed results. A single-question skill check
 can propose only an already-allowed `readSkill` call. Skill schemas and results do
 not enter the declared-record compiler's admission or completion evidence.

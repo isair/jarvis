@@ -122,6 +122,11 @@ class SkillSession:
     def catalogue_size(self):
         return len(self._catalogue)
 
+    @property
+    def has_loaded_local_package(self) -> bool:
+        """Only disk packages can require further reference files."""
+        return any(self._catalogue[key]['source'] not in BUNDLED_SKILLS for key, _ in self._loaded)
+
     def _cancelled(self):
         return self.cancel_event is not None and self.cancel_event.is_set()
 

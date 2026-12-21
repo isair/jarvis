@@ -2761,6 +2761,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         skill_read_needs_coverage = bool(
             coverage_evidence and coverage_evidence[-1]['name'] == 'readSkill'
             and coverage_evidence[-1]['success']
+            and skill_session is not None and skill_session.has_loaded_local_package
         )
         if (use_text_tools and (_compound_sub_questions or skill_read_needs_coverage)
                 and not action_plan and not _declared_records and not tool_requests

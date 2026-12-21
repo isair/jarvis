@@ -213,3 +213,46 @@ def test_configuration_requires_boolean_opt_in(tmp_path, monkeypatch, value):
     cfg = load_settings()
     assert cfg.skills_enabled is False
     assert cfg.skills_paths == ['chosen']
+
+
+@pytest.mark.usefixtures('no_network')
+@pytest.mark.parametrize('bundled', [True, False])
+def test_reference_recovery_depends_on_loaded_source(
+    tmp_path, mock_config, db, dialogue_memory, monkeypatch, bundled,
+):
+    from jarvis.reply import engine
+
+    # Both catalogues contain disk packages. A local skill can share a built-in name.
+    package(tmp_path, name='other')
+    if not bundled:
+        meeting = package(tmp_path, name='meeting-brief', body='Read notes.md for the decision.')
+        (meeting / 'notes.md').write_text('Release on Friday.', encoding='utf-8')
+    cfg = mock_config
+    cfg.skills_enabled = True
+    cfg.skills_paths = [str(tmp_path)]
+    cfg.installed_skills = {'bundled:meeting-brief': True} if bundled else {}
+    cfg.llm_chat_model = 'gemma4:e2b'
+    cfg.planner_enabled = False
+    cfg.tool_result_digest_enabled = False
+    monkeypatch.setattr(engine, 'plan_query', lambda *args, **kw: [])
+    monkeypatch.setattr(engine, 'select_tools', lambda *args, **kw: ['readSkill', 'stop'])
+    monkeypatch.setattr(engine, 'extract_search_params_for_memory', lambda *args, **kw: {})
+
+    def propose_reference(cfg, query, evidence, tools, **kwargs):
+        if len(evidence) == 1:
+            return {'name': 'readSkill', 'arguments': {'path': 'meeting-brief/notes.md'}}
+        return None
+
+    monkeypatch.setattr(engine, 'resolve_uncovered_request', propose_reference)
+    request = {'name': 'readSkill', 'arguments': {'path': 'meeting-brief/SKILL.md'}}
+    answers = iter([json.dumps({'tool_calls': [{'function': request}]}),
+                    'Release on Monday.', 'Release on Friday.'])
+
+    def respond(*args, **kwargs):
+        return {'message': {'content': next(answers)}}
+
+    monkeypatch.setattr(engine, 'chat_with_messages', respond)
+    question = ('Summarise this with meeting-brief: Release on Monday.' if bundled else
+                'Summarise the decision using meeting-brief.')
+    reply = engine.run_reply_engine(db, cfg, None, question, dialogue_memory, language='en')
+    assert reply == ('Release on Monday.' if bundled else 'Release on Friday.')
