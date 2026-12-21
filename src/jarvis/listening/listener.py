@@ -1131,7 +1131,7 @@ class VoiceListener(threading.Thread):
 
         from jarvis.activity import get_jarvis_state, JarvisState
         from ..reply.engine import run_reply_engine
-        from ..daemon import query_lock
+        from ..daemon import is_stop_requested, query_lock
 
         manager = get_jarvis_state()
         owner = manager.acquire_state(
@@ -1161,6 +1161,8 @@ class VoiceListener(threading.Thread):
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
                         language=language, speech_context=speech_context,
+                        desktop_source="voice",
+                        desktop_active=lambda: not is_stop_requested() and self._transcription_is_current(generation),
                         spoken_output=bool(self.tts and self.tts.enabled),
                     )
             except Exception as exc:

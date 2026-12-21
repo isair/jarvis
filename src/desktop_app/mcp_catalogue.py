@@ -49,6 +49,22 @@ class MCPEntry:
             cfg["env"] = merged_env
         return cfg
 
+    def matches_config(self, server: object) -> bool:
+        """Only the catalogue command, arguments and expected environment qualify."""
+        if not isinstance(server, dict):
+            return False
+        if self.api_key_env_var:
+            env = server.get("env")
+            key = env.get(self.api_key_env_var) if isinstance(env, dict) else None
+            if not isinstance(key, str) or not key.strip():
+                return False
+            return server == self.to_config({self.api_key_env_var: key})
+        return server == self.to_config()
+
+    @property
+    def conflict_message(self) -> str:
+        return f"‘{self.name}’ is in use by a different server. Manage it in Settings → MCP Servers."
+
 
 # ---------------------------------------------------------------------------
 # Catalogue entries — order matters for display

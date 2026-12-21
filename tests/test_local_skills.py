@@ -16,7 +16,7 @@ def package(root, name='tea-guide', description='Brew sencha tea', body='Use wat
 
 
 def session(root, enabled=True):
-    return SkillSession(SimpleNamespace(skills_enabled=enabled, skills_paths=[str(root)]))
+    return SkillSession(SimpleNamespace(installed_skills={}, skills_enabled=enabled, skills_paths=[str(root)]))
 
 
 def test_disabled_reads_nothing(tmp_path, monkeypatch):
@@ -68,7 +68,7 @@ def test_long_unicode_description_remains_discoverable(tmp_path):
 def test_unicode_metadata_and_ambiguous_names(tmp_path):
     package(tmp_path / 'one', description='İstanbul çay hazırlama')
     package(tmp_path / 'two', description='İstanbul çay hazırlama')
-    s = SkillSession(SimpleNamespace(skills_enabled=True, skills_paths=[str(tmp_path/'one'), str(tmp_path/'two')]))
+    s = SkillSession(SimpleNamespace(installed_skills={}, skills_enabled=True, skills_paths=[str(tmp_path/'one'), str(tmp_path/'two')]))
     hits = s.search('çay')
     assert len(hits) == 2
     with pytest.raises(ValueError, match='ambiguous'):
@@ -174,7 +174,7 @@ def test_cancelled_session_cannot_publish_new_guidance(tmp_path):
     import threading
     package(tmp_path)
     event = threading.Event()
-    s = SkillSession(SimpleNamespace(skills_enabled=True, skills_paths=[str(tmp_path)]), event)
+    s = SkillSession(SimpleNamespace(installed_skills={}, skills_enabled=True, skills_paths=[str(tmp_path)]), event)
     event.set()
     assert s.search('tea') == []
     with pytest.raises(ValueError, match='cancelled'):
@@ -183,7 +183,7 @@ def test_cancelled_session_cannot_publish_new_guidance(tmp_path):
 
 def test_disabled_catalogue_and_direct_dispatch_grant_no_access(tmp_path):
     from jarvis.tools.registry import available_builtin_tools, run_tool_with_retries
-    cfg = SimpleNamespace(skills_enabled=False, skills_paths=[str(tmp_path)])
+    cfg = SimpleNamespace(installed_skills={}, skills_enabled=False, skills_paths=[str(tmp_path)])
     assert not {'readSkill', 'searchSkills'} & available_builtin_tools(cfg).keys()
     result = run_tool_with_retries(None, cfg, 'readSkill', {'skill': 'tea-guide'}, '', '', '')
     assert not result.success
@@ -196,7 +196,7 @@ def test_skill_tool_reads_complete_relative_paths(tmp_path):
     (p / 'references').mkdir()
     (p / 'references' / 'detail.md').write_text('Owned reference', encoding='utf-8')
     s = session(tmp_path)
-    context = SimpleNamespace(cfg=SimpleNamespace(skills_enabled=True), skill_session=s)
+    context = SimpleNamespace(cfg=SimpleNamespace(installed_skills={}, skills_enabled=True), skill_session=s)
     result = ReadSkillTool().run({'path': 'tea-guide/references/detail.md'}, context)
     assert result.success
     assert json.loads(result.reply_text)['instructions'] == 'Owned reference'
@@ -213,3 +213,46 @@ def test_configuration_requires_boolean_opt_in(tmp_path, monkeypatch, value):
     cfg = load_settings()
     assert cfg.skills_enabled is False
     assert cfg.skills_paths == ['chosen']
+
+
+@pytest.mark.usefixtures('no_network')
+@pytest.mark.parametrize('bundled', [True, False])
+def test_reference_recovery_depends_on_loaded_source(
+    tmp_path, mock_config, db, dialogue_memory, monkeypatch, bundled,
+):
+    from jarvis.reply import engine
+
+    # Both catalogues contain disk packages. A local skill can share a built-in name.
+    package(tmp_path, name='other')
+    if not bundled:
+        meeting = package(tmp_path, name='meeting-brief', body='Read notes.md for the decision.')
+        (meeting / 'notes.md').write_text('Release on Friday.', encoding='utf-8')
+    cfg = mock_config
+    cfg.skills_enabled = True
+    cfg.skills_paths = [str(tmp_path)]
+    cfg.installed_skills = {'bundled:meeting-brief': True} if bundled else {}
+    cfg.llm_chat_model = 'gemma4:e2b'
+    cfg.planner_enabled = False
+    cfg.tool_result_digest_enabled = False
+    monkeypatch.setattr(engine, 'plan_query', lambda *args, **kw: [])
+    monkeypatch.setattr(engine, 'select_tools', lambda *args, **kw: ['readSkill', 'stop'])
+    monkeypatch.setattr(engine, 'extract_search_params_for_memory', lambda *args, **kw: {})
+
+    def propose_reference(cfg, query, evidence, tools, **kwargs):
+        if len(evidence) == 1:
+            return {'name': 'readSkill', 'arguments': {'path': 'meeting-brief/notes.md'}}
+        return None
+
+    monkeypatch.setattr(engine, 'resolve_uncovered_request', propose_reference)
+    request = {'name': 'readSkill', 'arguments': {'path': 'meeting-brief/SKILL.md'}}
+    answers = iter([json.dumps({'tool_calls': [{'function': request}]}),
+                    'Release on Monday.', 'Release on Friday.'])
+
+    def respond(*args, **kwargs):
+        return {'message': {'content': next(answers)}}
+
+    monkeypatch.setattr(engine, 'chat_with_messages', respond)
+    question = ('Summarise this with meeting-brief: Release on Monday.' if bundled else
+                'Summarise the decision using meeting-brief.')
+    reply = engine.run_reply_engine(db, cfg, None, question, dialogue_memory, language='en')
+    assert reply == ('Release on Monday.' if bundled else 'Release on Friday.')

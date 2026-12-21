@@ -259,7 +259,17 @@ If your ISP uses carrier-grade NAT (CGNAT), Jarvis automatically resolves your t
 <details>
 <summary><strong>MCP Tool Integration</strong></summary>
 
-Connect Jarvis to external tools via [MCP servers](https://github.com/topics/mcp-server):
+In **Settings → MCP Servers**, search configured servers by name, browse the
+catalogue or add a trusted command. Servers run with your user permissions.
+Quote arguments containing spaces, such as `--folder "My Documents"`. For
+environment variables use `KEY=value` or quote the whole pair if needed.
+Save and restart to apply changes. The command summary hides arguments and
+environment values. The config file contains the actual values.
+
+If another server uses a catalogue name with a different configuration,
+the catalogue shows the conflict. Manage that server under **MCP Servers**.
+Setup leaves plugin server permissions to **Settings → Plugins**. If permissions
+change outside the window, reopen Settings before saving.
 
 ```json
 {
@@ -285,6 +295,84 @@ Connect Jarvis to external tools via [MCP servers](https://github.com/topics/mcp
 See [full MCP setup guide](#mcp-integrations) below.
 
 </details>
+
+## Skills
+
+In **Settings → Skills**, switch on **Local Skills** for both voice and chat.
+Choose **Install** on a bundled skill, or **Install SKILL.md** and select a
+trusted package. Save and restart, then try “Use meeting-brief to summarise
+these notes” followed by your notes. Disable keeps a package registered.
+Uninstall removes its registration. Neither changes the source files.
+
+Local packages stay in place. Their contents can change. Each `SKILL.md`
+needs YAML front matter with a lowercase `name` matching its directory and
+a `description`. References stay within that directory. Adding a **Skill Library
+Folder** separately authorises all its immediate skill directories, even if
+you remove an individual registration. Remove the library to revoke that grant.
+
+The `skills_enabled` switch defaults to false. `skills_paths` lists libraries.
+`installed_skills` maps each absolute package directory or bundled identifier
+(such as `bundled:meeting-brief`) to an enabled boolean. Skills provide
+instructions to the configured model without granting extra permissions.
+They can influence how the model uses enabled tools. For example, the model
+may send a query to web search. Disable web search for private requests.
+
+## Local plugins
+
+In **Settings → Plugins**, choose **Install folder** and select a trusted
+folder containing `jarvis-plugin.json`. Try the [travel example](../examples/plugins/travel)
+with **Local Skills** enabled. Save and restart, then ask “Use packing-list
+to help me pack for a weekend walking trip”.
+
+A plugin groups existing skills and optional MCP servers. The example below
+also offers a server. Replace its command with a trusted program on your system.
+
+```json
+{
+  "name": "travel",
+  "description": "Plan what to pack for a trip.",
+  "skills": ["skills/packing-list"],
+  "mcpServers": {
+    "itinerary": {"command": "my-local-itinerary-server", "args": ["--stdio"]}
+  }
+}
+```
+
+Use a unique lowercase name with letters, digits and hyphens, and a short
+description. Include at least one skill directory or server. Paths are relative
+to the plugin folder and use forward slashes. Only listed packages are added.
+Keep the folder in place. Its skill contents are read when needed.
+
+For each server, select **Review server** to check the command and arguments.
+Allow it only if you trust the program and what it can access. It runs with
+your permissions, including file and network access, independently of the
+Local Skills switch. Jarvis can call its tools without asking again. Jarvis
+stores the command and arguments you approved. The executable itself can change.
+
+To keep a plugin’s skills and remove one server, select it in **Plugins**,
+choose **Revoke access**, save and restart Jarvis. Manage servers you edited
+or added independently under **MCP Servers**.
+
+Settings stores the manifest snapshot and ownership in `installed_plugins`.
+To import a changed manifest, uninstall and reinstall. Uninstall removes
+the plugin's skill registrations and unchanged approved servers. Servers
+you edited separately stay configured. The original files stay on disk.
+
+## Read-only desktop awareness
+
+Jarvis can describe visible buttons, tabs, switches and similar controls in the front window. Desktop awareness is off until you set a trusted executable path.
+
+1. Install [Localdive](https://github.com/EschatiaLabs/localdive) separately and follow its [local MCP setup](https://github.com/EschatiaLabs/localdive/blob/main/docs/mcp.md). Check accessibility permissions with `localdive doctor`. Use a version with the `controls` tool.
+2. Find the installed executable with `command -v localdive` on macOS or Linux, or `(Get-Command localdive).Source` in PowerShell. In **Settings → Features → Localdive Executable**, enter just that absolute path. Only use a program you trust. Jarvis starts it with the `mcp` argument. Adding the full server under MCP Servers separately would expose additional tools.
+3. Choose a locally running chat model, save and restart Jarvis. Use a loopback endpoint, for example `http://127.0.0.1:11434`. Check that the model server itself runs inference locally. Jarvis cannot tell whether a local server forwards data elsewhere.
+
+With the target window in front, ask **“Jarvis, which tab is selected?”** or **“Is the Save button available?”** In chat, send your question and switch to the target window within three seconds. Keep that window in front until the answer arrives.
+
+When enabled, the local model checks each accepted voice or chat request to decide whether it needs the front window. This adds one classification step. A model can misinterpret a question, so enable this only if you are comfortable sharing visible control labels with your local model. Clear **Localdive Executable** and restart to disable access. The corresponding JSON setting is `localdive_path`, empty by default.
+
+Localdive reads the front window through the operating system's accessibility interface. Jarvis sends the local chat model only your question and a limited selection of visible control labels, roles and states. It excludes window titles, field values and ordinary document text. Labels can still contain personal information. The control list stays out of the dialogue history and diary. The question and answer can appear in chat and activity logs. Desktop questions stay out of shared memory and cannot be rewound.
+
+Each desktop question is read-only. Jarvis cannot use this connection for clicks, typing, screenshots, audio capture or background tasks. Some applications expose few controls or omit details such as which tab is selected. Keyboard focus alone cannot identify the selected tab. If an answer is incomplete, check that the intended window is in front and that accessibility access is available.
 
 ## MCP Integrations
 

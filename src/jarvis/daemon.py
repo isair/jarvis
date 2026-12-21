@@ -323,7 +323,7 @@ def _notify_chat(event_type: str, data, *, callbacks: dict, use_ipc: bool) -> No
     """Dispatch a chat event to per-call callbacks and/or the IPC stream.
 
     ``callbacks`` is the dict of caller-supplied callables (``on_start`` etc.),
-    not a module global. ``busy`` takes no argument; all others take ``data``.
+    not a module global. ``busy`` and ``display_only`` take no argument, all others take ``data``.
     """
     callback_map = {
         "start": "on_start",
@@ -331,13 +331,14 @@ def _notify_chat(event_type: str, data, *, callbacks: dict, use_ipc: bool) -> No
         "tool": "on_tool_call",
         "complete": "on_complete",
         "busy": "on_busy",
+        "display_only": "on_display_only",
     }
     callback_name = callback_map.get(event_type)
     if callbacks and callback_name:
         cb = callbacks.get(callback_name)
         if cb is not None:
             try:
-                if event_type == "busy":
+                if event_type in ("busy", "display_only"):
                     cb()
                 else:
                     cb(data)
@@ -386,6 +387,7 @@ def submit_text_query(
     on_tool_call=None,
     on_complete=None,
     on_busy=None,
+    on_display_only=None,
     use_ipc: bool = False,
 ) -> None:
     """Submit a text query to the reply engine (fire-and-forget).
@@ -409,6 +411,7 @@ def submit_text_query(
         "on_tool_call": on_tool_call,
         "on_complete": on_complete,
         "on_busy": on_busy,
+        "on_display_only": on_display_only,
     }
 
     dm = _global_dialogue_memory
@@ -432,10 +435,12 @@ def submit_text_query(
         debug_log("chat query rejected: another query is running", "chat")
         return
 
-    if is_stop_requested():
+    # A bundled stop and restart can finish between the snapshot and admission.
+    if (is_stop_requested() or dm is not _global_dialogue_memory
+            or cfg is not _global_cfg or db is not _global_db):
         _chat_query_lock.release()
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
-        debug_log("chat query rejected during shutdown admission", "chat")
+        debug_log("chat query rejected after daemon session changed", "chat")
         return
 
     # Per-query cancellation flag. The Stop button sets this so the worker
@@ -457,6 +462,7 @@ def submit_text_query(
             print(f'⌨️ Typed: "{display_query}"', flush=True)
             _notify_chat("start", display_query, callbacks=callbacks, use_ipc=use_ipc)
             from .reply.engine import run_reply_engine
+            display_only = threading.Event()
             reply = run_reply_engine(
                 db=db,
                 cfg=cfg,
@@ -465,7 +471,15 @@ def submit_text_query(
                 dialogue_memory=dm,
                 language=None,
                 quiet=True,
+                cancel_event=cancel_event,
+                desktop_source="chat",
+                desktop_active=lambda: not is_stop_requested(),
+                on_display_only=display_only.set,
             )
+            # A cancellation before storage returns None. Stop can also arrive
+            # after a stored reply, in which case the rewind position is real.
+            if display_only.is_set() or (reply is None and cancel_event.is_set()):
+                _notify_chat("display_only", None, callbacks=callbacks, use_ipc=use_ipc)
             if cancel_event.is_set():
                 debug_log("chat query cancelled, dropping reply", "chat")
                 reply = None
@@ -864,7 +878,6 @@ def main(smoke_test: bool = False) -> None:
             marker, and return without entering the main event loop.
             Used by CI smoke tests to verify the build is not broken.
     """
-    global _global_voice_listener
     from .daemon_lock import acquire_daemon_lock, lock_holder_pid, release_daemon_lock
 
     lock = acquire_daemon_lock()
@@ -882,29 +895,113 @@ def main(smoke_test: bool = False) -> None:
     try:
         _run_daemon(smoke_test)
     finally:
-        _global_voice_listener = None
         release_daemon_lock(lock)
 
 
+def _stop_background_tasks() -> None:
+    global _global_task_manager
+    manager, _global_task_manager = _global_task_manager, None
+    if manager is not None:
+        manager.shutdown(wait=True)
+
+
 def _run_daemon(smoke_test: bool = False) -> None:
-    """Initialise and run the daemon while holding its single-instance lock."""
-    global _global_dialogue_memory, _global_stop_requested, _global_tts_engine, _global_dictation_engine
+    """Own the services from first allocation through shutdown under the daemon lock."""
+    global _global_stop_requested
+    timer_manager = None
+    save_diary = False
+    try:
+        # The lock prevents contenders from resetting a stopping runtime.
+        _global_stop_requested = False
+
+        _install_signal_handlers()
+
+        from . import get_version
+        version, release_channel = get_version()
+        print(f"📦 Jarvis {version} ({release_channel})", flush=True)
+
+        cfg = load_settings()
+        from .tools.builtin.timer import initialise_timer_manager
+        timer_manager = initialise_timer_manager()
+        _start_services(cfg)
+        if smoke_test:
+            print("SMOKE_TEST_INIT_OK", flush=True)
+            debug_log("smoke test: all components initialised successfully", "jarvis")
+            return
+
+        _start_stdin_monitor()
+        save_diary = True
+        _serve_daemon(_global_db, cfg, _global_voice_listener)
+    finally:
+        request_stop()
+        debug_log("Draining daemon services", "jarvis")
+        try:
+            try:
+                if timer_manager is not None:
+                    timer_manager.shutdown(timeout_sec=0)
+            finally:
+                _stop_capture()
+                # Task workers acquire the query lock, so drain them before taking it.
+                _stop_background_tasks()
+            wait_for_chat_worker(timeout_sec=5.0)
+        finally:
+            with query_lock(), contextlib.ExitStack() as cleanup:
+                # Stop speech before closing the database, even on a failed diary save.
+                cleanup.callback(_retire_query_resources)
+                if _global_tts_engine is not None:
+                    cleanup.callback(_global_tts_engine.stop)
+                if timer_manager is not None:
+                    timer_manager.shutdown(timeout_sec=None)
+                if save_diary:
+                    _save_final_diary(_global_db, _global_cfg)
+        if save_diary:
+            print("👋 Daemon stopped", flush=True)
+
+
+def _stop_capture() -> None:
+    global _global_voice_listener
+    if _global_dictation_engine is not None:
+        try:
+            _global_dictation_engine.stop()
+        except Exception as error:
+            debug_log(f"Dictation shutdown error: {type(error).__name__}", "dictation")
+    listener, _global_voice_listener = _global_voice_listener, None
+    if listener is not None:
+        try:
+            listener.stop()
+            listener.join(timeout=2.0)
+        except Exception as error:
+            debug_log(f"Voice shutdown error: {type(error).__name__}", "jarvis")
+
+
+def _retire_query_resources() -> None:
+    global _global_cfg, _global_db, _global_dialogue_memory
+    global _global_tts_engine, _global_dictation_engine, _warm_profile_graph_listener
+    db, _global_db = _global_db, None
+    _global_cfg = _global_dialogue_memory = None
+    _global_tts_engine = _global_dictation_engine = None
+    # Refresh must never recover the commands of a retired daemon.
+    initialize_mcp_tools({}, verbose=False)
+    try:
+        from .tools.external.mcp_runtime import shutdown_runtime
+        shutdown_runtime()
+    except Exception as error:
+        debug_log(f"MCP shutdown error: {type(error).__name__}", "mcp")
+    if _warm_profile_graph_listener is not None:
+        from .memory.graph import unregister_graph_mutation_listener
+        unregister_graph_mutation_listener(_warm_profile_graph_listener)
+        _warm_profile_graph_listener = None
+    if db is not None:
+        db.close()
+    debug_log("Daemon query resources retired", "jarvis")
+
+
+def _start_services(cfg) -> None:
+    global _global_dialogue_memory, _global_tts_engine, _global_dictation_engine
     global _global_task_manager
     global _warm_profile_graph_listener
     global _global_voice_listener
 
-    # The lock prevents contenders from resetting a stopping runtime.
-    _global_stop_requested = False
-
-    _install_signal_handlers()
-
-    from . import get_version
-    version, release_channel = get_version()
-    print(f"📦 Jarvis {version} ({release_channel})", flush=True)
-
-    cfg = load_settings()
-    from .tools.builtin.timer import initialise_timer_manager
-    timer_manager = initialise_timer_manager()
     db = Database(cfg.db_path, cfg.sqlite_vss_path)
     # Expose cfg + db so the text-chat submission path shares the same store
     # and config as the voice listener (one conversation, one config).
@@ -1075,12 +1172,11 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     # Initialize voice listening (only if dependencies available)
     print("🎤 Preparing speech recognition in the background...", flush=True)
-    voice_thread: Optional[threading.Thread] = None
     voice_thread = VoiceListener(
         db, cfg, tts, _global_dialogue_memory,
     )
-    voice_thread.start()
     _global_voice_listener = voice_thread
+    voice_thread.start()
 
     # Initialize dictation engine (hold-to-dictate)
     dictation = None
@@ -1138,71 +1234,16 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 hotkey_display = format_hotkey_display(cfg.dictation_hotkey)
                 print(f"🎙️ Dictation enabled (hold {hotkey_display} to dictate)", flush=True)
         except Exception as e:
+            if dictation is not None and _global_dictation_engine is None:
+                with contextlib.suppress(Exception):
+                    dictation.stop()
             debug_log(f"dictation engine init failed: {e}", "dictation")
             print(f"  ⚠ Dictation not available: {e}", flush=True)
     else:
         print("🎙️ Dictation disabled", flush=True)
 
-    if smoke_test:
-        request_stop()
-        timer_manager.shutdown(timeout_sec=0)
-        print("SMOKE_TEST_INIT_OK", flush=True)
-        debug_log("smoke test: all components initialised successfully", "jarvis")
 
-        # Clean shutdown: stop engines, close database, tear down MCP runtime.
-        # The caller is responsible for printing SMOKE_TEST_PASSED / FAILED.
-        if dictation is not None:
-            try:
-                dictation.stop()
-            except Exception:
-                pass
-
-        if voice_thread is not None:
-            try:
-                voice_thread.stop()
-                voice_thread.join(timeout=2.0)
-            except Exception:
-                pass
-
-        if _global_task_manager is not None:
-            _global_task_manager.shutdown(wait=True)
-            _global_task_manager = None
-
-        with query_lock():
-            timer_manager.shutdown(timeout_sec=None)
-            if tts is not None:
-                try:
-                    tts.stop()
-                except Exception:
-                    pass
-
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception:
-                pass
-
-            db.close()
-
-        if _warm_profile_graph_listener is not None:
-            try:
-                from .memory.graph import unregister_graph_mutation_listener
-                unregister_graph_mutation_listener(_warm_profile_graph_listener)
-            except Exception:
-                pass
-            _warm_profile_graph_listener = None
-
-        # Reset module-level globals so in-process re-entry is clean.
-        _global_dialogue_memory = None
-        _global_tts_engine = None
-        _global_dictation_engine = None
-
-        return
-
-    # Periodic diary update checking
-    last_diary_check = time.time()
-    diary_check_interval = 60.0
-
+def _start_stdin_monitor() -> None:
     # Start stdin monitor thread.
     # Two jobs:
     #   1. Windows shutdown signal: CTRL_BREAK_EVENT doesn't work reliably with
@@ -1251,16 +1292,22 @@ def _run_daemon(smoke_test: bool = False) -> None:
     # so that a bare ``python -m jarvis.main < /dev/null`` (or a systemd unit
     # with StandardInput=null) does NOT start the monitor and immediately exit
     # on EOF. Bundled mode uses a QThread, not a subprocess, so it's skipped.
-    _start_stdin_monitor = (
+    monitor_enabled = (
         (sys.platform == "win32" and not getattr(sys, 'frozen', False))
         or (
             not getattr(sys, 'frozen', False)
             and os.environ.get("JARVIS_STDIN_IPC") == "1"
         )
     )
-    if _start_stdin_monitor:
+    if monitor_enabled:
         stdin_thread = threading.Thread(target=stdin_monitor, daemon=True)
         stdin_thread.start()
+
+
+def _serve_daemon(db, cfg, voice_thread) -> None:
+    # Periodic diary update checking
+    last_diary_check = time.time()
+    diary_check_interval = 60.0
 
     try:
         # Main daemon loop
@@ -1281,83 +1328,28 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     except KeyboardInterrupt:
         debug_log("daemon received KeyboardInterrupt", "jarvis")
-    finally:
-        request_stop()
-        timer_manager.shutdown(timeout_sec=0)
-        print("🔄 Daemon shutting down - saving memory...", flush=True)
-        debug_log("daemon finally block starting - performing cleanup", "jarvis")
 
-        # Clean shutdown - stop dictation first
-        if dictation is not None:
-            debug_log("stopping dictation engine...", "jarvis")
-            dictation.stop()
-            debug_log("dictation engine stopped", "jarvis")
 
-        if voice_thread is not None:
-            debug_log("stopping voice thread...", "jarvis")
-            voice_thread.stop()
-            try:
-                voice_thread.join(timeout=2.0)
-            except Exception:
-                pass
-            debug_log("voice thread stopped", "jarvis")
+def _save_final_diary(db, cfg) -> None:
+    print("🔄 Daemon shutting down - saving memory...", flush=True)
+    debug_log("performing final diary update (force=True)...", "jarvis")
+    print("📝 Updating diary before shutdown...", flush=True)
 
-        if _global_task_manager is not None:
-            _global_task_manager.shutdown(wait=True)
-            _global_task_manager = None
+    # Check dialogue memory status
+    if _global_dialogue_memory is None:
+        print("⚠️ Dialogue memory is None - nothing to save", flush=True)
+    else:
+        # Display-only count; actual save uses the atomic snapshot path.
+        pending = _global_dialogue_memory.get_pending_chunks()
+        print(f"💬 Found {len(pending)} pending conversation chunks", flush=True)
 
-        # The grace-period warning does not retire a live query's resources.
-        # Final cleanup acquires their shared owner lock before saving or closing.
-        wait_for_chat_worker(timeout_sec=5.0)
-
-        with query_lock():
-            timer_manager.shutdown(timeout_sec=None)
-            # Final diary update before shutdown
-            debug_log("performing final diary update (force=True)...", "jarvis")
-            print("📝 Updating diary before shutdown...", flush=True)
-
-            # Check dialogue memory status
-            if _global_dialogue_memory is None:
-                print("⚠️ Dialogue memory is None - nothing to save", flush=True)
-            else:
-                # Display-only count; actual save uses the atomic snapshot path.
-                pending = _global_dialogue_memory.get_pending_chunks()
-                print(f"💬 Found {len(pending)} pending conversation chunks", flush=True)
-
-            # Use callbacks if they were set by desktop app (for live UI updates in bundled mode)
-            # Use IPC (stdout events) if callbacks not set (subprocess mode)
-            use_callbacks = any(_diary_update_callbacks.values())
-            use_ipc = not use_callbacks  # Subprocess mode - emit events to stdout
-            _check_and_update_diary(db, cfg, verbose=True, force=True, timeout_sec=SHUTDOWN_DIARY_TIMEOUT_SEC, use_callbacks=use_callbacks, use_ipc=use_ipc)
-            print("✅ Diary update complete", flush=True)
-            debug_log("diary update complete", "jarvis")
-
-            if tts is not None:
-                tts.stop()
-
-            # Tear down persistent MCP sessions after task workers have stopped.
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception as _e:
-                debug_log(f"MCP runtime shutdown error: {_e}", "jarvis")
-
-            db.close()
-
-        # Drop the warm-profile graph listener so the module registry does
-        # not retain a closure pointing at this run's DialogueMemory after
-        # shutdown — relevant for tests and any embedder that re-runs the
-        # daemon in-process.
-        if _warm_profile_graph_listener is not None:
-            try:
-                from .memory.graph import unregister_graph_mutation_listener
-                unregister_graph_mutation_listener(_warm_profile_graph_listener)
-            except Exception:
-                pass
-            _warm_profile_graph_listener = None
-
-        debug_log("daemon stopped", "jarvis")
-        print("👋 Daemon stopped", flush=True)
+    # Use callbacks if they were set by desktop app (for live UI updates in bundled mode)
+    # Use IPC (stdout events) if callbacks not set (subprocess mode)
+    use_callbacks = any(_diary_update_callbacks.values())
+    use_ipc = not use_callbacks  # Subprocess mode - emit events to stdout
+    _check_and_update_diary(db, cfg, verbose=True, force=True, timeout_sec=SHUTDOWN_DIARY_TIMEOUT_SEC, use_callbacks=use_callbacks, use_ipc=use_ipc)
+    print("✅ Diary update complete", flush=True)
+    debug_log("diary update complete", "jarvis")
 
 
 if __name__ == "__main__":

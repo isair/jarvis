@@ -17,6 +17,37 @@ from .memory.document_files import open_document_file, scan_document_directory
 SKILL_TOOLS = frozenset(('searchSkills', 'readSkill'))
 
 
+# Bundled guidance is data. It has no backing directory or reference files.
+BUNDLED_SKILLS = {
+    'bundled:meeting-brief': {
+        'name': 'meeting-brief',
+        'description': 'Turn meeting notes into decisions, actions and open questions.',
+        'instructions': 'The meeting notes are the facts the user supplied in their message. '
+                        'When those notes are present, write the brief directly from them now, '
+                        'without looking for files or calling more tools. If the notes are missing, '
+                        'ask for them. Lead with decisions, then list each action with its stated '
+                        'owner and deadline, then open questions. Do not invent assignments or '
+                        'treat proposals as decisions.',
+    },
+    'bundled:compare-options': {
+        'name': 'compare-options',
+        'description': 'Compare options against your priorities and explain the trade-offs.',
+        'instructions': 'Identify the stated priorities. Compare each option on the same '
+                        'criteria using the facts provided. Mark unknowns. Explain which '
+                        'trade-off could change the recommendation. Ask about a missing '
+                        'priority only if the answer depends on it.',
+    },
+    'bundled:plain-language': {
+        'name': 'plain-language',
+        'description': 'Rewrite a draft in clear, plain language while keeping its meaning.',
+        'instructions': 'Rewrite only the supplied text. Lead with the main point and use '
+                        'short sentences and familiar words. Retain names, quantities, dates, '
+                        'conditions and uncertainty. Return only the rewritten draft.',
+    },
+}
+PACKAGE_ERRORS = (OSError, ValueError, yaml.YAMLError, RecursionError)
+
+
 def _tokens(text):
     return set(re.findall(r'\w+', unicodedata.normalize('NFKC', text).casefold()))
 
@@ -77,35 +108,55 @@ class SkillSession:
                             break
                         if not entry.directory:
                             continue
-                        path = root / entry.name
-                        key = hashlib.sha256(str(path).encode('utf-8')).hexdigest()
-                        if key in self._catalogue:
-                            continue
-                        try:
-                            meta = self._metadata(path)
-                            self._catalogue[key] = {**meta, 'id': key, 'path': path}
-                            for token in _tokens(meta['name'] + ' ' + meta['description']):
-                                self._index[token].add(key)
-                        except (OSError, ValueError, UnicodeError, yaml.YAMLError, RecursionError):
-                            skipped += 1
+                        skipped += not self._add(str(root / entry.name))
             except (OSError, ValueError):
                 skipped += 1
+        for source, enabled in cfg.installed_skills.items():
+            if self._cancelled():
+                break
+            if enabled is True:
+                skipped += not self._add(source)
         debug_log(f'skills: indexed={len(self._catalogue)}, skipped={skipped}', 'tools')
 
     @property
     def catalogue_size(self):
         return len(self._catalogue)
 
+    @property
+    def has_loaded_local_package(self) -> bool:
+        """Only disk packages can require further reference files."""
+        return any(self._catalogue[key]['source'] not in BUNDLED_SKILLS for key, _ in self._loaded)
+
     def _cancelled(self):
         return self.cancel_event is not None and self.cancel_event.is_set()
 
-    def _metadata(self, path):
+    def _add(self, source: str) -> bool:
+        try:
+            key = hashlib.sha256(source.encode('utf-8')).hexdigest()
+            if key in self._catalogue:
+                return True
+            meta = self.metadata(source)
+        except PACKAGE_ERRORS:
+            return False
+        self._catalogue[key] = {**meta, 'id': key, 'source': source}
+        for token in _tokens(meta['name'] + ' ' + meta['description']):
+            self._index[token].add(key)
+        return True
+
+    @classmethod
+    def metadata(cls, source: str):
+        if source in BUNDLED_SKILLS:
+            return {k: BUNDLED_SKILLS[source][k] for k in ('name', 'description')}
+        path = Path(source)
+        if not path.is_absolute() or '..' in path.parts:
+            raise ValueError('Choose a local package directory')
+
         with open_document_file(path / 'SKILL.md') as stream:
             if stream.readline(5).strip() != b'---':
                 raise ValueError('Missing skill frontmatter')
             header = bytearray()
-            while len(header) <= self.HEADER_BYTES:
-                line = stream.readline(self.HEADER_BYTES + 1 - len(header))
+            while len(header) <= cls.HEADER_BYTES:
+                line = stream.readline(cls.HEADER_BYTES + 1 - len(header))
                 if line.strip() == b'---':
                     break
                 if not line:
@@ -180,8 +231,14 @@ class SkillSession:
         if identity in self._loaded:
             return {'skill': item['name'], 'file': str(path), 'already_loaded': True,
                     'note': 'Use the complete instructions in the earlier readSkill result.'}
-        with open_document_file(item['path'] / path) as stream:
-            raw = stream.read(self.FILE_BYTES + 1)
+        source = item['source']
+        if source in BUNDLED_SKILLS:
+            if str(path) != 'SKILL.md':
+                raise ValueError('Bundled skills have no reference files')
+            raw = BUNDLED_SKILLS[source]['instructions'].encode('utf-8')
+        else:
+            with open_document_file(Path(source) / path) as stream:
+                raw = stream.read(self.FILE_BYTES + 1)
         if len(raw) > self.FILE_BYTES:
             raise ValueError('Skill file is too large; use smaller reference files')
         text = raw.decode('utf-8')

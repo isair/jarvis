@@ -244,10 +244,10 @@ class TestCategories:
     def test_every_category_has_fields(self):
         """Every defined category should have at least one field.
 
-        The 'mcps' category uses a custom page, not FIELD_METADATA, so it's excluded.
+        MCP servers and plugins use dedicated management pages.
         """
         cats_with_fields = {fm.category for fm in FIELD_METADATA}
-        custom_page_categories = {"mcps"}
+        custom_page_categories = {"mcps", "plugins"}
         for key, label in CATEGORIES:
             if key in custom_page_categories:
                 continue
@@ -377,6 +377,59 @@ class TestConfigSaveLogic:
         assert json.loads(path.read_text(encoding="utf-8")) == {
             **initial, "tts_enabled": enabled, "ollama_chat_model": model,
         }
+
+    @pytest.mark.parametrize("initial, revised", [
+        ({"llm_api_key": "retired-test-key"}, {}),
+        ({"embedding_api_key": "retired-test-key"}, {}),
+        ({"brave_search_api_key": "retired-test-key"}, {}),
+        ({"embedding_base_url": "http://localhost:9123"}, {"embedding_base_url": "http://localhost:9124"}),
+        ({"web_search_enabled": True}, {"web_search_enabled": False}),
+        ({"mcps": {"test": {"command": "example"}}}, {}),
+    ])
+    def test_unrelated_edit_cannot_restore_replaced_settings(
+        self, settings_config_path, monkeypatch, initial, revised
+    ):
+        from desktop_app import settings_window as sw
+
+        path = settings_config_path
+        path.write_text(json.dumps(initial), encoding="utf-8")
+        stale = sw.SettingsWindow()
+        assert stale._config_path == path
+        stale._widgets["tts_enabled"].toggle()
+        path.write_text(json.dumps(revised), encoding="utf-8")
+        before = path.read_bytes()
+        warnings = []
+        monkeypatch.setattr(sw.QMessageBox, "warning", lambda _, title, text: warnings.append(text))
+        stale._on_save()
+        assert path.read_bytes() == before
+        assert warnings and all("retired-test-key" not in text for text in warnings)
+        assert stale.result() != sw.QDialog.DialogCode.Accepted
+
+    def test_unmanaged_updates_survive_an_ordinary_save(self, settings_config_path):
+        from desktop_app import settings_window as sw
+
+        path = settings_config_path
+        window = sw.SettingsWindow()
+        assert window._config_path == path
+        enabled = not get_default_config()["tts_enabled"]
+        window._widgets["tts_enabled"].setChecked(enabled)
+        path.write_text('{"future_option": 42}', encoding="utf-8")
+        window._on_save()
+        assert json.loads(path.read_text(encoding="utf-8")) == {"future_option": 42, "tts_enabled": enabled}
+
+    def test_reset_cannot_erase_new_settings(self, settings_config_path, monkeypatch):
+        from desktop_app import settings_window as sw
+
+        path = settings_config_path
+        window = sw.SettingsWindow()
+        assert window._config_path == path
+        monkeypatch.setattr(sw.QMessageBox, "question", lambda *args: sw.QMessageBox.StandardButton.Yes)
+        monkeypatch.setattr(sw.QMessageBox, "warning", lambda *args: None)
+        window._on_reset()
+        path.write_text('{"future_option": 42}', encoding="utf-8")
+        window._on_save()
+        assert json.loads(path.read_text(encoding="utf-8")) == {"future_option": 42}
+        assert window.result() != sw.QDialog.DialogCode.Accepted
 
     def test_removing_last_mcp_is_staged_until_save(self, settings_config_path, monkeypatch):
         from desktop_app import settings_window as sw
@@ -585,3 +638,72 @@ def test_input_labels_remain_available_without_numpy(tmp_path, monkeypatch, cons
                             text=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'passed with owned audio fakes' in result.stdout
+
+
+@pytest.mark.usefixtures('qapp')
+def test_mcp_argument_and_environment_boundaries():
+    cfg = {'command': 'server', 'args': ['a b', "Sam's", '', r'C:\User Files\docs'],
+           'env': {'KEY': 'a value=1'}, 'transport': 'stdio'}
+    dlg = _MCPEditDialog(name='docs', config=cfg)
+    assert dlg.get_result() == ('docs', cfg)
+    dlg._args_edit.setText(r'--folder "C:\User Files\docs"')
+    assert dlg.get_result()[1]['args'] == ['--folder', r'C:\User Files\docs']
+    dlg.reject()
+
+
+def test_mcp_filter_and_edit_preserve_the_selected_configuration(qapp, tmp_path, monkeypatch):
+    from desktop_app import settings_window as ui
+
+    config = tmp_path / 'settings.json'
+    options = {'command': 'demo', 'args': ['secret-key'], 'idle_timeout_sec': 5,
+               'timeout_sec': 40, 'env': {'TOKEN': 'secret-value'}}
+    config.write_text(json.dumps({'mcps': {'alpha': {'command': 'first'}, 'bravo': options}}))
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(config))
+    monkeypatch.setattr(ui, 'get_input_devices', lambda: [])
+    monkeypatch.setattr(ui.QMessageBox, 'information', lambda *args: None)
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: None)
+    window = ui.SettingsWindow()
+    window._mcp_search.setText('brav')
+    assert window._mcp_list.count() == 1
+    assert 'bravo' in window._mcp_detail.text() and 'secret' not in window._mcp_detail.text()
+    monkeypatch.setattr(_MCPEditDialog, 'exec', lambda dlg: ui.QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(_MCPEditDialog, 'get_result', lambda dlg: ('bravo', {'command': 'changed'}))
+    window._on_mcp_add_custom()
+    assert 'demo' in window._mcp_detail.text()
+    window._on_mcp_edit()
+    assert 'changed' in window._mcp_detail.text()
+    window._on_save()
+    saved = json.loads(config.read_text())['mcps']
+    assert saved['alpha'] == {'command': 'first'}
+    assert saved['bravo']['command'] == 'changed'
+    assert saved['bravo']['idle_timeout_sec'] == 5 and saved['bravo']['timeout_sec'] == 40
+
+
+def test_server_controls_fit_minimum_width(qapp, tmp_path, monkeypatch):
+    from desktop_app import settings_window as ui
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(tmp_path / 'settings.json'))
+    monkeypatch.setattr(ui, 'get_input_devices', lambda: [])
+    window = ui.SettingsWindow()
+    window.resize(window.minimumSize())
+    window.show()
+    window._sidebar.setCurrentRow(next(i for i in range(window._sidebar.count())
+                                       if 'MCP Servers' in window._sidebar.item(i).text()))
+    qapp.processEvents()
+    assert window._pages.currentWidget().horizontalScrollBar().maximum() == 0
+    window.close()
+
+
+def test_mcp_editor_preserves_long_arguments_and_environment(qapp):
+    options = {'transport': 'stdio', 'command': 'example',
+               'args': ['--folders', 'a' * 34000, 'last'],
+               'env': {'DATA': 'v' * 34000, 'MODE': 'local'}}
+    dialog = _MCPEditDialog(name='docs', config=options)
+    assert dialog.get_result() == ('docs', options)
+    dialog._args_edit.selectAll()
+    dialog._args_edit.insert('b' * 34000 + ' --local-only')
+    dialog._env_edit.selectAll()
+    dialog._env_edit.insert('DATA=' + 'w' * 34000 + ' MODE=private')
+    edited = dialog.get_result()[1]
+    assert edited['env'] == {'DATA': 'w' * 34000, 'MODE': 'private'}
+    assert edited['args'] == ['b' * 34000, '--local-only']
+    dialog.reject()

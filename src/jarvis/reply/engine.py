@@ -5,7 +5,7 @@ Handles memory enrichment, tool planning and execution.
 """
 
 from __future__ import annotations
-from typing import Optional, TYPE_CHECKING
+from typing import Callable, Optional, TYPE_CHECKING
 import json
 import time
 from hashlib import sha256
@@ -1110,7 +1110,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     language: Optional[str] = None,
                     quiet: bool = False,
                     speech_context: Optional["SpeechContext"] = None,
-                    *, cancel_event=None, spoken_output: bool = False) -> Optional[str]:
+                    *, cancel_event=None, spoken_output: bool = False,
+                    desktop_source: Optional[str] = None,
+                    desktop_active: Optional[Callable[[], bool]] = None,
+                    on_display_only: Optional[Callable[[], None]] = None) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1125,6 +1128,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             web_search can pick locale-appropriate resources (e.g. the
             right Wikipedia host). None when invoked outside the voice
             path — tools then fall back to their own default.
+        desktop_source: Foreground voice or chat admission. Background tasks omit it.
+        desktop_active: Whether the foreground session still permits observation.
+        on_display_only: Mark a chat turn that does not enter dialogue memory.
         speech_context: Immutable voice reference data scoped to this reply.
         spoken_output: Whether the caller will speak the returned reply itself.
             Direct engine-owned speech is also detected from its enabled TTS
@@ -1144,6 +1150,21 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             debug_log(f"reply preparation cancelled after {stage}", "reply")
             return True
         return False
+
+    if desktop_source and getattr(cfg, 'localdive_path', ''):
+        from .desktop_awareness import try_desktop_reply
+        reply = try_desktop_reply(cfg, text, desktop_source, cancel_event,
+                                  spoken_output or bool(tts and tts.enabled),
+                                  active=desktop_active, on_display_only=on_display_only)
+        if preparation_cancelled("desktop question") or (desktop_active and not desktop_active()):
+            return None
+        if reply is not None:
+            # Keep observations out of planning, tools and diary enrichment.
+            if not quiet:
+                print(f"\n🤖 Jarvis\n  {_indent_text(reply)}\n", flush=True)
+            if tts is not None and tts.enabled:
+                tts.speak(reply)
+            return reply
 
     # Step 1: Redact sensitive information
     redacted = redact(text)
@@ -2745,6 +2766,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         skill_read_needs_coverage = bool(
             coverage_evidence and coverage_evidence[-1]['name'] == 'readSkill'
             and coverage_evidence[-1]['success']
+            and skill_session is not None and skill_session.has_loaded_local_package
         )
         if (use_text_tools and (_compound_sub_questions or skill_read_needs_coverage)
                 and not action_plan and not _declared_records and not tool_requests

@@ -1,0 +1,5 @@
+{
+  "name": "travel",
+  "description": "Plan what to pack for a trip.",
+  "skills": ["skills/packing-list"]
+}

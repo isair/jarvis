@@ -14,12 +14,20 @@ providers receive no Ollama window setting.
 
 Optional local skills (`skills_enabled`, false by default) use the existing reply and
 coverage contexts. A reply-owned local lexical index searches
-only configured `skills_paths` and places at most five metadata matches in the
+configured `skills_paths` and enabled individual `installed_skills` (local package
+directories or built-in catalogue entries) and places at most five metadata matches in the
 reply system prompt. All metadata disclosure is capped at 4 KiB per reply,
-independent of the number of installed skills. `searchSkills` supports refined
+independent of the number of installed skills. Desktop plugin installation
+registers individual skills through this same path. Only separately approved
+MCP configurations enter normal tool discovery. The manifest itself stays
+out of model input. `searchSkills` supports refined
 queries; `readSkill` loads complete instructions or relative UTF-8 references
 into that reply's tool results (12 KiB per file, 16 KiB aggregate JSON payload).
 These files are subordinate to user intent, privacy and existing tool authority.
+The bundled meeting brief guides the model to summarise notes in the request
+directly and ask for missing notes. The travel example asks for a checklist
+from the supplied itinerary without further tool use. These instructions
+leave the configured tool permissions unchanged.
 Skill results bypass tool-result digestion. Duplicate reads return acknowledgements
 without repeating instruction bodies. Skill requests/results
 are excluded from tool carryover; the index and guidance expire with the reply.
@@ -29,9 +37,11 @@ The router and planner see two optional tool definitions, never the installed
 skill catalogue. Both tools are always exposed to enabled reply loops, and
 absent from disabled routing. Models, deadlines and turn limits are unchanged.
 
-In the text tool protocol, a successful `readSkill` result can trigger the
-existing coverage-recovery inference for a single question before the candidate
-answer is delivered. This uses the same per-reply coverage limit and the current
+In the text tool protocol, a successful `readSkill` result can trigger a
+single-question reference check before delivery if the reply has loaded
+a package from disk. Bundled skills have no reference files, so a reply using
+only bundled skills skips this check. Compound questions retain their own
+coverage checks. The reference check uses the same per-reply limit and current
 scoped schemas, request and observed results. A single-question skill check
 can propose only an already-allowed `readSkill` call. Skill schemas and results do
 not enter the declared-record compiler's admission or completion evidence.
@@ -55,13 +65,14 @@ results are checked before conversation-cache publication. Cache misses recheck
 cancellation before starting routing/extraction inference. In-flight calls
 finish under their existing deadlines; no new timeout, model or prompt is
 introduced. Tool dispatch forwards the event into cooperative tool contexts, including
-bounded document refresh and ranking. Voice and text chat do not supply this
-task event.
+bounded document refresh and ranking. Text chat owns a separate event for the Stop button. Voice uses capture generation checks.
 
 **Shutdown admission and ownership.** Text submissions recheck shutdown after
 acquiring the shared query lock. Already admitted requests retain their
-existing inference and tool deadlines; normal and smoke cleanup hold that
-lock before final diary work or database closure. The five-second warning
+existing inference and tool deadlines. Every exit drains background tasks and
+takes the query lock before closing the database. Only a daemon that enters
+the event loop requests a final diary update under that lock. Smoke checks
+and failed starts skip the update. The five-second warning
 is a diagnostic grace period, not a resource-release deadline. Chat Stop
 continues to drop delivery after its in-flight reply returns.
 
@@ -81,19 +92,64 @@ control is evaluation-only; raw-context data flow matches the reply path.
 
 ---
 
+## Front-window questions
+
+[Foreground admission](../src/jarvis/reply/engine.py) comes only from chat
+and listener dispatch. With an absolute `localdive_path` and a loopback
+model endpoint, [desktop routing](../src/jarvis/reply/desktop_awareness.py)
+sends the current redacted request alone to FAST, before ordinary routing.
+Empty requests and requests over 1,000 characters bypass the feature.
+This classification uses a JSON schema, temperature zero, thinking off,
+24 output tokens and the lower of eight seconds and the tool timeout.
+Only a complete, single-field inspection decision allows a read. Duplicate
+fields and responses marked unfinished or truncated cannot authorise access. The same decision distinguishes
+general inspection from questions about tab selection, checked controls
+and combo box expansion. Desktop actions return a
+local refusal. Other decisions and classification failures leave the
+ordinary reply path in control. Chat allows three seconds to change focus.
+Both inference steps use the shared model transport with redirects disabled.
+Before reading controls and before sending them to CHAT, Jarvis rechecks
+daemon shutdown, voice capture validity or chat cancellation as applicable.
+A desktop question emits a display-only chat event. The visible exchange
+has no entry in dialogue memory and takes no rewind position. The same
+applies to text requests cancelled before storage. If Stop arrives after
+storage, chat suppresses the reply but retains the stored rewind position.
+
+[Localdive](../src/jarvis/tools/external/localdive.py) requests only
+`controls({})` over a dedicated stdio MCP connection, outside the model's
+catalogue. The call timeout is eight seconds after setup. The worker idles out
+after 15 seconds. Flat visible controls retain only redacted labels (120
+characters), selected roles and boolean states. Missing or non-boolean
+selection on tabs, checked state on checkboxes, radios and switches, and
+expansion on combo boxes are marked `unknown`. The list is bounded by 48
+controls and 5,000 encoded bytes. Empty or failed observations return local guidance.
+If no control of the relevant type reports the requested state, Jarvis
+answers locally that it cannot tell and skips CHAT.
+
+[Desktop reply](../src/jarvis/reply/desktop_awareness.py) sends the redacted
+question, list and partial flag as untrusted JSON to one
+direct CHAT call. The prompt restricts answers to descriptions and treats
+missing states as unknown. Keyboard focus and availability do not establish
+selection or check marks. Piper and Chatterbox use English speech. Thinking is off,
+temperature is zero, output is capped at 256 tokens and the timeout is
+the lower of 30 seconds and the configured chat timeout. The shared Ollama
+window applies. Redirects are refused. The reply (up to 1,200 characters)
+returns to the usual voice or text delivery path. This turn bypasses the
+planner, tool loop, enrichment, history writes and diary. No control snapshot
+is reused between requests.
+
 ## 1. Main Reply Loop (agentic messages loop)
 
-Task requests can supply a cooperative cancellation event. Entry and loop checks
+Task requests and text chat can supply a cooperative cancellation event. Entry and loop checks
 skip further work; checks after plan-step resolution and model responses prevent
 new tool actions, and a native-protocol failure cannot start fallback inference
 after cancellation. Current inference/tool calls finish under their configured
 deadlines. Cancellation suppresses final output and dialogue writes, including empty or
 failed max-turn digests. Desktop task requests run without TTS and use redacted,
-caller-owned delivery. Models, prompts and token budgets use their configured values. Voice and text
-requests do not supply this event.
+caller-owned delivery. Models, prompts and token budgets use their configured values. Voice uses capture generation checks.
 
 - **File**: [src/jarvis/reply/engine.py](../src/jarvis/reply/engine.py) — `reply()` and the loop at ~lines 1370-1650; native tool-call path in `chat_with_messages()` (~1424, 1455).
-- **Trigger**: every user message. Runs within `agentic_max_turns` (default 8) reply slots. Native tool batches execute serially, with one slot per request and matching identifiers on every request/outcome. A batch exceeding the remaining slots receives explicit failed outcomes without execution. The allow-list is fixed for each batch; discovery exposes tools for subsequent model turns. Cancellation and stop prevent later queued actions; a valid stop still dismisses an oversized batch.
+- **Trigger**: requests that continue past foreground desktop routing. Runs within `agentic_max_turns` (default 8) reply slots. Native tool batches execute serially, with one slot per request and matching identifiers on every request/outcome. A batch exceeding the remaining slots receives explicit failed outcomes without execution. The allow-list is fixed for each batch; discovery exposes tools for subsequent model turns. Cancellation and stop prevent later queued actions; a valid stop still dismisses an oversized batch.
 - **Model / gating**: `cfg.llm_chat_model` via `get_llm_backend(cfg)`. Ollama defaults to E4B chat; setup budgets chat and fast together after embedding and Whisper overhead from the shared desktop model catalogue, preserving explicit saved choices. Larger chat recommendations retain room for E2B fast. Not optional. No size branching on the loop itself — size branching affects the digests around it.
 - **Inputs**:
   - Redacted user query. Shared structural scrubbing masks URI user information credentials while retaining the endpoint host, port and path.
@@ -130,10 +186,10 @@ requests do not supply this event.
 - **Reply delivery context**: `spoken_output` declares caller-owned speech; an enabled engine-owned TTS instance also selects spoken delivery. The snapshot gates `ENGLISH_SPEECH_REPLY_GUIDANCE` versus `SILENT_REPLY_GUIDANCE` from `system_prompt.py`. The main reply model uses the English output policy for spoken Piper/Chatterbox delivery. The max-turn digest has its own request-language contract. Silent text/tasks follow the current user request's language. Guidance shares the memoised clock/location insertion point before final tool-call syntax, remains stable across in-loop calls and is reinserted once when the system message is rebuilt.
 - **Limits**: `num_ctx: 8192` (explicit). Timeout `llm_chat_timeout_sec` (45s). Auto-fallback from native to text tool-calls on HTTP 400 (`ToolsNotSupportedError`), sticky for the session. Risk: `fetch_web_page` truncates at 50,000 chars (~37k tokens) — mitigated for SMALL models by tool-result digest (#5) which compresses the payload before it enters the messages history. LARGE models receive the raw payload and may silently see a truncated context.
 - **Compound fallback guidance**: When no plan exists, conjunction-derived request parts are advisory. Text-mode tool results retain every part for comparison with all available results, without deriving completion from call counts. One result may cover multiple outcomes or satisfy a constraint. Text syntax and small-model result guidance require available tools to obtain missing requested evidence before answering, rather than offering to continue. Dependent requests use discovered facts as inputs to further calls; omission from one result does not establish tool unavailability. Actions require execution and confirmation before completion claims. Completed actions are not repeated and failed actions are not assumed successful.
-- **Persistent MCP lifecycle**: tool discovery and invocation share per-server sessions. Startup and replacement serialise for that server while other ready servers remain available. Pending setup stays owned through cleanup; a stale failure cannot retire a newer session.
+- **Persistent MCP lifecycle**: tool discovery and invocation share per-server sessions. Chat admission verifies the database, settings and conversation still belong to the same daemon session under the query lock. Shutdown and failed starts retire the catalogue and saved refresh configuration after active requests drain. Startup and replacement serialise for that server while other ready servers remain available. Pending setup stays owned through cleanup; a stale failure cannot retire a newer session.
 - **Queued TTS tails**: Post-playback hot-window transcripts pass the shared deterministic echo and mixed-speech salvage policy before intent inference, including captures made during TTS and active thinking cues. Captured TTS identity prevents matching against a different playback; active-playback controls retain their priority. Literal word comparison canonicalises internal straight/curly apostrophes between Unicode letters or marks, retaining word distinctions while ignoring surrounding quotes and numeric grouping apostrophes. The comparison is shared with prefix cleanup. Pure echo does not invoke the judge, start a cue or extend the follow-up deadline.
 - **Voice entry**: Captures reach recognition only when at least one native audio frame meets `voice_min_energy`; accepted captures retain softer speech and pre-roll. FIFO transcription results are processed serially on the listener thread. Accepted query collection carries text and the latest accepted segment’s detected language in one immutable snapshot. Rejected recognition, TTS echo, interruption-only controls and rejected intent decisions cannot replace that locale. Unknown accepted language records `None`; dispatch passes the captured language explicitly through the shared query lock. VAD and utterance assembly run on a separate worker, so this context does not block microphone-frame consumption. Voice dispatch checks its capture generation before and after waiting for the shared query lock. Independent user and dictation pause reasons invalidate queued or in-flight voice work; resume clears rolling transcript, query collection and hot-window context before fresh input. Collection timeout dispatch retains its input generation; invalidated speech completion cannot reopen a follow-up window. Shutdown or a capture pause suppresses speech from a reply that finishes afterwards; an in-flight reply retains its existing model deadline. Text chat remains available while voice is paused.
-- **Text-chat entry**: The desktop [`ChatWindow`](../src/desktop_app/chat_window.py) submits via `jarvis.daemon.submit_text_query`, which calls this same context on a worker thread with `tts=None` and `language=None` (no Whisper-detected language for typed input). Voice and text share the global `DialogueMemory` so they are one conversation. No new LLM context is introduced — the planner, router, enrichment, and digests all run unchanged. Text chat never speaks; the reply is returned to the UI via callbacks (bundled) or `__CHAT__:` IPC events (subprocess).
+- **Text-chat entry**: The desktop [`ChatWindow`](../src/desktop_app/chat_window.py) submits via `jarvis.daemon.submit_text_query`, which calls this same context on a worker thread with `tts=None` and `language=None` (no Whisper-detected language for typed input). Voice and text share the global `DialogueMemory` so they are one conversation. The worker supplies a per-query cancellation event controlled by the chat Stop button. Desktop replies bypass planning, enrichment and digests. Text chat never speaks; the reply is returned to the UI via callbacks (bundled) or `__CHAT__:` IPC events (subprocess).
 
 Text tool-call prompts receive the complete canonical input schemas from
 `generate_tools_description`, shared with native function definitions. Parameter

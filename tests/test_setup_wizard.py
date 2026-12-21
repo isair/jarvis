@@ -1906,21 +1906,14 @@ class TestMCPPage:
         page = MCPPage.__new__(MCPPage)
         assert page.isComplete() is True
 
-    def test_is_already_configured_returns_false_on_empty_config(self):
-        """When config has no mcps key, returns False."""
-        with patch("jarvis.config._load_json", return_value={}):
-            assert MCPPage._is_already_configured("filesystem") is False
-
-    def test_is_already_configured_returns_true_when_present(self):
-        """When the server name exists in config.mcps, returns True."""
-        mock_config = {"mcps": {"filesystem": {"transport": "stdio"}}}
-        with patch("jarvis.config._load_json", return_value=mock_config):
-            assert MCPPage._is_already_configured("filesystem") is True
-
-    def test_is_already_configured_handles_exception(self):
-        """Returns False if config loading fails."""
-        with patch("jarvis.config._load_json", side_effect=Exception("boom")):
-            assert MCPPage._is_already_configured("filesystem") is False
+    @pytest.mark.parametrize("config", [{}, OSError("Unavailable")])
+    def test_empty_or_unavailable_settings_select_no_servers(self, qapp, config):
+        with patch("jarvis.config._load_json", return_value=config) as read:
+            if isinstance(config, OSError):
+                read.side_effect = config
+            with patch.object(MCPPage, "_is_node_available", return_value=True):
+                page = MCPPage()
+        assert all(not cb.isChecked() for cb in page._checkboxes.values())
 
     def test_wizard_entries_available(self):
         """Wizard-featured catalogue entries are available for the MCP page."""
@@ -1931,37 +1924,15 @@ class TestMCPPage:
             assert e.display_name
             assert e.description
 
-    def test_validate_page_saves_selected_mcps(self):
-        """validatePage writes selected MCPs to config."""
-        import json
-        import tempfile
-        from pathlib import Path
-        from jarvis.config import _load_json
-
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump({}, f)
-            cfg_path = Path(f.name)
-
-        try:
-            page = MCPPage.__new__(MCPPage)
-            entries = get_wizard_entries()
-            # Simulate checkboxes: first entry checked, rest unchecked
-            page._checkboxes = {}
-            for i, entry in enumerate(entries):
-                cb = MagicMock()
-                cb.isChecked.return_value = (i == 0)
-                page._checkboxes[entry.name] = cb
-
-            with patch("jarvis.config.get_config_path", return_value=cfg_path):
-                result = page.validatePage()
-
-            assert result is True
-            saved = _load_json(cfg_path)
-            first_entry = entries[0]
-            assert first_entry.name in saved.get("mcps", {})
-            assert saved["mcps"][first_entry.name]["command"] == first_entry.command
-        finally:
-            cfg_path.unlink(missing_ok=True)
+    def test_validate_page_saves_selected_mcps(self, qapp, tmp_path, monkeypatch):
+        path = tmp_path / "config.json"
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+        with patch.object(MCPPage, "_is_node_available", return_value=True):
+            page = MCPPage()
+        entry = get_wizard_entries()[0]
+        page._checkboxes[entry.name].click()
+        assert page.validatePage()
+        assert json.loads(path.read_text())["mcps"] == {entry.name: entry.to_config()}
 
     def test_is_node_available_returns_true_when_npx_found(self):
         """_is_node_available returns True when _resolve_command succeeds."""
@@ -1973,33 +1944,16 @@ class TestMCPPage:
         with patch("jarvis.tools.external.mcp_client._resolve_command", side_effect=FileNotFoundError("not found")):
             assert MCPPage._is_node_available() is False
 
-    def test_validate_page_preserves_existing_non_wizard_mcps(self):
-        """validatePage must not remove MCPs that aren't in the wizard catalogue."""
-        import json
-        import tempfile
-        from pathlib import Path
-        from jarvis.config import _load_json
-
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump({"mcps": {"custom-server": {"transport": "stdio", "command": "node", "args": []}}}, f)
-            cfg_path = Path(f.name)
-
-        try:
-            page = MCPPage.__new__(MCPPage)
-            entries = get_wizard_entries()
-            page._checkboxes = {}
-            for entry in entries:
-                cb = MagicMock()
-                cb.isChecked.return_value = False
-                page._checkboxes[entry.name] = cb
-
-            with patch("jarvis.config.get_config_path", return_value=cfg_path):
-                page.validatePage()
-
-            saved = _load_json(cfg_path)
-            assert "custom-server" in saved.get("mcps", {}), "Custom MCP server was removed"
-        finally:
-            cfg_path.unlink(missing_ok=True)
+    def test_validate_page_preserves_existing_non_wizard_mcps(self, qapp, tmp_path, monkeypatch):
+        path = tmp_path / "config.json"
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+        custom = {"transport": "stdio", "command": "node", "args": []}
+        path.write_text(json.dumps({"mcps": {"custom-server": custom}}))
+        with patch.object(MCPPage, "_is_node_available", return_value=True):
+            page = MCPPage()
+        page._checkboxes[get_wizard_entries()[0].name].click()
+        assert page.validatePage()
+        assert json.loads(path.read_text())["mcps"]["custom-server"] == custom
 
 
 @pytest.mark.unit
@@ -2160,3 +2114,71 @@ class TestOpenAICompatibleServer:
         found = OpenAICompatiblePage._discover_servers(
             [("Stub", base), ("Dead", unavailable_openai_endpoint)], timeout=2)
         assert found == [("Stub", base)]
+
+
+@pytest.mark.unit
+def test_mcp_quick_pick_preserves_a_changed_command(qapp, tmp_path, monkeypatch):
+    path = tmp_path / 'config.json'
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(path))
+    monkeypatch.setattr(MCPPage, '_is_node_available', staticmethod(lambda: True))
+    entry = get_wizard_entries()[0]
+    path.write_text(json.dumps({'mcps': {entry.name: entry.to_config()}}))
+    page = MCPPage()
+    box = page._checkboxes[entry.name]
+    assert box.isChecked() and box.isEnabled()
+    box.click()
+    assert page.validatePage()
+    assert entry.name not in json.loads(path.read_text()).get('mcps', {})
+
+    changed = {'mcps': {entry.name: {'command': 'another-server'}}}
+    path.write_text(json.dumps(changed))
+    assert page.validatePage()
+    assert json.loads(path.read_text()) == changed
+
+
+@pytest.mark.unit
+def test_setup_does_not_restore_revoked_server(qapp, tmp_path, monkeypatch):
+    path = tmp_path / 'config.json'
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(path))
+    monkeypatch.setattr(MCPPage, '_is_node_available', staticmethod(lambda: True))
+    entry = get_wizard_entries()[0]
+    path.write_text(json.dumps({'mcps': {entry.name: entry.to_config()}}))
+    page = MCPPage()
+    assert page._checkboxes[entry.name].isChecked()
+    path.write_text('{}')
+    assert page.validatePage()
+    assert not json.loads(path.read_text()).get('mcps')
+
+
+@pytest.mark.unit
+def test_setup_warns_when_server_choice_cannot_be_saved(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+
+    path = tmp_path / 'config.json'
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(path))
+    monkeypatch.setattr(MCPPage, '_is_node_available', staticmethod(lambda: True))
+    page = MCPPage()
+    entry = get_wizard_entries()[0]
+    page._checkboxes[entry.name].click()
+    messages = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda parent, title, text: messages.append(text))
+    with patch('jarvis.config._save_json', return_value=False):
+        assert not page.validatePage()
+    assert messages and not path.exists()
+    assert page.validatePage()
+    assert json.loads(path.read_text())['mcps'][entry.name] == entry.to_config()
+
+
+@pytest.mark.unit
+def test_mcp_quick_pick_does_not_replace_unreadable_settings(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+
+    path = tmp_path / 'config.json'
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(path))
+    monkeypatch.setattr(MCPPage, '_is_node_available', staticmethod(lambda: True))
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: None)
+    page = MCPPage()
+    page._checkboxes[get_wizard_entries()[0].name].click()
+    path.write_text('{"mcps":')
+    assert not page.validatePage()
+    assert path.read_text() == '{"mcps":'

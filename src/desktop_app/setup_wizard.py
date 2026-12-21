@@ -379,7 +379,7 @@ try:
 
     from desktop_app.qt_worker import KeepAliveWorker
     from desktop_app.themes import JARVIS_THEME_STYLESHEET, WIZARD_STYLESHEET, COLORS, _ensure_icons, _ICON_STYLESHEET_TEMPLATE
-    from desktop_app.mcp_catalogue import get_wizard_entries, MCPEntry
+    from desktop_app.mcp_catalogue import get_wizard_entries
 
     # Import location utilities with crash protection for Windows native modules
     try:
@@ -3773,7 +3773,17 @@ class MCPPage(ScrollableWizardPage):
         inner_layout = QVBoxLayout(inner)
         inner_layout.setSpacing(10)
 
+        from jarvis.config import get_config_path, _load_json
+        try:
+            config = _load_json(get_config_path())
+        except Exception:
+            debug_log("Unable to read MCP choices", "setup")
+            config = {}
+        servers = config.get("mcps")
+        existing = servers if isinstance(servers, dict) else {}
+        managed = self._plugin_servers(config)
         self._checkboxes: Dict[str, QCheckBox] = {}
+        self._selected: set[str] = set()
         for entry in get_wizard_entries():
             card = QFrame()
             card.setObjectName("card")
@@ -3782,7 +3792,17 @@ class MCPPage(ScrollableWizardPage):
             card_layout.setSpacing(14)
 
             cb = QCheckBox()
-            cb.setChecked(self._is_already_configured(entry.name))
+            matches = entry.matches_config(existing.get(entry.name))
+            if matches:
+                cb.setChecked(True)
+                self._selected.add(entry.name)
+            description = entry.description
+            if entry.name in existing and not matches:
+                cb.setEnabled(False)
+                description = entry.conflict_message
+            elif entry.name in managed:
+                cb.setEnabled(False)
+                description = "Manage this server in Settings → Plugins."
             self._checkboxes[entry.name] = cb
             card_layout.addWidget(cb)
 
@@ -3793,7 +3813,7 @@ class MCPPage(ScrollableWizardPage):
             name_label.setStyleSheet("font-size: 15px; font-weight: bold;")
             text_layout.addWidget(name_label)
 
-            desc_label = QLabel(entry.description)
+            desc_label = QLabel(description)
             desc_label.setWordWrap(True)
             desc_label.setStyleSheet("color: #a1a1aa; font-size: 13px;")
             text_layout.addWidget(desc_label)
@@ -3832,43 +3852,54 @@ class MCPPage(ScrollableWizardPage):
             return False
 
     @staticmethod
-    def _is_already_configured(name: str) -> bool:
-        """Check if an MCP server is already in the user's config."""
-        try:
-            from jarvis.config import get_config_path, _load_json
-            config = _load_json(get_config_path())
-            return name in (config.get("mcps") or {})
-        except Exception:
-            return False
+    def _plugin_servers(config: dict) -> set[str]:
+        """Leave approvals and their ownership to the Plugins page."""
+        plugins = config.get("installed_plugins")
+        if not isinstance(plugins, dict):
+            return set()
+        return {
+            name for plugin in plugins.values()
+            if isinstance(plugin, dict) and isinstance(plugin.get("approved"), list)
+            for name in plugin["approved"] if isinstance(name, str)
+        }
 
     def validatePage(self) -> bool:
-        """Save selected MCPs to config before leaving page."""
-        try:
-            from jarvis.config import get_config_path, _load_json, _save_json
-            config_path = get_config_path()
-            config = _load_json(config_path) or {}
+        """Apply only changed quick picks, preserving independent registrations."""
+        from PyQt6.QtWidgets import QMessageBox
+        from jarvis.config import get_config_path, read_config_for_update, _save_json
 
+        selected = {name for name, cb in self._checkboxes.items() if cb.isChecked()}
+        changed = self._selected ^ selected
+        if not changed:
+            return True
+        try:
+            config_path = get_config_path()
+            config = read_config_for_update(config_path)
             mcps = config.get("mcps", {})
             if not isinstance(mcps, dict):
-                mcps = {}
-
+                raise ValueError("Invalid MCP settings")
+            managed = self._plugin_servers(config)
             for entry in get_wizard_entries():
-                cb = self._checkboxes.get(entry.name)
-                if cb and cb.isChecked() and entry.name not in mcps:
-                    mcps[entry.name] = entry.to_config()
-                elif cb and not cb.isChecked() and entry.name in mcps:
-                    del mcps[entry.name]
-
+                name = entry.name
+                if name not in changed or name in managed:
+                    continue
+                if name in selected and name not in mcps:
+                    mcps[name] = entry.to_config()
+                elif name not in selected and entry.matches_config(mcps.get(name)):
+                    del mcps[name]
+                else:
+                    debug_log("Preserving an independent MCP choice", "setup")
             if mcps:
                 config["mcps"] = mcps
             else:
                 config.pop("mcps", None)
-
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            _save_json(config_path, config)
-        except Exception:
-            pass
-        return True
+            if _save_json(config_path, config):
+                self._selected = selected
+                return True
+        except Exception as exc:
+            debug_log(f"Cannot update MCP choices ({type(exc).__name__})", "setup")
+        QMessageBox.warning(self, "Unable to save", "Check your settings file and try again.")
+        return False
 
     def isComplete(self) -> bool:
         return True

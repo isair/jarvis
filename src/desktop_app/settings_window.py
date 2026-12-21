@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QWidget,
+    QFileDialog, QDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QLabel, QLineEdit, QSpinBox, QDoubleSpinBox, QCheckBox,
     QComboBox, QScrollArea, QGroupBox, QFormLayout, QPushButton,
     QMessageBox, QSizePolicy, QListWidget, QListWidgetItem,
@@ -25,11 +27,13 @@ from PyQt6.QtGui import QFont
 
 from jarvis.config import (
     get_default_config, load_config,
-    get_config_path, _save_json, _load_json,
+    get_config_path, _save_json, _load_json, read_config_for_update,
     SUPPORTED_CHAT_MODELS,
 )
 from jarvis.debug import debug_log
 from jarvis.utils.audio_diagnostics import input_device_label
+from desktop_app.plugins_page import PluginsPage
+from desktop_app.skills_page import SkillsPage
 from desktop_app.themes import apply_theme
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
 from desktop_app.whisper_models import settings_model_choices
@@ -70,7 +74,9 @@ CATEGORIES = [
     ("memory", "🧠 Memory & Dialogue"),
     ("location", "📍 Location"),
     ("features", "✨ Features"),
+    ("skills", "📚 Skills"),
     ("mcps", "🔌 MCP Servers"),
+    ("plugins", "🧩 Plugins"),
     ("advanced", "🔧 Advanced"),
 ]
 
@@ -356,12 +362,17 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("document_search_enabled", "Local Document Search",
       "Search the text and Markdown folders you choose",
       "features", "bool")
+    f("localdive_path", "Localdive Executable",
+      "Leave blank to disable desktop awareness. Enter the full path to a trusted Localdive "
+      "executable to read visible control labels and states with a local model. "
+      "Ask about the front window naturally. For chat, switch to it after sending your question.",
+      "features", "str")
     f("skills_enabled", "Local Skills",
       "Use instructions from local SKILL.md packages in the folders you choose",
-      "features", "bool")
+      "skills", "bool")
     f("skills_paths", "Skill Library Folders",
       "Folders containing skill directories. Only add instructions you trust. Scripts are not run automatically.",
-      "features", "list")
+      "skills", "list")
     f("document_search_paths", "Document Search Folders",
       "Folders Jarvis may read for document search (.txt and .md files only)",
       "features", "list")
@@ -439,9 +450,11 @@ class SettingsWindow(QDialog):
         self.resize(840, 620)
         self._widgets: Dict[str, Any] = {}  # key -> widget
         self._config_path = get_config_path()
-        self._current_config = _load_json(self._config_path)
+        opened = _load_json(self._config_path)
+        self._saved_config = deepcopy(opened)
+        self._reset_requested = False
         self._defaults = get_default_config()
-        self._merged = {**self._defaults, **self._current_config}
+        self._merged = {**self._defaults, **opened}
 
         apply_theme(self)
         self._build_ui()
@@ -484,6 +497,9 @@ class SettingsWindow(QDialog):
         for cat_key, cat_label in CATEGORIES:
             if cat_key == "mcps":
                 page = self._build_mcp_page()
+            elif cat_key == "plugins":
+                self.plugins = PluginsPage(self, self._merged.get("installed_plugins"))
+                page = self.plugins
             else:
                 cat_fields = fields_by_cat.get(cat_key, [])
                 if not cat_fields:
@@ -497,6 +513,7 @@ class SettingsWindow(QDialog):
 
         self._sidebar.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._sidebar.setCurrentRow(0)
+        self._pages.currentChanged.connect(lambda: self.plugins.update_status())
 
         layout.addLayout(content_layout, 1)
 
@@ -544,6 +561,9 @@ class SettingsWindow(QDialog):
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
             form.addRow(label, widget)
+            if fm.key == "skills_enabled":
+                self.skills = SkillsPage(self._merged.get("installed_skills"), widget)
+                form.addRow(self.skills)
 
         # Spacer at bottom
         form.addRow(QLabel(""), QLabel(""))
@@ -557,7 +577,7 @@ class SettingsWindow(QDialog):
 
         if fm.field_type == "bool":
             w = QCheckBox()
-            w.setChecked(bool(current))
+            w.setChecked(current is True if fm.key == "skills_enabled" else bool(current))
             w.setToolTip(fm.description)
             return w
 
@@ -696,6 +716,11 @@ class SettingsWindow(QDialog):
         layout.addLayout(btn_layout)
 
         def _on_add():
+            if fm.key == "skills_paths":
+                folder = QFileDialog.getExistingDirectory(self, "Add a trusted library of skill folders")
+                if folder and not list_w.findItems(folder, Qt.MatchFlag.MatchExactly):
+                    list_w.addItem(folder)
+                return
             text, ok = QInputDialog.getText(
                 self, f"Add {fm.label}",
                 "Enter value (e.g. 'wrong -> right'):",
@@ -743,17 +768,23 @@ class SettingsWindow(QDialog):
 
         # Header
         desc = QLabel(
-            "MCP (Model Context Protocol) servers give Jarvis extra tools — "
-            "file access, web search, databases, and more."
+            "MCP servers run commands with your permissions and give Jarvis tools. "
+            "Only add servers you trust."
         )
         desc.setWordWrap(True)
         desc.setStyleSheet("color: #a1a1aa; font-size: 13px;")
         layout.addWidget(desc)
 
+        self._mcp_search = QLineEdit()
+        self._mcp_search.setPlaceholderText("Search configured servers")
+        self._mcp_search.setClearButtonEnabled(True)
+        self._mcp_search.textChanged.connect(lambda: self._refresh_mcp_list())
+        layout.addWidget(self._mcp_search)
+
         # Server list
         self._mcp_list = QListWidget()
-        self._mcp_list.setMinimumHeight(180)
-        self._mcp_list.setMaximumHeight(300)
+        self._mcp_list.setMinimumHeight(120)
+        self._mcp_list.setMaximumHeight(168)
         layout.addWidget(self._mcp_list)
 
         # Buttons
@@ -761,7 +792,7 @@ class SettingsWindow(QDialog):
         btn_layout.setContentsMargins(0, 0, 0, 0)
         btn_layout.setSpacing(6)
 
-        add_catalogue_btn = QPushButton("📦 Add from Catalogue")
+        add_catalogue_btn = QPushButton("Catalogue")
         add_catalogue_btn.setToolTip("Pick from a list of popular MCP servers")
         add_catalogue_btn.clicked.connect(self._on_mcp_add_catalogue)
         btn_layout.addWidget(add_catalogue_btn)
@@ -771,11 +802,11 @@ class SettingsWindow(QDialog):
         add_custom_btn.clicked.connect(self._on_mcp_add_custom)
         btn_layout.addWidget(add_custom_btn)
 
-        edit_btn = QPushButton("✏️ Edit")
+        edit_btn = QPushButton("Edit")
         edit_btn.clicked.connect(self._on_mcp_edit)
         btn_layout.addWidget(edit_btn)
 
-        remove_btn = QPushButton("− Remove")
+        remove_btn = QPushButton("Remove")
         remove_btn.clicked.connect(self._on_mcp_remove)
         btn_layout.addWidget(remove_btn)
 
@@ -784,6 +815,8 @@ class SettingsWindow(QDialog):
 
         # Details panel for selected server
         self._mcp_detail = QLabel("")
+        self._mcp_actions = (edit_btn, remove_btn)
+        self._mcp_detail.setTextFormat(Qt.TextFormat.PlainText)
         self._mcp_detail.setWordWrap(True)
         self._mcp_detail.setStyleSheet(
             "background-color: #12141a; border: 1px solid #27272a; "
@@ -802,86 +835,104 @@ class SettingsWindow(QDialog):
         scroll.setWidget(container)
         return scroll
 
-    def _refresh_mcp_list(self) -> None:
-        """Refresh the MCP server list widget from the in-memory dict."""
-        self._mcp_list.clear()
-        for name, cfg in self._mcp_configs.items():
-            catalogue_entry = CATALOGUE_BY_NAME.get(name)
-            if catalogue_entry:
-                display = f"{catalogue_entry.display_name}  ({name})"
-            else:
-                display = f"🔌 {name}"
-            self._mcp_list.addItem(display)
-        if self._mcp_list.count() == 0:
-            self._mcp_detail.setText("No MCP servers configured. Add one to extend Jarvis's capabilities.")
-        else:
-            self._mcp_list.setCurrentRow(0)
+    def _selected_server(self):
+        item = self._mcp_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
 
-    def _on_mcp_selection_changed(self, row: int) -> None:
-        """Update the detail panel when an MCP server is selected."""
-        if row < 0 or row >= len(self._mcp_configs):
-            self._mcp_detail.setText("")
+    def _refresh_mcp_list(self, focus=None) -> None:
+        focus = focus or self._selected_server()
+        query = self._mcp_search.text().strip().casefold()
+        self._mcp_list.clear()
+        for name in self._mcp_configs:
+            entry = CATALOGUE_BY_NAME.get(name)
+            label = name
+            if entry and entry.matches_config(self._mcp_configs[name]):
+                label = f"{entry.display_name}  ({name})"
+            if query not in label.casefold():
+                continue
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            self._mcp_list.addItem(item)
+            if name == focus:
+                self._mcp_list.setCurrentItem(item)
+        if self._mcp_list.currentRow() < 0:
+            self._mcp_list.setCurrentRow(0)
+        self._on_mcp_selection_changed()
+
+    def _on_mcp_selection_changed(self) -> None:
+        name = self._selected_server()
+        for button in self._mcp_actions:
+            button.setEnabled(name is not None)
+        if name is None:
+            self._mcp_detail.setText("No matching servers." if self._mcp_configs else
+                                     "Choose a server from the catalogue or add a custom command.")
             return
-        name = list(self._mcp_configs.keys())[row]
         cfg = self._mcp_configs[name]
-        command = cfg.get("command", "")
-        args = " ".join(str(a) for a in cfg.get("args", []))
-        env_keys = ", ".join(cfg.get("env", {}).keys()) if cfg.get("env") else "none"
         self._mcp_detail.setText(
-            f"<b>Name:</b> {name}<br>"
-            f"<b>Command:</b> {command}<br>"
-            f"<b>Args:</b> {args}<br>"
-            f"<b>Env vars:</b> {env_keys}"
+            f"{name}   ·   {cfg.get('command', '')}\n"
+            f"{len(cfg.get('args') or [])} arguments   ·   {len(cfg.get('env') or {})} environment variables"
         )
 
     def _on_mcp_add_catalogue(self) -> None:
         """Show a dialog to pick from the curated catalogue."""
         dlg = _MCPCatalogueDialog(self._mcp_configs, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            for entry, extra_env in dlg.selected_entries_with_env():
+            selected = dlg.selected_entries_with_env()
+            for entry, extra_env in selected:
                 self._mcp_configs[entry.name] = entry.to_config(extra_env=extra_env)
-            self._refresh_mcp_list()
+            if selected:
+                self._mcp_search.clear()
+                self._refresh_mcp_list(selected[0][0].name)
 
     def _on_mcp_add_custom(self) -> None:
         """Show a dialog to manually add an MCP server."""
         dlg = _MCPEditDialog(parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             name, cfg = dlg.get_result()
+            if name in self._mcp_configs:
+                QMessageBox.warning(self, "Name in use", "Edit the existing server or choose a different name.")
+                return
             if name:
                 self._mcp_configs[name] = cfg
-                self._refresh_mcp_list()
+                self._mcp_search.clear()
+                self._refresh_mcp_list(name)
 
     def _on_mcp_edit(self) -> None:
         """Edit the selected MCP server."""
-        row = self._mcp_list.currentRow()
-        if row < 0:
+        name = self._selected_server()
+        if name is None:
             return
-        name = list(self._mcp_configs.keys())[row]
         cfg = self._mcp_configs[name]
         dlg = _MCPEditDialog(name=name, config=cfg, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             new_name, new_cfg = dlg.get_result()
-            if new_name:
-                if new_name != name:
-                    del self._mcp_configs[name]
-                self._mcp_configs[new_name] = new_cfg
-                self._refresh_mcp_list()
+            if new_name == name:
+                options = {k: v for k, v in cfg.items() if k not in ("command", "args", "env")}
+                edited = {**options, **new_cfg}
+                if edited != cfg:
+                    self.plugins.forget_server(name)
+                self._mcp_configs[name] = edited
+                self._refresh_mcp_list(name)
 
     def _on_mcp_remove(self) -> None:
         """Remove the selected MCP server."""
-        row = self._mcp_list.currentRow()
-        if row < 0:
-            return
-        name = list(self._mcp_configs.keys())[row]
+        name = self._selected_server()
+        if name is not None:
+            self.remove_mcp_server(name)
+
+    def remove_mcp_server(self, name: str) -> None:
+        """Confirm removal from either the Plugins or MCP Servers page."""
         reply = QMessageBox.question(
             self, "🔌 Remove MCP Server",
-            f"Remove '{name}'?\n\nYou can always re-add it later.",
+            f"Remove '{name}'?\n\nSave and restart Jarvis to revoke access.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
+            self.plugins.forget_server(name)
             del self._mcp_configs[name]
             self._refresh_mcp_list()
+            debug_log("MCP server removal staged", "settings")
 
     # -- Value extraction ---------------------------------------------------
 
@@ -925,10 +976,32 @@ class SettingsWindow(QDialog):
 
     # -- Actions ------------------------------------------------------------
 
+    def _save_snapshot(self, config: dict) -> str:
+        """Compare only values this save can replace. Reset replaces the whole file."""
+        if not self._reset_requested:
+            # A migration may write an existing default while the form is open.
+            keys = {fm.key for fm in FIELD_METADATA}
+            keys.update(("mcps", "installed_plugins", "installed_skills"))
+            config = {key: config.get(key, self._defaults.get(key)) for key in keys}
+        # JSON distinguishes explicit boolean grants from numeric values.
+        return json.dumps(config, sort_keys=True)
+
     def _on_save(self) -> None:
         """Collect values from widgets and save to config.json."""
-        # Start from existing config (preserves keys we don't show in UI)
-        config = dict(self._current_config)
+        try:
+            config = read_config_for_update(self._config_path)
+        except (OSError, ValueError, RecursionError):
+            debug_log("Cannot read settings before save", "settings")
+            QMessageBox.warning(self, "Unable to save", "Check your settings file and try again.")
+            return
+
+        if self._save_snapshot(config) != self._save_snapshot(self._saved_config):
+            debug_log("Settings changed on disk before save", "settings")
+            QMessageBox.warning(self, "Settings changed",
+                                "Another editor changed your settings. Reopen Settings and try again.")
+            return
+        if self._reset_requested:
+            config = {}
 
         for fm in FIELD_METADATA:
             val = self._get_value(fm)
@@ -940,6 +1013,16 @@ class SettingsWindow(QDialog):
             else:
                 config[fm.key] = val
 
+        if self.plugins.records:
+            config["installed_plugins"] = self.plugins.records
+        else:
+            config.pop("installed_plugins", None)
+
+        if self.skills.installed:
+            config["installed_skills"] = dict(self.skills.installed)
+        else:
+            config.pop("installed_skills", None)
+
         # Save MCP configs (empty dict = no MCPs, omit from config)
         if self._mcp_configs:
             config["mcps"] = dict(self._mcp_configs)
@@ -947,6 +1030,8 @@ class SettingsWindow(QDialog):
             config.pop("mcps", None)
 
         if _save_json(self._config_path, config):
+            self._saved_config = deepcopy(config)
+            self._reset_requested = False
             debug_log(f"settings saved to {self._config_path}", "settings")
             QMessageBox.information(
                 self, "✅ Saved",
@@ -972,11 +1057,16 @@ class SettingsWindow(QDialog):
             return
 
         self._merged = dict(self._defaults)
-        self._current_config = {}
+        self._reset_requested = True
 
         # Refresh all widgets
         for fm in FIELD_METADATA:
             self._set_widget_value(fm, self._defaults.get(fm.key))
+
+        self.plugins.records.clear()
+        self.plugins.refresh()
+        self.skills.installed.clear()
+        self.skills.refresh()
 
         # Clear MCP configs
         self._mcp_configs = {}
@@ -1073,6 +1163,11 @@ class _MCPCatalogueDialog(QDialog):
         node_warning.setVisible(not self._is_node_available())
         layout.addWidget(node_warning)
 
+        search = QLineEdit()
+        search.setPlaceholderText("Search by server or capability")
+        search.setClearButtonEnabled(True)
+        layout.addWidget(search)
+        cards = []
         # Scrollable list of catalogue entries
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1089,11 +1184,11 @@ class _MCPCatalogueDialog(QDialog):
             card_layout.setSpacing(12)
 
             cb = QCheckBox()
-            already_added = entry.name in existing
+            already_added = entry.matches_config(existing.get(entry.name))
             cb.setChecked(already_added)
-            if already_added:
+            if entry.name in existing:
                 cb.setEnabled(False)
-                cb.setToolTip("Already configured")
+                cb.setToolTip("Already configured" if already_added else entry.conflict_message)
             self._checkboxes[entry.name] = cb
             card_layout.addWidget(cb)
 
@@ -1104,18 +1199,26 @@ class _MCPCatalogueDialog(QDialog):
             name_label.setStyleSheet("font-weight: bold; font-size: 14px;")
             text_layout.addWidget(name_label)
 
-            desc_label = QLabel(entry.description)
+            conflict = entry.name in existing and not already_added
+            desc_label = QLabel(entry.conflict_message if conflict else entry.description)
             desc_label.setWordWrap(True)
             desc_label.setStyleSheet("color: #a1a1aa; font-size: 12px;")
             text_layout.addWidget(desc_label)
 
-            if entry.needs_api_key:
+            if entry.needs_api_key and not conflict:
                 key_label = QLabel(f"🔑 Requires {entry.api_key_env_var}")
                 key_label.setStyleSheet("color: #fbbf24; font-size: 11px;")
                 text_layout.addWidget(key_label)
 
             card_layout.addLayout(text_layout, 1)
             inner_layout.addWidget(card)
+            cards.append((card, f"{entry.name} {entry.display_name} {entry.description}".casefold()))
+
+        def filter_cards(text):
+            for widget, keywords in cards:
+                widget.setVisible(text.strip().casefold() in keywords)
+
+        search.textChanged.connect(filter_cards)
 
         inner_layout.addStretch()
         scroll.setWidget(inner)
@@ -1142,7 +1245,7 @@ class _MCPCatalogueDialog(QDialog):
                     self,
                     f"🔑 {entry.display_name} API Key",
                     f"Enter your {entry.api_key_env_var}:\n"
-                    f"({entry.api_key_hint or ''})",
+                    f"({entry.api_key_hint or ''})", QLineEdit.EchoMode.Password,
                 )
                 if ok and key.strip():
                     self._collected_env[entry.name] = {entry.api_key_env_var: key.strip()}
@@ -1209,16 +1312,22 @@ class _MCPEditDialog(QDialog):
         self._command_edit.setPlaceholderText("e.g. npx, node, python")
         form.addRow("Command", self._command_edit)
 
-        self._args_edit = QLineEdit(" ".join(str(a) for a in config.get("args", [])))
+        self._args_edit = QLineEdit(shlex.join([str(a) for a in config.get("args", [])]))
         self._args_edit.setPlaceholderText("e.g. -y @modelcontextprotocol/server-filesystem ~")
-        self._args_edit.setToolTip("Space-separated arguments")
+        self._args_edit.setToolTip("Quote arguments containing spaces. Backslashes are literal.")
         form.addRow("Args", self._args_edit)
 
         env = config.get("env") or {}
-        env_str = " ".join(f"{k}={v}" for k, v in env.items())
+        env_str = shlex.join([f"{k}={v}" for k, v in env.items()])
         self._env_edit = QLineEdit(env_str)
+        self._env_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self._env_edit.setPlaceholderText("e.g. API_KEY=abc123 (space-separated KEY=VALUE)")
         form.addRow("Env vars", self._env_edit)
+
+        # Qt's default edit limit can silently drop trailing arguments or variables
+        # and turn an unchanged plugin command into an independent registration.
+        for field in (self._name_edit, self._command_edit, self._args_edit, self._env_edit):
+            field.setMaxLength(2**31 - 1)
 
         layout.addLayout(form)
         layout.addStretch()
@@ -1244,23 +1353,30 @@ class _MCPEditDialog(QDialog):
         if not command:
             QMessageBox.warning(self, "⚠️ Missing Command", "Please enter a command.")
             return
+        try:
+            self.get_result()
+        except ValueError:
+            QMessageBox.warning(self, "Invalid settings", "Check paired quotes and use KEY=VALUE for each variable.")
+            return
         self.accept()
 
-    def get_result(self) -> tuple:
-        """Return (name, config_dict) from the dialog fields."""
-        name = self._name_edit.text().strip()
-        command = self._command_edit.text().strip()
-        args_text = self._args_edit.text().strip()
-        args = args_text.split() if args_text else []
-        env_text = self._env_edit.text().strip()
-        env = {}
-        if env_text:
-            for pair in env_text.split():
-                if "=" in pair:
-                    k, v = pair.split("=", 1)
-                    env[k] = v
+    @staticmethod
+    def _words(text):
+        lexer = shlex.shlex(text, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = lexer.escape = ""
+        return list(lexer)
 
-        cfg = {"transport": "stdio", "command": command, "args": args}
+    def get_result(self) -> tuple:
+        name = self._name_edit.text().strip()
+        cfg = {"transport": "stdio", "command": self._command_edit.text().strip(),
+               "args": self._words(self._args_edit.text())}
+        env = {}
+        for pair in self._words(self._env_edit.text()):
+            key, separator, value = pair.partition("=")
+            if not separator or not key or key in env:
+                raise ValueError("Invalid environment variable")
+            env[key] = value
         if env:
             cfg["env"] = env
         return name, cfg

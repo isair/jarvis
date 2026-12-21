@@ -273,6 +273,9 @@ class Settings:
     # language.
     wikipedia_fallback_enabled: bool
 
+    # An absolute Localdive executable path enables explicit desktop questions.
+    localdive_path: str
+
     # Optional background child runs
     background_tasks_enabled: bool
 
@@ -283,6 +286,7 @@ class Settings:
     # Optional instructions from explicitly authorised local skill folders
     skills_enabled: bool
     skills_paths: list[str]
+    installed_skills: dict[str, bool]
 
     # Dictation (hold-to-dictate)
     dictation_enabled: bool
@@ -312,16 +316,23 @@ def get_config_path() -> Path:
     return Path.home() / ".config" / "jarvis" / "config.json"
 
 
+def read_config_for_update(path: Path) -> Dict[str, Any]:
+    """Only a missing file is safe to initialise as empty during an edit."""
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("Expected a settings object")
+    return data
+
+
 def _load_json(path: Path) -> Dict[str, Any]:
     try:
-        if path.exists():
-            with path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
+        return read_config_for_update(path)
     except Exception:
-        pass
-    return {}
+        return {}
 
 
 def _save_json(path: Path, data: Dict[str, Any]) -> bool:
@@ -676,8 +687,10 @@ def get_default_config() -> Dict[str, Any]:
         "background_tasks_enabled": False,
         "document_search_enabled": False,
         "document_search_paths": [],
+        "localdive_path": "",
         "skills_enabled": False,
         "skills_paths": [],
+        "installed_skills": {},
 
         # Dictation (hold-to-dictate, WisprFlow-like)
         "dictation_enabled": True,
@@ -883,6 +896,7 @@ def load_settings() -> Settings:
     wikipedia_fallback_enabled = bool(merged.get("wikipedia_fallback_enabled", True))
     background_tasks_enabled = merged["background_tasks_enabled"] is True
     skills_enabled = merged['skills_enabled'] is True
+    installed = merged['installed_skills']
     raw_skill_paths = merged['skills_paths']
     skills_paths = [path.strip() for path in raw_skill_paths
                     if isinstance(path, str) and path.strip()] if isinstance(raw_skill_paths, list) else []
@@ -1028,8 +1042,11 @@ def load_settings() -> Settings:
         brave_search_api_key=brave_search_api_key,
         wikipedia_fallback_enabled=wikipedia_fallback_enabled,
         background_tasks_enabled=background_tasks_enabled,
+        localdive_path=merged["localdive_path"].strip() if isinstance(merged["localdive_path"], str) else "",
         skills_enabled=skills_enabled,
         skills_paths=skills_paths,
+        installed_skills={key: value for key, value in installed.items()
+                          if isinstance(key, str) and isinstance(value, bool)} if isinstance(installed, dict) else {},
         document_search_enabled=document_search_enabled,
         document_search_paths=document_search_paths,
 

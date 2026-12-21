@@ -4,9 +4,23 @@ import ipaddress
 import os
 import socket
 from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import requests
+
+
+_local_only = ContextVar("local_model_only", default=False)
+
+
+@contextmanager
+def local_only():
+    """Keep private model requests on loopback, including redirect handling."""
+    token = _local_only.set(True)
+    try:
+        yield
+    finally:
+        _local_only.reset(token)
 
 
 def _is_loopback(url: str) -> bool:
@@ -31,10 +45,25 @@ def _is_loopback(url: str) -> bool:
     return address.is_loopback
 
 
+def is_local_endpoint(url: str) -> bool:
+    """Require an unambiguous loopback HTTP endpoint for private inputs."""
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme in ('http', 'https') and parsed.username is None
+                and parsed.port != 0 and '\\' not in url and _is_loopback(url))
+    except ValueError:
+        return False
+
+
 @contextmanager
 def _request(method: str, url: str, **kwargs):
     with requests.Session() as session:
-        if _is_loopback(url):
+        local = _is_loopback(url)
+        if _local_only.get():
+            if not is_local_endpoint(url):
+                raise ValueError("This request requires a local model endpoint")
+            kwargs["allow_redirects"] = False
+        if local:
             session.trust_env = False
             # Explicit certificate trust remains available for local HTTPS.
             if "verify" not in kwargs:
@@ -42,6 +71,8 @@ def _request(method: str, url: str, **kwargs):
                 if bundle:
                     kwargs["verify"] = bundle
         with session.request(method, url, **kwargs) as response:
+            if _local_only.get() and 300 <= response.status_code < 400:
+                raise ValueError("Private model requests cannot follow redirects")
             yield response
 
 
