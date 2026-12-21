@@ -638,3 +638,19 @@ def test_server_controls_fit_minimum_width(qapp, tmp_path, monkeypatch):
     qapp.processEvents()
     assert window._pages.currentWidget().horizontalScrollBar().maximum() == 0
     window.close()
+
+
+def test_mcp_editor_preserves_long_arguments_and_environment(qapp):
+    options = {'transport': 'stdio', 'command': 'example',
+               'args': ['--folders', 'a' * 34000, 'last'],
+               'env': {'DATA': 'v' * 34000, 'MODE': 'local'}}
+    dialog = _MCPEditDialog(name='docs', config=options)
+    assert dialog.get_result() == ('docs', options)
+    dialog._args_edit.selectAll()
+    dialog._args_edit.insert('b' * 34000 + ' --local-only')
+    dialog._env_edit.selectAll()
+    dialog._env_edit.insert('DATA=' + 'w' * 34000 + ' MODE=private')
+    edited = dialog.get_result()[1]
+    assert edited['env'] == {'DATA': 'w' * 34000, 'MODE': 'private'}
+    assert edited['args'] == ['b' * 34000, '--local-only']
+    dialog.reject()

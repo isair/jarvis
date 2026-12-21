@@ -1290,6 +1290,11 @@ class _MCPEditDialog(QDialog):
         self._env_edit.setPlaceholderText("e.g. API_KEY=abc123 (space-separated KEY=VALUE)")
         form.addRow("Env vars", self._env_edit)
 
+        # Qt's default edit limit can silently drop trailing arguments or variables
+        # and turn an unchanged plugin command into an independent registration.
+        for field in (self._name_edit, self._command_edit, self._args_edit, self._env_edit):
+            field.setMaxLength(2**31 - 1)
+
         layout.addLayout(form)
         layout.addStretch()
 

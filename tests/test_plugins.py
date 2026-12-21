@@ -309,3 +309,38 @@ def test_restart_does_not_rediscover_removed_plugin_servers(plugin, monkeypatch,
     tools, errors = registry.refresh_mcp_tools(verbose=False)
     assert responses == [None]
     assert not tools and not errors and discoveries == ['example-server']
+
+
+@pytest.mark.parametrize("reenter", [False, True])
+def test_saving_unchanged_long_command_keeps_plugin_ownership(plugin, monkeypatch, reenter):
+    from desktop_app.plugins_page import ServerReview
+
+    manifest, _ = plugin
+    info = json.loads(manifest.read_text())
+    args = ['x' * 2000] * 17 + ['--local-only']
+    info['mcpServers']['brew']['args'] = args
+    manifest.write_text(json.dumps(info))
+    window = ui.SettingsWindow()
+    window.plugins.install.click()
+    monkeypatch.setattr(ServerReview, 'exec', lambda dialog: ui.QDialog.DialogCode.Accepted)
+    window.plugins.review.click()
+    window._on_save()
+    assert load_settings().mcps['brew']['args'] == args
+
+    def save_unchanged(dialog):
+        if reenter:
+            dialog._args_edit.selectAll()
+            dialog._args_edit.insert(' '.join(args))
+        dialog._on_save()
+        return dialog.result()
+
+    monkeypatch.setattr(ui._MCPEditDialog, 'exec', save_unchanged)
+    window = ui.SettingsWindow()
+    window._on_mcp_edit()
+    window._on_save()
+    saved = load_settings().mcps['brew']['args']
+    window = ui.SettingsWindow()
+    window.plugins.remove.click()
+    window._on_save()
+    assert not load_settings().mcps
+    assert saved == args
