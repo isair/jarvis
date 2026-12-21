@@ -31,6 +31,7 @@ from jarvis.config import (
 )
 from jarvis.debug import debug_log
 from jarvis.utils.audio_diagnostics import input_device_label
+from desktop_app.plugins_page import PluginsPage
 from desktop_app.skills_page import SkillsPage
 from desktop_app.themes import apply_theme
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
@@ -74,6 +75,7 @@ CATEGORIES = [
     ("features", "✨ Features"),
     ("skills", "📚 Skills"),
     ("mcps", "🔌 MCP Servers"),
+    ("plugins", "🧩 Plugins"),
     ("advanced", "🔧 Advanced"),
 ]
 
@@ -492,6 +494,9 @@ class SettingsWindow(QDialog):
         for cat_key, cat_label in CATEGORIES:
             if cat_key == "mcps":
                 page = self._build_mcp_page()
+            elif cat_key == "plugins":
+                self.plugins = PluginsPage(self, self._merged.get("installed_plugins"))
+                page = self.plugins
             else:
                 cat_fields = fields_by_cat.get(cat_key, [])
                 if not cat_fields:
@@ -505,6 +510,7 @@ class SettingsWindow(QDialog):
 
         self._sidebar.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._sidebar.setCurrentRow(0)
+        self._pages.currentChanged.connect(lambda: self.plugins.update_status())
 
         layout.addLayout(content_layout, 1)
 
@@ -897,7 +903,10 @@ class SettingsWindow(QDialog):
             new_name, new_cfg = dlg.get_result()
             if new_name == name:
                 options = {k: v for k, v in cfg.items() if k not in ("command", "args", "env")}
-                self._mcp_configs[name] = {**options, **new_cfg}
+                edited = {**options, **new_cfg}
+                if edited != cfg:
+                    self.plugins.forget_server(name)
+                self._mcp_configs[name] = edited
                 self._refresh_mcp_list(name)
 
     def _on_mcp_remove(self) -> None:
@@ -912,6 +921,7 @@ class SettingsWindow(QDialog):
             QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
+            self.plugins.forget_server(name)
             del self._mcp_configs[name]
             self._refresh_mcp_list()
 
@@ -972,6 +982,11 @@ class SettingsWindow(QDialog):
             else:
                 config[fm.key] = val
 
+        if self.plugins.records:
+            config["installed_plugins"] = self.plugins.records
+        else:
+            config.pop("installed_plugins", None)
+
         if self.skills.installed:
             config["installed_skills"] = dict(self.skills.installed)
         else:
@@ -1015,6 +1030,8 @@ class SettingsWindow(QDialog):
         for fm in FIELD_METADATA:
             self._set_widget_value(fm, self._defaults.get(fm.key))
 
+        self.plugins.records.clear()
+        self.plugins.refresh()
         self.skills.installed.clear()
         self.skills.refresh()
 

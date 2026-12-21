@@ -17,7 +17,10 @@ coverage contexts. A reply-owned local lexical index searches
 configured `skills_paths` and enabled individual `installed_skills` (local package
 directories or built-in catalogue entries) and places at most five metadata matches in the
 reply system prompt. All metadata disclosure is capped at 4 KiB per reply,
-independent of the number of installed skills. `searchSkills` supports refined
+independent of the number of installed skills. Desktop plugin installation
+registers individual skills through this same path. Only separately approved
+MCP configurations enter normal tool discovery. The manifest itself stays
+out of model input. `searchSkills` supports refined
 queries; `readSkill` loads complete instructions or relative UTF-8 references
 into that reply's tool results (12 KiB per file, 16 KiB aggregate JSON payload).
 These files are subordinate to user intent, privacy and existing tool authority.

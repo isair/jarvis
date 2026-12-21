@@ -1,7 +1,7 @@
 """Manage staged skill references in Settings without modifying local packages."""
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -11,6 +11,8 @@ from jarvis.skills import BUNDLED_SKILLS, PACKAGE_ERRORS, SkillSession
 
 
 class SkillsPage(QWidget):
+    removed = pyqtSignal(str)
+
     def __init__(self, installed, enabled):
         super().__init__()
         self.installed = ({k: v for k, v in installed.items() if isinstance(v, bool)}
@@ -121,4 +123,5 @@ class SkillsPage(QWidget):
 
     def uninstall(self):
         self.installed.pop(self.source)
+        self.removed.emit(self.source)
         self.refresh()

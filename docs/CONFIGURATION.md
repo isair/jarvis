@@ -310,6 +310,43 @@ The `skills_enabled` switch defaults to false. `skills_paths` lists libraries.
 (such as `bundled:meeting-brief`) to an enabled boolean. Skills provide
 instructions to the configured model without granting extra permissions.
 
+## Local plugins
+
+In **Settings → Plugins**, choose **Install folder** and select a trusted
+folder containing `jarvis-plugin.json`. Try the [travel example](../examples/plugins/travel)
+with **Local Skills** enabled. Save and restart, then ask “Use packing-list
+to help me pack for a weekend walking trip”.
+
+A plugin groups existing skills and optional MCP servers. The example below
+also offers a server. Replace its command with a trusted program on your system.
+
+```json
+{
+  "name": "travel",
+  "description": "Plan what to pack for a trip.",
+  "skills": ["skills/packing-list"],
+  "mcpServers": {
+    "itinerary": {"command": "my-local-itinerary-server", "args": ["--stdio"]}
+  }
+}
+```
+
+Use a unique lowercase name with letters, digits and hyphens, and a short
+description. Include at least one skill directory or server. Paths are relative
+to the plugin folder and use forward slashes. Only listed packages are added.
+Keep the folder in place. Its skill contents are read when needed.
+
+For each server, select **Review server** to check the command and arguments.
+Allow it only if you trust the program and what it can access. It runs with
+your permissions, including file and network access, independently of the
+Local Skills switch. Jarvis stores the command and arguments you approved.
+The executable itself can change. Use **MCP Servers** to edit or remove it.
+
+Settings stores the manifest snapshot and ownership in `installed_plugins`.
+To import a changed manifest, uninstall and reinstall. Uninstall removes
+the plugin's skill registrations and unchanged approved servers. Servers
+you edited separately stay configured. The original files stay on disk.
+
 ## Read-only desktop awareness
 
 Jarvis can describe visible buttons, tabs, switches and similar controls in the front window. Desktop awareness is off until you set a trusted executable path.
