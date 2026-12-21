@@ -585,3 +585,56 @@ def test_input_labels_remain_available_without_numpy(tmp_path, monkeypatch, cons
                             text=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'passed with owned audio fakes' in result.stdout
+
+
+@pytest.mark.usefixtures('qapp')
+def test_mcp_argument_and_environment_boundaries():
+    cfg = {'command': 'server', 'args': ['a b', "Sam's", '', r'C:\User Files\docs'],
+           'env': {'KEY': 'a value=1'}, 'transport': 'stdio'}
+    dlg = _MCPEditDialog(name='docs', config=cfg)
+    assert dlg.get_result() == ('docs', cfg)
+    dlg._args_edit.setText(r'--folder "C:\User Files\docs"')
+    assert dlg.get_result()[1]['args'] == ['--folder', r'C:\User Files\docs']
+    dlg.reject()
+
+
+def test_mcp_filter_and_edit_preserve_the_selected_configuration(qapp, tmp_path, monkeypatch):
+    from desktop_app import settings_window as ui
+
+    config = tmp_path / 'settings.json'
+    options = {'command': 'demo', 'args': ['secret-key'], 'idle_timeout_sec': 5,
+               'timeout_sec': 40, 'env': {'TOKEN': 'secret-value'}}
+    config.write_text(json.dumps({'mcps': {'alpha': {'command': 'first'}, 'bravo': options}}))
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(config))
+    monkeypatch.setattr(ui, 'get_input_devices', lambda: [])
+    monkeypatch.setattr(ui.QMessageBox, 'information', lambda *args: None)
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: None)
+    window = ui.SettingsWindow()
+    window._mcp_search.setText('brav')
+    assert window._mcp_list.count() == 1
+    assert 'bravo' in window._mcp_detail.text() and 'secret' not in window._mcp_detail.text()
+    monkeypatch.setattr(_MCPEditDialog, 'exec', lambda dlg: ui.QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(_MCPEditDialog, 'get_result', lambda dlg: ('bravo', {'command': 'changed'}))
+    window._on_mcp_add_custom()
+    assert 'demo' in window._mcp_detail.text()
+    window._on_mcp_edit()
+    assert 'changed' in window._mcp_detail.text()
+    window._on_save()
+    saved = json.loads(config.read_text())['mcps']
+    assert saved['alpha'] == {'command': 'first'}
+    assert saved['bravo']['command'] == 'changed'
+    assert saved['bravo']['idle_timeout_sec'] == 5 and saved['bravo']['timeout_sec'] == 40
+
+
+def test_server_controls_fit_minimum_width(qapp, tmp_path, monkeypatch):
+    from desktop_app import settings_window as ui
+    monkeypatch.setenv('JARVIS_CONFIG_PATH', str(tmp_path / 'settings.json'))
+    monkeypatch.setattr(ui, 'get_input_devices', lambda: [])
+    window = ui.SettingsWindow()
+    window.resize(window.minimumSize())
+    window.show()
+    window._sidebar.setCurrentRow(next(i for i in range(window._sidebar.count())
+                                       if 'MCP Servers' in window._sidebar.item(i).text()))
+    qapp.processEvents()
+    assert window._pages.currentWidget().horizontalScrollBar().maximum() == 0
+    window.close()

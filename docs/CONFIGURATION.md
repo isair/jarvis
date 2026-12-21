@@ -259,7 +259,12 @@ If your ISP uses carrier-grade NAT (CGNAT), Jarvis automatically resolves your t
 <details>
 <summary><strong>MCP Tool Integration</strong></summary>
 
-Connect Jarvis to external tools via [MCP servers](https://github.com/topics/mcp-server):
+In **Settings → MCP Servers**, search configured servers by name, browse the
+catalogue or add a trusted command. Servers run with your user permissions.
+Quote arguments containing spaces, such as `--folder "My Documents"`. For
+environment variables use `KEY=value` or quote the whole pair if needed.
+Save and restart to apply changes. The command summary hides arguments and
+environment values. The config file contains the actual values.
 
 ```json
 {

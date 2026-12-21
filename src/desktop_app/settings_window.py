@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -758,17 +759,23 @@ class SettingsWindow(QDialog):
 
         # Header
         desc = QLabel(
-            "MCP (Model Context Protocol) servers give Jarvis extra tools — "
-            "file access, web search, databases, and more."
+            "MCP servers run commands with your permissions and give Jarvis tools. "
+            "Only add servers you trust."
         )
         desc.setWordWrap(True)
         desc.setStyleSheet("color: #a1a1aa; font-size: 13px;")
         layout.addWidget(desc)
 
+        self._mcp_search = QLineEdit()
+        self._mcp_search.setPlaceholderText("Search configured servers")
+        self._mcp_search.setClearButtonEnabled(True)
+        self._mcp_search.textChanged.connect(lambda: self._refresh_mcp_list())
+        layout.addWidget(self._mcp_search)
+
         # Server list
         self._mcp_list = QListWidget()
-        self._mcp_list.setMinimumHeight(180)
-        self._mcp_list.setMaximumHeight(300)
+        self._mcp_list.setMinimumHeight(120)
+        self._mcp_list.setMaximumHeight(168)
         layout.addWidget(self._mcp_list)
 
         # Buttons
@@ -776,7 +783,7 @@ class SettingsWindow(QDialog):
         btn_layout.setContentsMargins(0, 0, 0, 0)
         btn_layout.setSpacing(6)
 
-        add_catalogue_btn = QPushButton("📦 Add from Catalogue")
+        add_catalogue_btn = QPushButton("Catalogue")
         add_catalogue_btn.setToolTip("Pick from a list of popular MCP servers")
         add_catalogue_btn.clicked.connect(self._on_mcp_add_catalogue)
         btn_layout.addWidget(add_catalogue_btn)
@@ -786,11 +793,11 @@ class SettingsWindow(QDialog):
         add_custom_btn.clicked.connect(self._on_mcp_add_custom)
         btn_layout.addWidget(add_custom_btn)
 
-        edit_btn = QPushButton("✏️ Edit")
+        edit_btn = QPushButton("Edit")
         edit_btn.clicked.connect(self._on_mcp_edit)
         btn_layout.addWidget(edit_btn)
 
-        remove_btn = QPushButton("− Remove")
+        remove_btn = QPushButton("Remove")
         remove_btn.clicked.connect(self._on_mcp_remove)
         btn_layout.addWidget(remove_btn)
 
@@ -799,6 +806,8 @@ class SettingsWindow(QDialog):
 
         # Details panel for selected server
         self._mcp_detail = QLabel("")
+        self._mcp_actions = (edit_btn, remove_btn)
+        self._mcp_detail.setTextFormat(Qt.TextFormat.PlainText)
         self._mcp_detail.setWordWrap(True)
         self._mcp_detail.setStyleSheet(
             "background-color: #12141a; border: 1px solid #27272a; "
@@ -817,77 +826,85 @@ class SettingsWindow(QDialog):
         scroll.setWidget(container)
         return scroll
 
-    def _refresh_mcp_list(self) -> None:
-        """Refresh the MCP server list widget from the in-memory dict."""
-        self._mcp_list.clear()
-        for name, cfg in self._mcp_configs.items():
-            catalogue_entry = CATALOGUE_BY_NAME.get(name)
-            if catalogue_entry:
-                display = f"{catalogue_entry.display_name}  ({name})"
-            else:
-                display = f"🔌 {name}"
-            self._mcp_list.addItem(display)
-        if self._mcp_list.count() == 0:
-            self._mcp_detail.setText("No MCP servers configured. Add one to extend Jarvis's capabilities.")
-        else:
-            self._mcp_list.setCurrentRow(0)
+    def _selected_server(self):
+        item = self._mcp_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
 
-    def _on_mcp_selection_changed(self, row: int) -> None:
-        """Update the detail panel when an MCP server is selected."""
-        if row < 0 or row >= len(self._mcp_configs):
-            self._mcp_detail.setText("")
+    def _refresh_mcp_list(self, focus=None) -> None:
+        focus = focus or self._selected_server()
+        query = self._mcp_search.text().strip().casefold()
+        self._mcp_list.clear()
+        for name in self._mcp_configs:
+            entry = CATALOGUE_BY_NAME.get(name)
+            label = f"{entry.display_name}  ({name})" if entry else name
+            if query not in label.casefold():
+                continue
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            self._mcp_list.addItem(item)
+            if name == focus:
+                self._mcp_list.setCurrentItem(item)
+        if self._mcp_list.currentRow() < 0:
+            self._mcp_list.setCurrentRow(0)
+        self._on_mcp_selection_changed()
+
+    def _on_mcp_selection_changed(self) -> None:
+        name = self._selected_server()
+        for button in self._mcp_actions:
+            button.setEnabled(name is not None)
+        if name is None:
+            self._mcp_detail.setText("No matching servers." if self._mcp_configs else
+                                     "Choose a server from the catalogue or add a custom command.")
             return
-        name = list(self._mcp_configs.keys())[row]
         cfg = self._mcp_configs[name]
-        command = cfg.get("command", "")
-        args = " ".join(str(a) for a in cfg.get("args", []))
-        env_keys = ", ".join(cfg.get("env", {}).keys()) if cfg.get("env") else "none"
         self._mcp_detail.setText(
-            f"<b>Name:</b> {name}<br>"
-            f"<b>Command:</b> {command}<br>"
-            f"<b>Args:</b> {args}<br>"
-            f"<b>Env vars:</b> {env_keys}"
+            f"{name}   ·   {cfg.get('command', '')}\n"
+            f"{len(cfg.get('args') or [])} arguments   ·   {len(cfg.get('env') or {})} environment variables"
         )
 
     def _on_mcp_add_catalogue(self) -> None:
         """Show a dialog to pick from the curated catalogue."""
         dlg = _MCPCatalogueDialog(self._mcp_configs, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            for entry, extra_env in dlg.selected_entries_with_env():
+            selected = dlg.selected_entries_with_env()
+            for entry, extra_env in selected:
                 self._mcp_configs[entry.name] = entry.to_config(extra_env=extra_env)
-            self._refresh_mcp_list()
+            if selected:
+                self._mcp_search.clear()
+                self._refresh_mcp_list(selected[0][0].name)
 
     def _on_mcp_add_custom(self) -> None:
         """Show a dialog to manually add an MCP server."""
         dlg = _MCPEditDialog(parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             name, cfg = dlg.get_result()
+            if name in self._mcp_configs:
+                QMessageBox.warning(self, "Name in use", "Edit the existing server or choose a different name.")
+                return
             if name:
                 self._mcp_configs[name] = cfg
-                self._refresh_mcp_list()
+                self._mcp_search.clear()
+                self._refresh_mcp_list(name)
 
     def _on_mcp_edit(self) -> None:
         """Edit the selected MCP server."""
-        row = self._mcp_list.currentRow()
-        if row < 0:
+        name = self._selected_server()
+        if name is None:
             return
-        name = list(self._mcp_configs.keys())[row]
         cfg = self._mcp_configs[name]
         dlg = _MCPEditDialog(name=name, config=cfg, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             new_name, new_cfg = dlg.get_result()
-            if new_name:
-                if new_name != name:
-                    del self._mcp_configs[name]
-                self._mcp_configs[new_name] = new_cfg
-                self._refresh_mcp_list()
+            if new_name == name:
+                options = {k: v for k, v in cfg.items() if k not in ("command", "args", "env")}
+                self._mcp_configs[name] = {**options, **new_cfg}
+                self._refresh_mcp_list(name)
 
     def _on_mcp_remove(self) -> None:
         """Remove the selected MCP server."""
-        row = self._mcp_list.currentRow()
-        if row < 0:
+        name = self._selected_server()
+        if name is None:
             return
-        name = list(self._mcp_configs.keys())[row]
         reply = QMessageBox.question(
             self, "🔌 Remove MCP Server",
             f"Remove '{name}'?\n\nYou can always re-add it later.",
@@ -1096,6 +1113,11 @@ class _MCPCatalogueDialog(QDialog):
         node_warning.setVisible(not self._is_node_available())
         layout.addWidget(node_warning)
 
+        search = QLineEdit()
+        search.setPlaceholderText("Search by server or capability")
+        search.setClearButtonEnabled(True)
+        layout.addWidget(search)
+        cards = []
         # Scrollable list of catalogue entries
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1139,6 +1161,13 @@ class _MCPCatalogueDialog(QDialog):
 
             card_layout.addLayout(text_layout, 1)
             inner_layout.addWidget(card)
+            cards.append((card, f"{entry.name} {entry.display_name} {entry.description}".casefold()))
+
+        def filter_cards(text):
+            for widget, keywords in cards:
+                widget.setVisible(text.strip().casefold() in keywords)
+
+        search.textChanged.connect(filter_cards)
 
         inner_layout.addStretch()
         scroll.setWidget(inner)
@@ -1165,7 +1194,7 @@ class _MCPCatalogueDialog(QDialog):
                     self,
                     f"🔑 {entry.display_name} API Key",
                     f"Enter your {entry.api_key_env_var}:\n"
-                    f"({entry.api_key_hint or ''})",
+                    f"({entry.api_key_hint or ''})", QLineEdit.EchoMode.Password,
                 )
                 if ok and key.strip():
                     self._collected_env[entry.name] = {entry.api_key_env_var: key.strip()}
@@ -1232,14 +1261,15 @@ class _MCPEditDialog(QDialog):
         self._command_edit.setPlaceholderText("e.g. npx, node, python")
         form.addRow("Command", self._command_edit)
 
-        self._args_edit = QLineEdit(" ".join(str(a) for a in config.get("args", [])))
+        self._args_edit = QLineEdit(shlex.join([str(a) for a in config.get("args", [])]))
         self._args_edit.setPlaceholderText("e.g. -y @modelcontextprotocol/server-filesystem ~")
-        self._args_edit.setToolTip("Space-separated arguments")
+        self._args_edit.setToolTip("Quote arguments containing spaces. Backslashes are literal.")
         form.addRow("Args", self._args_edit)
 
         env = config.get("env") or {}
-        env_str = " ".join(f"{k}={v}" for k, v in env.items())
+        env_str = shlex.join([f"{k}={v}" for k, v in env.items()])
         self._env_edit = QLineEdit(env_str)
+        self._env_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self._env_edit.setPlaceholderText("e.g. API_KEY=abc123 (space-separated KEY=VALUE)")
         form.addRow("Env vars", self._env_edit)
 
@@ -1267,23 +1297,30 @@ class _MCPEditDialog(QDialog):
         if not command:
             QMessageBox.warning(self, "⚠️ Missing Command", "Please enter a command.")
             return
+        try:
+            self.get_result()
+        except ValueError:
+            QMessageBox.warning(self, "Invalid settings", "Check paired quotes and use KEY=VALUE for each variable.")
+            return
         self.accept()
 
-    def get_result(self) -> tuple:
-        """Return (name, config_dict) from the dialog fields."""
-        name = self._name_edit.text().strip()
-        command = self._command_edit.text().strip()
-        args_text = self._args_edit.text().strip()
-        args = args_text.split() if args_text else []
-        env_text = self._env_edit.text().strip()
-        env = {}
-        if env_text:
-            for pair in env_text.split():
-                if "=" in pair:
-                    k, v = pair.split("=", 1)
-                    env[k] = v
+    @staticmethod
+    def _words(text):
+        lexer = shlex.shlex(text, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = lexer.escape = ""
+        return list(lexer)
 
-        cfg = {"transport": "stdio", "command": command, "args": args}
+    def get_result(self) -> tuple:
+        name = self._name_edit.text().strip()
+        cfg = {"transport": "stdio", "command": self._command_edit.text().strip(),
+               "args": self._words(self._args_edit.text())}
+        env = {}
+        for pair in self._words(self._env_edit.text()):
+            key, separator, value = pair.partition("=")
+            if not separator or not key or key in env:
+                raise ValueError("Invalid environment variable")
+            env[key] = value
         if env:
             cfg["env"] = env
         return name, cfg
