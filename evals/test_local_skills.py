@@ -74,14 +74,21 @@ def test_local_skill_instructions_and_reference_are_used(
     assert all(name == 'kettle-care' for name, _ in loaded)
 
 
-@pytest.mark.parametrize('spoken_output', [False, True])
-def test_bundled_meeting_brief(monkeypatch, record_property, spoken_output):
+@pytest.fixture
+def self_contained_request(monkeypatch):
     from jarvis.tools.builtin.document_search import DocumentSearchTool
+    from jarvis.tools.builtin.web_search import WebSearchTool
 
     def unexpected_search(*args, **kwargs):
-        pytest.fail('All meeting notes are in the request. No document search is needed.')
+        pytest.fail('This skill has everything it needs. No web or document search is needed.')
 
-    monkeypatch.setattr(DocumentSearchTool, 'run', unexpected_search)
+    for tool in (DocumentSearchTool, WebSearchTool):
+        monkeypatch.setattr(tool, 'run', unexpected_search)
+
+
+@pytest.mark.usefixtures('self_contained_request')
+@pytest.mark.parametrize('spoken_output', [False, True])
+def test_bundled_meeting_brief(monkeypatch, record_property, spoken_output):
     cfg = replace(isolated_voice_settings(), skills_enabled=True, skills_paths=[],
                   installed_skills={'bundled:meeting-brief': True}, planner_enabled=False,
                   tool_result_digest_enabled=False, mcps={}, location_enabled=False)
@@ -108,7 +115,9 @@ def test_bundled_meeting_brief(monkeypatch, record_property, spoken_output):
     assert all(term in reply.lower() for term in ('friday', 'sam', 'demo', 'venue')), reply
 
 
-def test_travel_example_as_registered_package(monkeypatch, record_property):
+@pytest.mark.usefixtures('self_contained_request')
+@pytest.mark.parametrize('spoken_output', [True, False])
+def test_travel_example_as_registered_package(monkeypatch, record_property, spoken_output):
     from pathlib import Path
 
     plugin = Path(__file__).resolve().parents[1] / 'examples/plugins/travel'
@@ -129,7 +138,7 @@ def test_travel_example_as_registered_package(monkeypatch, record_property):
     try:
         reply = engine.run_reply_engine(
             db, cfg, None, 'Use the packing-list skill to help me pack for a rainy weekend '
-            'walking trip in Wales.', DialogueMemory(), language='en', spoken_output=True)
+            'walking trip in Wales.', DialogueMemory(), language='en', spoken_output=spoken_output)
     finally:
         db.close()
     record_property('reply', reply)

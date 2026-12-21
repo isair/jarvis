@@ -314,6 +314,8 @@ The `skills_enabled` switch defaults to false. `skills_paths` lists libraries.
 `installed_skills` maps each absolute package directory or bundled identifier
 (such as `bundled:meeting-brief`) to an enabled boolean. Skills provide
 instructions to the configured model without granting extra permissions.
+They can influence how the model uses enabled tools. For example, the model
+may send a query to web search. Disable web search for private requests.
 
 ## Local plugins
 

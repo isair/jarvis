@@ -148,7 +148,8 @@ bundled meeting brief or choose **Install SKILL.md** for a local package.
 Save and restart Jarvis. [Uninstall keeps your files](docs/CONFIGURATION.md#skills). Only add instructions you trust. Search matches names and
 description words; it does not translate between languages. Large instructions
 need smaller reference files (12 KiB per file, 16 KiB loaded per reply). Skills
-do not run scripts automatically or grant extra tool permissions.
+do not run scripts automatically or grant extra tool permissions. Their
+instructions can influence which enabled tools Jarvis uses, including web search.
 
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
