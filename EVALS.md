@@ -48,6 +48,8 @@ report above; a targeted local run does not refresh the full report.
 | `gemma4:e2b` | Quick responses, lower RAM usage | May struggle with complex reasoning |
 | `gpt-oss:20b` | Best accuracy, complex tasks | Slower, requires more RAM |
 
+To compare spoken-reply latency on your machine, run the [Piper performance benchmark](tests/performance/README.md#spoken-reply-latency) for each local model with the same voice. Its timings cover the accepted-text-to-playback-buffer interval.
+
 ---
 
 ## 🤖 Agent behaviour
