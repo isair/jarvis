@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -450,7 +451,7 @@ class SettingsWindow(QDialog):
         self._widgets: Dict[str, Any] = {}  # key -> widget
         self._config_path = get_config_path()
         opened = _load_json(self._config_path)
-        self._saved_permissions = self._permissions(opened)
+        self._saved_config = deepcopy(opened)
         self._reset_requested = False
         self._defaults = get_default_config()
         self._merged = {**self._defaults, **opened}
@@ -975,12 +976,15 @@ class SettingsWindow(QDialog):
 
     # -- Actions ------------------------------------------------------------
 
-    @staticmethod
-    def _permissions(config: dict) -> str:
-        # JSON keeps true distinct from 1 when comparing explicit opt-ins.
-        keys = ("mcps", "installed_plugins", "installed_skills", "skills_enabled", "skills_paths",
-                "localdive_path", "document_search_enabled", "document_search_paths", "background_tasks_enabled")
-        return json.dumps({key: config[key] for key in keys if key in config}, sort_keys=True)
+    def _save_snapshot(self, config: dict) -> str:
+        """Compare only values this save can replace. Reset replaces the whole file."""
+        if not self._reset_requested:
+            # A migration may write an existing default while the form is open.
+            keys = {fm.key for fm in FIELD_METADATA}
+            keys.update(("mcps", "installed_plugins", "installed_skills"))
+            config = {key: config.get(key, self._defaults.get(key)) for key in keys}
+        # JSON distinguishes explicit boolean grants from numeric values.
+        return json.dumps(config, sort_keys=True)
 
     def _on_save(self) -> None:
         """Collect values from widgets and save to config.json."""
@@ -991,11 +995,10 @@ class SettingsWindow(QDialog):
             QMessageBox.warning(self, "Unable to save", "Check your settings file and try again.")
             return
 
-        # A second editor may have revoked permissions while this window was open.
-        if self._permissions(config) != self._saved_permissions:
-            debug_log("Permission settings changed on disk", "settings")
+        if self._save_snapshot(config) != self._save_snapshot(self._saved_config):
+            debug_log("Settings changed on disk before save", "settings")
             QMessageBox.warning(self, "Settings changed",
-                                "Permissions changed outside this window. Reopen Settings to review them.")
+                                "Another editor changed your settings. Reopen Settings and try again.")
             return
         if self._reset_requested:
             config = {}
@@ -1027,7 +1030,7 @@ class SettingsWindow(QDialog):
             config.pop("mcps", None)
 
         if _save_json(self._config_path, config):
-            self._saved_permissions = self._permissions(config)
+            self._saved_config = deepcopy(config)
             self._reset_requested = False
             debug_log(f"settings saved to {self._config_path}", "settings")
             QMessageBox.information(

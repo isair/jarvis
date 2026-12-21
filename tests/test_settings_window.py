@@ -378,6 +378,59 @@ class TestConfigSaveLogic:
             **initial, "tts_enabled": enabled, "ollama_chat_model": model,
         }
 
+    @pytest.mark.parametrize("initial, revised", [
+        ({"llm_api_key": "retired-test-key"}, {}),
+        ({"embedding_api_key": "retired-test-key"}, {}),
+        ({"brave_search_api_key": "retired-test-key"}, {}),
+        ({"embedding_base_url": "http://localhost:9123"}, {"embedding_base_url": "http://localhost:9124"}),
+        ({"web_search_enabled": True}, {"web_search_enabled": False}),
+        ({"mcps": {"test": {"command": "example"}}}, {}),
+    ])
+    def test_unrelated_edit_cannot_restore_replaced_settings(
+        self, settings_config_path, monkeypatch, initial, revised
+    ):
+        from desktop_app import settings_window as sw
+
+        path = settings_config_path
+        path.write_text(json.dumps(initial), encoding="utf-8")
+        stale = sw.SettingsWindow()
+        assert stale._config_path == path
+        stale._widgets["tts_enabled"].toggle()
+        path.write_text(json.dumps(revised), encoding="utf-8")
+        before = path.read_bytes()
+        warnings = []
+        monkeypatch.setattr(sw.QMessageBox, "warning", lambda _, title, text: warnings.append(text))
+        stale._on_save()
+        assert path.read_bytes() == before
+        assert warnings and all("retired-test-key" not in text for text in warnings)
+        assert stale.result() != sw.QDialog.DialogCode.Accepted
+
+    def test_unmanaged_updates_survive_an_ordinary_save(self, settings_config_path):
+        from desktop_app import settings_window as sw
+
+        path = settings_config_path
+        window = sw.SettingsWindow()
+        assert window._config_path == path
+        enabled = not get_default_config()["tts_enabled"]
+        window._widgets["tts_enabled"].setChecked(enabled)
+        path.write_text('{"future_option": 42}', encoding="utf-8")
+        window._on_save()
+        assert json.loads(path.read_text(encoding="utf-8")) == {"future_option": 42, "tts_enabled": enabled}
+
+    def test_reset_cannot_erase_new_settings(self, settings_config_path, monkeypatch):
+        from desktop_app import settings_window as sw
+
+        path = settings_config_path
+        window = sw.SettingsWindow()
+        assert window._config_path == path
+        monkeypatch.setattr(sw.QMessageBox, "question", lambda *args: sw.QMessageBox.StandardButton.Yes)
+        monkeypatch.setattr(sw.QMessageBox, "warning", lambda *args: None)
+        window._on_reset()
+        path.write_text('{"future_option": 42}', encoding="utf-8")
+        window._on_save()
+        assert json.loads(path.read_text(encoding="utf-8")) == {"future_option": 42}
+        assert window.result() != sw.QDialog.DialogCode.Accepted
+
     def test_removing_last_mcp_is_staged_until_save(self, settings_config_path, monkeypatch):
         from desktop_app import settings_window as sw
 
