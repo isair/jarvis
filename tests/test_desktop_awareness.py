@@ -109,6 +109,20 @@ def test_only_an_exact_model_decision_allows_observation(settings, io, monkeypat
     assert not io[0] and not io[1]
 
 
+@pytest.mark.parametrize('response', [
+    {'message': {'content': '{"route":"other","route":"inspect"}'}},
+    {'message': {'content': '{"route":"inspect","route":"inspect"}'}},
+    {'message': {'content': '{"route":"inspect"}'}, 'done': False},
+    {'message': {'content': '{"route":"inspect"}'}, 'done_reason': 'length'},
+    {'choices': [{'message': {'content': '{"route":"inspect"}'}, 'finish_reason': 'length'}]},
+])
+def test_ambiguous_or_incomplete_decision_never_reads_the_window(settings, io, monkeypatch, response):
+    from jarvis.reply.desktop_awareness import try_desktop_reply
+    monkeypatch.setattr(OllamaBackend, 'chat', lambda *a, **kw: response)
+    assert try_desktop_reply(settings, 'What is the weather?', 'voice') is None
+    assert not io[0] and not io[1]
+
+
 def test_an_action_is_refused_without_observation(settings, io, monkeypatch):
     monkeypatch.setattr(OllamaBackend, 'chat', lambda *a, **kw: {'message': {'content': '{"route":"operate_ui"}'}})
     assert 'cannot' in ask(settings, 'Please click Save for me.')
@@ -320,3 +334,101 @@ def test_missing_requested_state_cannot_be_guessed(settings, io, monkeypatch, ro
     io[2]['controls'] = [control('Example', role, focused=True, **{flag: False})]
     try_desktop_reply(settings, 'Jarvis, describe the current state', 'voice')
     assert json.loads(io[1][0][1])['controls'][0][flag] is False
+
+
+@pytest.mark.parametrize('when', ['classification', 'capture'])
+def test_shutdown_stops_desktop_work(settings, io, monkeypatch, when):
+    from threading import Lock
+    from jarvis import daemon
+    monkeypatch.setattr(daemon, '_global_cfg', settings)
+    monkeypatch.setattr(daemon, '_global_db', object())
+    monkeypatch.setattr(daemon, '_global_dialogue_memory', object())
+    monkeypatch.setattr(daemon, '_global_stop_requested', False)
+    monkeypatch.setattr(daemon, '_chat_query_lock', Lock())
+    if when == 'classification':
+        def classify(*a, **kw):
+            daemon.request_stop()
+            return {'message': {'content': '{"route":"inspect"}'}}
+        monkeypatch.setattr(OllamaBackend, 'chat', classify)
+    else:
+        def capture(*a, **kw):
+            daemon.request_stop()
+            return {'structuredContent': io[2]}
+        monkeypatch.setattr(MCPClient, 'invoke_tool', capture)
+    done = Event()
+    replies = []
+
+    def complete(value):
+        replies.append(value)
+        done.set()
+
+    daemon.submit_text_query('Is Save available?', on_complete=complete)
+    assert done.wait(6)
+    assert not io[0] and not io[1]
+    assert replies == [None]
+
+
+def test_pause_during_voice_classification_prevents_observation(settings, io, monkeypatch):
+    from jarvis import daemon
+    from jarvis.listening import listener
+    from jarvis.memory.conversation import DialogueMemory
+    monkeypatch.setattr(daemon, '_global_stop_requested', False)
+    monkeypatch.setattr(listener, 'create_intent_judge', lambda cfg: None)
+    voice = listener.VoiceListener(None, settings, None, DialogueMemory())
+    voice._start_thinking_tune = lambda: None
+    voice._stop_thinking_tune = lambda: None
+    paused = Event()
+
+    def classify(*a, **kw):
+        voice.stop()
+        paused.set()
+        return {'message': {'content': '{"route":"inspect"}'}}
+
+    monkeypatch.setattr(OllamaBackend, 'chat', classify)
+    try:
+        voice._dispatch_query('Jarvis, is Save available?', language='en', generation=voice._capture_generation)
+        assert paused.is_set()
+        assert not io[0] and not io[1]
+    finally:
+        voice.stop()
+
+
+@pytest.mark.parametrize('ipc', [False, True])
+def test_desktop_turn_does_not_shift_chat_rewind(settings, io, monkeypatch, qapp, ipc):
+    from threading import Lock
+    from PyQt6.QtWidgets import QPushButton
+    from desktop_app.chat_window import ChatWindow
+    from jarvis import daemon
+    from jarvis.memory.conversation import DialogueMemory
+    history = DialogueMemory()
+    monkeypatch.setattr(daemon, '_global_cfg', settings)
+    monkeypatch.setattr(daemon, '_global_db', object())
+    monkeypatch.setattr(daemon, '_global_dialogue_memory', history)
+    monkeypatch.setattr(daemon, '_global_stop_requested', False)
+    monkeypatch.setattr(daemon, '_chat_query_lock', Lock())
+    events = []
+    monkeypatch.setattr(daemon, '_emit_chat_event', lambda kind, data: events.append(
+        daemon.CHAT_IPC_PREFIX + json.dumps({'type': kind, 'data': data})))
+    window = ChatWindow(submit_fn=(lambda text: daemon.submit_text_query(text, use_ipc=True)) if ipc else None)
+    try:
+        window.input_widget.setPlainText('Is Save available?')
+        window._send()
+        assert daemon.wait_for_chat_worker(timeout_sec=6)
+        for line in events:
+            assert window.process_ipc_line(line)
+        qapp.processEvents()
+        assert window._messages[-1]['text'] == 'Save is disabled.'
+        assert not history.get_recent_messages()
+        for text in ('first', 'second'):
+            history.add_message('user', text)
+            window._append_user(text)
+        buttons = [b for b in window.transcript_widget.findChildren(QPushButton)
+                   if b.objectName().startswith('rewind_')]
+        assert [b.objectName() for b in buttons] == ['rewind_1', 'rewind_2']
+        submitted = []
+        window._submit_fn = submitted.append
+        buttons[-1].click()
+        assert submitted == ['second']
+        assert [m['content'] for m in history.get_recent_messages()] == ['first']
+    finally:
+        window.close()

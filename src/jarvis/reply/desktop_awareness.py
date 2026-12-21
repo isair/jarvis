@@ -3,9 +3,11 @@
 import json
 import os
 from threading import Event
+from typing import Callable
 
 from ..debug import debug_log
 from ..llm import Tier, extract_text_from_response, get_llm_backend, http, resolve_model
+from ..llm.backend import response_is_incomplete
 from ..tools.external.localdive import reports_state, visible_controls
 from ..utils.redact import redact
 
@@ -62,27 +64,34 @@ def _route(backend, model, question: str, timeout: float) -> str:
                 timeout_sec=timeout, thinking=False,
                 extra_options={"response_schema": _ROUTE_SCHEMA, "max_tokens": 24, "temperature": 0.0},
             )
-        if not response:
+        if not response or response_is_incomplete(response):
             return 'other'
-        decision = json.loads(extract_text_from_response(response))
+        # Keep all fields, including duplicates. A JSON array cannot match a tuple.
+        decision = json.loads(extract_text_from_response(response), object_pairs_hook=tuple)
     except Exception as exc:
         debug_log(f'Desktop classification unavailable ({type(exc).__name__})', 'desktop')
         return 'other'
     for route in ('inspect', *_STATE_REQUESTS):
-        if decision == {"route": route}:
+        if decision == (("route", route),):
             return route
-    if decision == {"route": "operate_ui"}:
+    if decision == (("route", "operate_ui"),):
         return 'action'
     return 'other'
 
 
 def try_desktop_reply(cfg, text: str, source: str | None, cancel_event=None,
-                      spoken: bool = False) -> str | None:
+                      spoken: bool = False, *, active: Callable[[], bool] | None = None,
+                      on_display_only: Callable[[], None] | None = None) -> str | None:
     """Return None to continue ordinary conversation without observing the desktop."""
     path = getattr(cfg, 'localdive_path', '')
     if source not in ('voice', 'chat') or not path or not os.path.isabs(path):
         return None
-    if not text.strip() or len(text) > 1000 or (cancel_event and cancel_event.is_set()):
+    cancelled = cancel_event or Event()
+
+    def stopped():
+        return cancelled.is_set() or (active is not None and not active())
+
+    if not text.strip() or len(text) > 1000 or stopped():
         return None
     backend = get_llm_backend(cfg)
     model = resolve_model(cfg, Tier.CHAT)
@@ -95,13 +104,16 @@ def try_desktop_reply(cfg, text: str, source: str | None, cancel_event=None,
     route = _route(backend, fast_model, question, min(8, cfg.llm_tools_timeout_sec))
     if route == 'other':
         return None
+    if on_display_only is not None:
+        on_display_only()
+    if stopped():
+        return None
     if route == 'action':
         return 'I can describe the controls in the front window, but I cannot operate them.'
-    cancelled = cancel_event or Event()
     # Text chat owns focus on submit. Give the user time to bring the target forward.
     if source == 'chat' and cancelled.wait(3):
         return None
-    if cancelled.is_set():
+    if stopped():
         return None
     try:
         debug_log('Reading visible controls for an explicit desktop question', 'desktop')
@@ -109,7 +121,7 @@ def try_desktop_reply(cfg, text: str, source: str | None, cancel_event=None,
     except Exception as exc:
         debug_log(f'Localdive unavailable ({type(exc).__name__})', 'desktop')
         return 'I could not read the window. Check the Localdive path and accessibility permissions.'
-    if cancelled.is_set():
+    if stopped():
         return None
     if not controls:
         return 'Localdive found no readable controls. Check the front window and accessibility permissions.'
@@ -124,10 +136,12 @@ def try_desktop_reply(cfg, text: str, source: str | None, cancel_event=None,
     prompt = _PROMPT + (' Reply in English for speech.' if english_speech else " Reply in the question's language.")
     data = json.dumps({'question': question, 'controls': controls,
                        'partial': partial}, ensure_ascii=False)
+    if stopped():
+        return None
     with http.local_only():
         answer = backend.direct(model, prompt, data, timeout_sec=min(30, cfg.llm_chat_timeout_sec),
                                 thinking=False, temperature=0.0, max_tokens=256)
-    if cancelled.is_set():
+    if stopped():
         return None
     if not answer or not answer.strip():
         return 'I could not interpret the controls with the local model.'

@@ -78,7 +78,7 @@ For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/B
 - **[Local plugins](docs/CONFIGURATION.md#local-plugins).** Install a folder of skills in Settings and review each optional MCP server separately. To remove a server, select **Revoke access**, save and restart Jarvis.
 - **Experimental local skills.** Reuse instructions from local `SKILL.md` packages in voice and text chat. Install one package, choose a bundled skill or add a library folder.
 - **Dictate into other apps.** Hold a hotkey, speak, then release to paste locally transcribed text. See the [platform limitations](#known-limitations) first.
-- **Type when you need to.** The companion chat shares your voice conversation and memory. Text replies are silent, and you can rewind a sent message to regenerate from that point.
+- **Type when you need to.** The companion chat shares your voice conversation and memory. Text replies are silent, and you can rewind a message in shared memory to regenerate from that point.
 - **Optional background work.** Enable Background Tasks in Settings to queue work locally, follow results and cancel requests. Off by default.
 
 ### Bring Jarvis into the discussion

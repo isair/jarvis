@@ -323,7 +323,7 @@ def _notify_chat(event_type: str, data, *, callbacks: dict, use_ipc: bool) -> No
     """Dispatch a chat event to per-call callbacks and/or the IPC stream.
 
     ``callbacks`` is the dict of caller-supplied callables (``on_start`` etc.),
-    not a module global. ``busy`` takes no argument; all others take ``data``.
+    not a module global. ``busy`` and ``display_only`` take no argument, all others take ``data``.
     """
     callback_map = {
         "start": "on_start",
@@ -331,13 +331,14 @@ def _notify_chat(event_type: str, data, *, callbacks: dict, use_ipc: bool) -> No
         "tool": "on_tool_call",
         "complete": "on_complete",
         "busy": "on_busy",
+        "display_only": "on_display_only",
     }
     callback_name = callback_map.get(event_type)
     if callbacks and callback_name:
         cb = callbacks.get(callback_name)
         if cb is not None:
             try:
-                if event_type == "busy":
+                if event_type in ("busy", "display_only"):
                     cb()
                 else:
                     cb(data)
@@ -386,6 +387,7 @@ def submit_text_query(
     on_tool_call=None,
     on_complete=None,
     on_busy=None,
+    on_display_only=None,
     use_ipc: bool = False,
 ) -> None:
     """Submit a text query to the reply engine (fire-and-forget).
@@ -409,6 +411,7 @@ def submit_text_query(
         "on_tool_call": on_tool_call,
         "on_complete": on_complete,
         "on_busy": on_busy,
+        "on_display_only": on_display_only,
     }
 
     dm = _global_dialogue_memory
@@ -469,6 +472,8 @@ def submit_text_query(
                 quiet=True,
                 cancel_event=cancel_event,
                 desktop_source="chat",
+                desktop_active=lambda: not is_stop_requested(),
+                on_display_only=lambda: _notify_chat("display_only", None, callbacks=callbacks, use_ipc=use_ipc),
             )
             if cancel_event.is_set():
                 debug_log("chat query cancelled, dropping reply", "chat")

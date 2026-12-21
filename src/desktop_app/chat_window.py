@@ -10,7 +10,7 @@ session. Daemon callback signals are marshalled onto the Qt main thread via
 
 There is exactly one conversation, like a text-message thread with a single
 contact: no session list, no new-session button, nothing written to disk.
-Every sent message carries a subtle rewind button that rolls the
+Each stored user message carries a rewind button that rolls the
 conversation back to that message and regenerates a fresh reply.
 """
 
@@ -163,6 +163,7 @@ class ChatSignals(QObject):
     started = pyqtSignal(str)
     completed = pyqtSignal(object)  # Optional[str]
     busy = pyqtSignal()
+    display_only = pyqtSignal()
 
 
 class ChatIpcSignals(QObject):
@@ -344,10 +345,8 @@ class ChatWindow(QMainWindow):
     rewind line. In bundled mode the window calls the daemon directly.
 
     There is a single conversation, displayed like an SMS thread: no session
-    list, no new-session button. The transcript maps 1:1 to the daemon's
-    shared dialogue memory, so the voice path sees the same turns. Every
-    sent message carries a subtle rewind button that truncates the
-    conversation to before that message and regenerates a fresh reply.
+    list, no new-session button. Only stored messages participate in
+    rewind. Desktop questions and answers stay in the visible transcript.
     """
 
     def __init__(
@@ -393,6 +392,7 @@ class ChatWindow(QMainWindow):
         self.signals.started.connect(self._on_start)
         self.signals.completed.connect(self._on_complete)
         self.signals.busy.connect(self._on_busy)
+        self.signals.display_only.connect(self._on_display_only)
 
         # --- Layout -----------------------------------------------------
         central = PhoneShell()
@@ -585,6 +585,7 @@ class ChatWindow(QMainWindow):
                 on_start=self.signals.started.emit,
                 on_complete=self.signals.completed.emit,
                 on_busy=self.signals.busy.emit,
+                on_display_only=self.signals.display_only.emit,
             )
 
     def _stop(self) -> None:
@@ -655,6 +656,7 @@ class ChatWindow(QMainWindow):
                 on_start=self.signals.started.emit,
                 on_complete=self.signals.completed.emit,
                 on_busy=self.signals.busy.emit,
+                on_display_only=self.signals.display_only.emit,
             )
 
     def set_daemon_available(self, available: bool) -> None:
@@ -699,6 +701,12 @@ class ChatWindow(QMainWindow):
         if reply:
             self._append_assistant(reply)
 
+    def _on_display_only(self) -> None:
+        """A desktop question has no corresponding user turn in daemon memory."""
+        if self._messages and self._messages[-1]["kind"] == "user":
+            self._messages[-1]["user_index"] = None
+            self._render_transcript(self._messages)
+
     def _on_busy(self) -> None:
         self._set_thinking(False)
         self._append_system("Jarvis is busy with another query already.")
@@ -729,6 +737,8 @@ class ChatWindow(QMainWindow):
             self.signals.started.emit(str(data) if data is not None else "")
         elif kind == "complete":
             self.signals.completed.emit(data)
+        elif kind == "display_only":
+            self.signals.display_only.emit()
         elif kind == "busy":
             self.signals.busy.emit()
         return True
@@ -737,7 +747,7 @@ class ChatWindow(QMainWindow):
 
     def _append_user(self, text: str) -> None:
         user_index = 1 + sum(
-            1 for m in self._messages if m.get("kind") == "user"
+            1 for m in self._messages if m.get("user_index") is not None
         )
         self._append_message("user", text, user_index=user_index)
 
@@ -822,26 +832,22 @@ class ChatWindow(QMainWindow):
                 alignment=Qt.AlignmentFlag.AlignRight,
             )
             if kind == "user":
-                # SMS puts the sender's messages on the right; the rewind
-                # affordance sits quietly to the left of the bubble.
-                rewind_btn = QPushButton("⟲")
-                rewind_btn.setObjectName(f"rewind_{m.get('user_index')}")
-                rewind_btn.setToolTip("Rewind to this message and regenerate")
-                rewind_btn.setStyleSheet(_REWIND_BTN_STYLE)
-                rewind_btn.setFixedSize(26, 26)
-                rewind_btn.setEnabled(
-                    self._daemon_available and not self._query_in_flight
-                )
+                row.addStretch(1)
                 user_index = m.get("user_index")
                 if user_index is not None:
+                    rewind_btn = QPushButton("⟲")
+                    rewind_btn.setObjectName(f"rewind_{m.get('user_index')}")
+                    rewind_btn.setToolTip("Rewind to this message and regenerate")
+                    rewind_btn.setStyleSheet(_REWIND_BTN_STYLE)
+                    rewind_btn.setFixedSize(26, 26)
+                    rewind_btn.setEnabled(
+                        self._daemon_available and not self._query_in_flight
+                    )
                     rewind_btn.clicked.connect(
                         lambda _checked=False, idx=user_index, txt=text:
                         self._rewind_to_user(idx, txt)
                     )
-                row.addStretch(1)
-                row.addWidget(
-                    rewind_btn, alignment=Qt.AlignmentFlag.AlignVCenter
-                )
+                    row.addWidget(rewind_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
                 row.addLayout(column)
             else:
                 row.addLayout(column)
