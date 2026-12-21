@@ -44,35 +44,8 @@ from typing import List, Optional, Sequence, Tuple
 
 from .prompts.tool_arguments import TOOL_ARGUMENT_GUIDANCE
 from ..debug import debug_log
-from ..llm import get_llm_backend, resolve_model, Tier, extract_text_from_response
-
-
-def call_llm_direct(*, cfg, chat_model, system_prompt, user_content,
-                    timeout_sec=10.0, thinking=False, num_ctx=4096,
-                    temperature=None, max_tokens=None, response_schema=None):
-    """Local indirection: route the planner's chat call through the
-    backend configured by ``cfg.llm_provider``.
-
-    Kept module-level so tests can patch this single symbol to intercept
-    every planner LLM call without reaching into the backend ABC.
-    """
-    backend = get_llm_backend(cfg)
-    if response_schema is not None:
-        options = {'response_schema': response_schema, 'num_ctx': num_ctx}
-        if temperature is not None:
-            options['temperature'] = temperature
-        if max_tokens is not None:
-            options['max_tokens'] = max_tokens
-        return extract_text_from_response(backend.chat(
-            chat_model, [{'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': user_content}],
-            timeout_sec=timeout_sec, thinking=thinking, extra_options=options,
-        ))
-    return backend.direct(
-        chat_model, system_prompt, user_content,
-        timeout_sec=timeout_sec, thinking=thinking,
-        num_ctx=num_ctx, temperature=temperature,
-        max_tokens=max_tokens,
-    )
+from ..llm import CHAT_CONTEXT_TOKENS, resolve_model, Tier
+from ..llm.factory import call_llm_direct
 
 
 # Hard cap on plan length. Small models happily emit 10+ step plans that
@@ -265,6 +238,15 @@ _PROMPT_TEMPLATE = (
 )
 
 
+_NO_EXTERNAL_TOOLS_PROMPT = (
+    "There are no external tools. Plan a reply in one or two lines. Line 1 for personal "
+    "requests only: searchMemory topic='<relevant preferences or history>'. Personal requests "
+    "include asking about prior conversations, asking for recommendations based on the user's "
+    "tastes or asking for something they would enjoy. Final line for all requests: Reply to the "
+    "user. For general knowledge, writing or explanations output just the final line."
+)
+
+
 def _build_user_message(
     query: str,
     dialogue_context: str,
@@ -283,6 +265,16 @@ def _build_user_message(
         parts.append(f"DIALOGUE CONTEXT (most recent last):\n{dialogue_context.strip()}")
     else:
         parts.append("DIALOGUE CONTEXT: (empty)")
+    if any(name == "webSearch" for name, _ in tools):
+        parts.append(
+            "Prefer dedicated tools. Use webSearch for general guidance. Search memory only "
+            "when the user asks about their own history, interests or what they might like.\n"
+            "Example first steps by intent:\n"
+            "Personal recommendation → searchMemory topic='user preferences'\n"
+            "Past conversation → searchMemory topic='earlier discussion'\n"
+            "Best time to do something → webSearch query='activity timing'\n"
+            "Greeting → Reply to the user."
+        )
     parts.append(f"USER QUERY: {query.strip()}")
     parts.append("\nEmit the executable plan now, one step per line, no numbering. "
                  "Each external tool step MUST begin with its exact registered name from AVAILABLE TOOLS, "
@@ -494,9 +486,12 @@ def plan_query(
         else getattr(cfg, "planner_timeout_sec", 3.0)
     )
 
-    system_prompt = _PROMPT_TEMPLATE.format(max_steps=MAX_STEPS) + (
-        "\n\nFor names and argument values included in planned steps:\n" + TOOL_ARGUMENT_GUIDANCE
-    )
+    if tools:
+        system_prompt = _PROMPT_TEMPLATE.format(max_steps=MAX_STEPS) + (
+            "\n\nFor names and argument values included in planned steps:\n" + TOOL_ARGUMENT_GUIDANCE
+        )
+    else:
+        system_prompt = _NO_EXTERNAL_TOOLS_PROMPT
     user_content = _build_user_message(query, dialogue_context, tools, transcript_context)
 
     try:
@@ -507,7 +502,7 @@ def plan_query(
             user_content=user_content,
             timeout_sec=effective_timeout,
             thinking=False,
-            num_ctx=8192,
+            num_ctx=CHAT_CONTEXT_TOKENS,
             max_tokens=_PLANNER_TOKEN_BUDGET,
             temperature=0.0,
         )
@@ -592,6 +587,17 @@ def progress_nudge(steps: Sequence[str], tool_results_so_far: int) -> str:
         "\n\n[Plan progress: all tool steps executed. "
         "Synthesise the findings and reply to the user now.]"
     )
+
+
+_WEB_QUERY_GUIDANCE = (
+    "For webSearch, use search_query with a topic heading, "
+    "just two nouns: the subject and the requested property. "
+    "Use noun phrases like 'SUBJECT timing', 'SUBJECT lifespan' or 'SUBJECT location'. "
+    "For example: 'best time to exercise during the day' -> 'exercise timing', "
+    "'how long can whales live' -> 'whale lifespan'. "
+    "Retain full names, dates and constraints even if longer. Use the query language. "
+    "Do not include actions implied by the subject."
+)
 
 
 _STEP_RESOLVER_SYSTEM = (
@@ -1023,6 +1029,7 @@ def resolve_next_tool_call(
         f"NEXT PLANNED STEP: {next_step_text.strip()}\n\n"
         "Emit ONE complete JSON tool call for this step (or `null` for synthesis). "
         "Check required and dependentRequired fields before returning it."
+        + ("\n" + _WEB_QUERY_GUIDANCE if "webSearch" in referenced_names else "")
     )
 
     try:
@@ -1033,7 +1040,7 @@ def resolve_next_tool_call(
             user_content=user_content,
             timeout_sec=effective_timeout,
             thinking=False,
-            num_ctx=8192,
+            num_ctx=CHAT_CONTEXT_TOKENS,
             max_tokens=_PLANNER_TOKEN_BUDGET,
             response_schema=tool_call_output_schema({name: parameter_schemas[name] for name in (referenced_names or allowed_names)}, nullable=True),
         )

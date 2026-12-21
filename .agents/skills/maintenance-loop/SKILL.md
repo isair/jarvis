@@ -1,168 +1,47 @@
 ---
 name: maintenance-loop
-description: >
-  Run or resume Jarvis maintenance across issues and pull requests. Take one
-  user-facing problem at a time from triage through review and authorised delivery.
+description: "Run or resume ongoing maintenance, decide what to ship, clear release blockers, follow up with users and finish contributions."
 ---
 
-# Jarvis maintenance loop
+# Maintenance loop
 
-The primary goal is a high-quality, reliable, coherent Jarvis product. Reaching
-zero open issues and pull requests is secondary. Resolve genuine problems,
-consolidate duplicates and identify unsuitable or superseded work without
-closing valid defects, hiding blockers, weakening assertions or merging
-unqualified features to improve queue counts.
+Prioritise verified user outcomes. A merged fix still needs delivery. Never sacrifice a valid defect, assertion or qualification gate for a shorter queue.
 
-## Resume safely
+## Resume and decide
 
-1. Read `AGENTS.md`, the current conversation and the existing checkpoint.
-   Use paths and scope supplied by the user or automation. If no checkpoint
-   exists, create a durable task artifact outside the source tree and record
-   its location. Keep machine-specific state out of this skill.
-2. Reuse the loop's isolated worktree. Inspect its branch, status and ownership
-   before changing anything. Preserve unfinished work and another session's
-   changes; do not switch or reset their checkout. If no suitable worktree
-   exists, create an isolated one using the available worktree tooling.
-3. Follow the user's active usage policy. Apply a budget or percentage cutoff
-   only when requested. When the user relies on automatic resets, continue
-   across weekly usage thresholds. Do not manually consume reset credits or
-   purchase capacity without authorisation. If ordinary usage actually becomes
-   unavailable, checkpoint and pause the associated heartbeat through the
-   automation tool, then report completed work and what remains.
-4. Refresh live GitHub state and `origin/develop`. Treat checkpoint facts as
-   leads, not evidence of current heads, checks or issue status.
+- Read trusted `AGENTS.md`, the user's current scope and checkpoint. Respect pauses, named items and sequencing. Keep specific requests narrow. Record existing grants and conditions separately for pushes, PR creation, readiness, merging, replies, labels, closures, dispatch and releases. Invocation and silence grant nothing. Keep reviews and unapproved messages private.
+- Reuse an owned isolated worktree after checking status and ownership. Otherwise create one. Preserve other work. Fetch `origin/main` and `origin/develop`. Check live evidence before relying on receipts.
+- At the start of every general pass, after each merge or publication and before stopping, follow [stable delivery](references/release.md). Record what's downloadable, pending user benefit, stable version and date, both SHAs, release decision, first blocker, owner and next action. Never wait for an empty backlog.
+- Paginate issues, discussions, PRs including drafts, failed workflows and pending replies. Refresh changes between items and reconcile a full sweep before claiming the queue is clear. Mark unavailable sources unknown. Urgent incidents and interrupted releases take precedence over scanning.
 
-Use the authority already provided for each action. Send explicitly authorised
-reporter replies directly. Keep code reviews and unapproved replies or closure
-messages private. Merging a PR and publishing a release each require their own
-authorisation.
+## Choose one outcome
 
-## Select one active problem
+Follow explicit selection first. Resume the active item unless blocked or interrupted by higher priority work. Save its resume point.
 
-Follow the user's current selection of work. Otherwise resume the active item
-in the checkpoint. If there is none, prioritise an existing issue or PR that
-can reach its next user-visible outcome. Review,
-repair or finish that work before starting a new change. Group reports of the
-same defect under one active item and reuse the existing fix.
+1. Contain urgent privacy, security, data loss, broken installs or widespread regressions. Keep sensitive reports private. Recover partial publication before another promotion.
+2. Deliver a due batch. Advance its first blocker, including existing platform fixes. Return directly to validation on the new tip.
+3. Complete owed replies and existing fixes. Prioritise fresh evidence, impact and time waiting. Alternate neglected users and contributions when both can advance.
+4. Fix a confirmed core problem or address a measured risk. Rotate across installation, setup, speech, chat, tool accuracy, privacy, resources, docs, dependencies and flaky CI. Check existing ownership and compare under identical conditions. Prefer simplification over speculative work.
 
-Keep one active item and at most one new maintenance PR in flight. Open a draft
-when the active problem needs a change and the path to review and delivery is
-clear. Park unrelated drafts and proposals. When the active item reaches a
-review, approval or evidence gate, finish any remaining authorised work on it.
-Record who or what can unblock it. If the gate cannot be cleared within the
-current scope, leave new drafts on hold. Move to another existing item that
-can advance within that scope. Stop the loop only once the remaining
-authorised work has no actionable next step.
+Group duplicates. Prefer an existing PR. Allow at most one new maintenance PR outstanding, including parked or ready work. Open a draft only for a necessary uncovered change with a delivery path. If the limit blocks critical work, flag it and prepare locally.
 
-## Triage the selected problem
+## Act and follow up
 
-Use [triage](../triage/SKILL.md) for issue and discussion diagnosis. When a
-queue sweep is requested or needed to find the next item, page through the
-open issues and PRs, including drafts and contributions. Use the inventory to
-select work and identify duplicate or superseded proposals. Do a full review
-for the selected PR. Read its description, diff, linked issues, threads,
-attachments and checks, and compare it with current `develop`. Record any
-unavailable evidence and preserve the pins for subsequent review.
+- Use [triage](../triage/SKILL.md). Inspect full reports, attachments and nested replies against stable and develop. Identify who owes a response. Keep partial fixes and valid symptoms open. Verify authorised actions live.
+- Surface decisions immediately. Recommend scoped actions with evidence, conditions and distinct permissions. Include pending decisions. Record requests, ask again only on material change and avoid qualifying unrelated PRs while blocked. Act one decision at a time and refresh the base after each.
+- Wait for actionable checks. Diagnose failures before retrying and disclose narrow runs and flakes. Record each blocker. Advance other existing work unless sequencing prevents it. Revisit cleared gates first. Avoid repeating work behind the same gate.
+- Check recent messages and live outcomes. Send authorised replies directly, thank contributors and verify posts. Follow up on every linked report without duplicates. Private drafts start no reporter clock.
 
-Give the selected reports a clear disposition. Link duplicates to their
-canonical report. Keep valid unresolved symptoms open with the evidence or
-decision needed next. Distinguish a fix waiting on develop from one available
-in a verified release. Apply labels, replies or closures only where authorised.
+## Repair and land
 
-## Resolve the active problem
+- Apply the product-fit gate before investing and before merge. Read matching `spec-*` skills and nested guidance. Follow [probe safety](references/probe-safety.md) before app tests or probes. Prove isolation before broad runs. Never use real user stores or profiles. Physical audio needs explicit manual authorisation outside tests.
+- Begin with a failing behavioural test. Obtain confirmation before changing contracts. Keep failed memory prototypes held. Verify manually and automatically. Use real local evals for accuracy and demonstrate prompt improvement against baseline. Preserve models, budgets and assertions. Follow documentation and delivery rules. Commit before switching items and attach the PR.
+- Run [review-pr](../review-pr/SKILL.md) privately for active and new PRs, using [review-pr-ultra](../review-pr-ultra/SKILL.md) for deeper review. Separate repairs from read-only review and re-review fixes.
+- Verify current develop independently of PR metadata. Require exact reviewed head, tested merge parents and tree, successful applicable checks and full runs, resolved feedback, manual evidence and relevant evals. Check live actor rules. Require separate approval when rules or the user require it. Never bypass protections.
+- Within authority mark ready, refresh checks and both refs immediately before squash-merging to `develop` with an exact-head guard. On drift requalify and recheck grants. Follow `AGENTS.md` for title and closing references. Verify merge, commit body and resulting SHA live. Honour follow-up order and revisit delivery.
 
-Prefer confirmed core failures and useful fixes or simplifications already
-proposed in PRs over optional features. Assess user impact, confidence in the
-reproduction, effort, regression risk and dependencies. Meaningful test
-consolidation and removal of unnecessary code are worthwhile outcomes; fewer
-tests alone is not evidence of improvement.
+## Checkpoint
 
-Apply the **Product vision and scope** gate in `AGENTS.md` before selecting
-implementation or repair work. Record a brief product-fit rationale alongside
-the retained item's disposition: user benefit, fit with the shared voice/chat
-experience, simplest existing alternative and material complexity cost. Reassess
-optional or overlapping proposals before spending effort making them mergeable;
-technical repairability alone does not make a feature worth adding. Keep genuine
-core defects actionable while scope decisions are considered.
+After each outcome or wait update a durable checkpoint outside the tree. Lead with the decision and next action. Include tested refs, evidence links, permissions, owners, active PR, release and reporter status, inventory gaps and probe cleanup. Exclude secrets, user data and raw logs. Check for duplicate effects after interruptions.
 
-When the active problem needs a change:
-
-1. Establish the reproduction and read related `*.spec.md` files. Use TDD for
-   code changes: demonstrate failing observable behaviour before implementing
-   the general solution. Follow the repository's privacy, language and single
-   source of truth requirements.
-2. Before any app tests or probes, read
-   [probe safety](references/probe-safety.md). Qualify isolation before broad
-   runs. Never edit the user's diary, graph, configuration or browser profiles
-   as test data. Keep failed memory prototypes held and their assertions intact.
-3. Implement the smallest complete solution. Update affected specs, technical
-   documentation and `docs/llm_contexts.md` as required by `AGENTS.md`. Keep the
-   README concise and about user outcomes. If the solution changes a specified
-   contract, obtain the required user confirmation before merging; present a
-   concrete reviewable proposal and identify the affected spec.
-4. Run appropriate automated and manual checks. For changes affecting agent
-   accuracy, run relevant real local evals. Prompt changes require an eval
-   demonstrating the baseline and improvement, adding a case first if needed.
-   Never relax assertions, exclude a supported model or confuse a warmup,
-   mocked response or unit pass with live accuracy qualification.
-5. Commit the completed fix before moving to another item. Use a Conventional
-   Commit PR targeting `develop`, keep its title and body accurate, and attach
-   it to the task. Website-only changes use `docs:` or `chore:`.
-
-## Review and merge gate
-
-Run [review-pr](../review-pr/SKILL.md) privately after creating a PR and for
-the active existing PR. Use [review-pr-ultra](../review-pr-ultra/SKILL.md)
-when the change warrants deeper review. Keep the review receipts private.
-
-Merge only within existing user authorisation, after all of these are true:
-
-- The final changeset passes `AGENTS.md`'s product-fit gate. Its user benefit
-  justifies the added complexity; unresolved product-scope questions block
-  feature merges even when technical checks pass.
-- The final exact head SHA has no unresolved review findings and is qualified
-  by appropriate tests, manual checks and relevant live evals.
-- The PR is ready, targets `develop`, and its current head matches the reviewed
-  SHA. Derive expected checks from the applicable workflows and requirements,
-  not just the currently visible rollup. All expected checks and their complete
-  workflow runs have finished successfully.
-- Check the repository's live rules for the authenticated merge actor. When
-  the maintainer authorises an otherwise qualified merge without a separate
-  GitHub approval, verify that the account can use the configured maintainer
-  merge path. Keep exact-head checks, private review and relevant evals as
-  merge gates on that path. A platform restriction that still applies gates
-  that PR.
-- Refresh both PR and base immediately before merging. Qualification covers
-  the current `develop` base. If the head or base changes, reassess, refresh
-  affected tests and review before proceeding. Use an exact-head merge guard.
-
-Verify the resulting merge live. Follow the repository squash-title and issue
-reference conventions. Diagnose failed or flaky checks before retrying.
-Retain the failing runs as evidence.
-
-## Deliver, follow up and checkpoint
-
-Give linked reporters an authorised reply with the latest verified status.
-When a release is imminent and an earlier reply adds little, reply once with
-the verified delivery status. If a valid symptom remains, keep the report open
-and record the next action. For a ready release, check that the develop batch
-fits the authorised release scope, then use the batching and fast-forward
-rules in `AGENTS.md`. Verify the release and referenced issue closures live.
-
-Record the active issue or PR, tested head and develop, check and review
-receipts, reporter follow-up, release status and the next action or gate.
-Preserve ownership and cleanup instructions for running probes. A prepared
-draft and passing tests are intermediate results. Close out the item with
-its verified user outcome or an explicit disposition before choosing the
-next one.
-
-Refresh usage and live state before continuing. Stop when no remaining
-authorised work can advance, the user's usage gate is reached, or the user
-stops or redirects the loop. Report the concrete blocker and what clears it.
-Keep the outcome, outstanding work and scope in the checkpoint.
-
-For scheduled wakes, stay quiet on unchanged or non-actionable state. Notify
-only meaningful progress, completion, failure or a required decision using the
-host's heartbeat format. Do not create a schedule merely because this skill
-was invoked. Preserve the existing schedule and notification preferences when
-updating an authorised automation.
+Report verified delivery or its blocker, linked outcomes, pending decisions and what would change the result. Continue while authorised work can advance. Respect user stops, limits and automatic resets. Never buy capacity or manually spend reset credits. On actual exhaustion checkpoint and pause the associated heartbeat. Preserve schedules and notification preferences. Never create a schedule on invocation. Use the host heartbeat format only for meaningful progress, failures or decisions.

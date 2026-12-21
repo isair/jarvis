@@ -21,7 +21,7 @@ import json
 from .prompts.tool_arguments import TOOL_ARGUMENT_GUIDANCE
 from .tool_identity import pack_identity_evidence
 from ..debug import debug_log
-from ..llm import get_llm_backend, resolve_model, Tier, extract_text_from_response
+from ..llm import CHAT_CONTEXT_TOKENS, get_llm_backend, resolve_model, Tier, extract_text_from_response
 from ..tools.schema import missing_required_arguments, tool_call_output_schema
 from dataclasses import dataclass
 from typing import Optional
@@ -215,7 +215,7 @@ def resolve_uncovered_request(cfg, query: str, results: list, tools: list, *, pr
             response = extract_text_from_response(get_llm_backend(cfg).chat(
                 resolve_model(cfg, Tier.CHAT), list(record_request.messages),
                 timeout_sec=min(20.0, cfg.llm_chat_timeout_sec), thinking=False,
-                extra_options={'num_ctx': 8192, 'temperature': 0.0, 'max_tokens': 512,
+                extra_options={'num_ctx': CHAT_CONTEXT_TOKENS, 'temperature': 0.0, 'max_tokens': 512,
                                'response_schema': record_request.response_schema},
             ))
             resolution = resolve_record_plan(record_request, response)
@@ -243,7 +243,7 @@ def resolve_uncovered_request(cfg, query: str, results: list, tools: list, *, pr
             response = backend.direct(
                 resolve_model(cfg, Tier.CHAT), _COVERAGE_PROMPT, packet,
                 timeout_sec=min(20.0, cfg.llm_chat_timeout_sec), thinking=False,
-                num_ctx=8192, temperature=0.0, max_tokens=512,
+                num_ctx=CHAT_CONTEXT_TOKENS, temperature=0.0, max_tokens=512,
             )
         else:
             response = extract_text_from_response(backend.chat(
@@ -251,7 +251,7 @@ def resolve_uncovered_request(cfg, query: str, results: list, tools: list, *, pr
                     {'role': 'system', 'content': _COVERAGE_PROMPT},
                     {'role': 'user', 'content': packet},
                 ], timeout_sec=min(20.0, cfg.llm_chat_timeout_sec), thinking=False,
-                extra_options={'num_ctx': 8192, 'temperature': 0.0, 'max_tokens': 512,
+                extra_options={'num_ctx': CHAT_CONTEXT_TOKENS, 'temperature': 0.0, 'max_tokens': 512,
                                'response_schema': output_schema},
             ))
         text = (response or '').strip()

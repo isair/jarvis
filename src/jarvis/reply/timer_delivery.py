@@ -4,7 +4,7 @@ import json
 import time
 
 from ..debug import debug_log
-from ..llm import get_llm_backend, resolve_model, Tier, extract_text_from_response
+from ..llm import CHAT_CONTEXT_TOKENS, get_llm_backend, resolve_model, Tier, extract_text_from_response
 from .delivery import render_timer_announcement, _MAX_RENDER_INPUT_BYTES as _PACKET_BYTES
 
 _BINDING_PROMPT = (
@@ -91,7 +91,7 @@ def _structured(cfg, prompt, packet, schema, deadline):
         response = get_llm_backend(cfg).chat(
             resolve_model(cfg, Tier.CHAT), [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': content}],
             timeout_sec=remaining, thinking=False,
-            extra_options={'response_schema': schema, 'num_ctx': 8192, 'max_tokens': 512, 'temperature': 0.0},
+            extra_options={'response_schema': schema, 'num_ctx': CHAT_CONTEXT_TOKENS, 'max_tokens': 512, 'temperature': 0.0},
         )
         text = extract_text_from_response(response)
         result = json.loads(text, object_pairs_hook=_unique_object)

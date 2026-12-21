@@ -178,3 +178,116 @@ listener._run()
     _assert_ok(result)
     assert 'audio processing' in result.stdout.lower()
     assert 'PortAudio' not in result.stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    'import_failure, expected',
+    [
+        ('ModuleNotFoundError("No module named pynput", name="pynput")', 'pynput is not installed'),
+        ('ModuleNotFoundError("Synthetic dependency detail", name="Xlib")', 'keyboard backend'),
+        ('ImportError("Synthetic display detail")', 'keyboard backend'),
+    ],
+)
+def test_dictation_startup_distinguishes_missing_pynput_from_a_broken_backend(import_failure, expected):
+    extra = r'''
+sys.platform = "linux"
+try:
+    m.DictationEngine(lambda: None, lambda: None, lambda: None, history=object())
+except RuntimeError as error:
+    message = str(error)
+    print(message)
+    assert {expected!r} in message, message
+    assert "Synthetic" not in message, message
+    if {expected!r} == "keyboard backend":
+        assert "X11" in message, message
+        assert "not installed" not in message, message
+else:
+    raise AssertionError("Dictation started without a keyboard backend")
+'''.format(expected=expected)
+    result = _run(
+        'jarvis.dictation.dictation_engine', dep='pynput',
+        error=import_failure, attr='pynput_keyboard', extra=extra,
+    )
+    _assert_ok(result)
+
+
+@pytest.fixture
+def linux_desktop_analysis(monkeypatch, tmp_path):
+    import runpy
+    from types import ModuleType
+
+    class AnalysisReached(Exception):
+        pass
+
+    options = {}
+
+    def capture_analysis(*_args, **kwargs):
+        options.update(kwargs)
+        raise AnalysisReached
+
+    hooks = ModuleType('PyInstaller.utils.hooks')
+    hooks.collect_data_files = lambda *_args, **_kwargs: []
+    hooks.collect_submodules = lambda *_args, **_kwargs: []
+    for name in ('PyInstaller', 'PyInstaller.utils', 'piper', 'PyQt6'):
+        monkeypatch.setitem(sys.modules, name, None if name in {'piper', 'PyQt6'} else ModuleType(name))
+    monkeypatch.setitem(sys.modules, hooks.__name__, hooks)
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.delenv('DISPLAY', raising=False)
+    monkeypatch.chdir(tmp_path)
+    installer = tmp_path / 'installer'
+    installer.mkdir()
+    source = ROOT / 'installer' / 'mlx_bundle.py'
+    (installer / source.name).write_bytes(source.read_bytes())
+
+    with pytest.raises(AnalysisReached):
+        runpy.run_path(str(ROOT / 'jarvis_desktop.spec'), init_globals={'Analysis': capture_analysis})
+    return options
+
+
+@pytest.mark.unit
+def test_headless_linux_bundle_supplies_pynput_xorg_backend(linux_desktop_analysis):
+    assert {
+        'pynput._util.xorg',
+        'pynput.keyboard._xorg',
+        'pynput.mouse._xorg',
+    }.issubset(linux_desktop_analysis['hiddenimports'])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    'frozen, bundled, configured, system_library, use_bundle',
+    [
+        pytest.param(True, True, True, None, True, id='bundled-fallback'),
+        pytest.param(True, True, True, 'system-portaudio.so', False, id='system-lookup'),
+        pytest.param(True, True, False, None, False, id='missing-alsa-config'),
+        pytest.param(True, False, True, None, False, id='missing-bundled-library'),
+        pytest.param(False, True, True, None, False, id='source-launch'),
+    ],
+)
+def test_linux_bundle_resolves_portaudio_without_replacing_system_lookup(
+    linux_desktop_analysis, monkeypatch, tmp_path, frozen, bundled, configured,
+    system_library, use_bundle,
+):
+    import ctypes.util
+    import runpy
+
+    bundle = tmp_path / 'bundle'
+    bundle.mkdir()
+    portaudio = bundle / 'libportaudio.so.2'
+    if bundled:
+        portaudio.touch()
+    alsa_config = tmp_path / 'alsa.conf'
+    if configured:
+        alsa_config.touch()
+
+    monkeypatch.setattr(sys, 'frozen', frozen, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(bundle), raising=False)
+    monkeypatch.setenv('ALSA_CONFIG_PATH', str(alsa_config))
+    system_libraries = {'portaudio': system_library, 'asound': 'system-asound.so'}
+    monkeypatch.setattr(ctypes.util, 'find_library', system_libraries.get)
+    for hook in linux_desktop_analysis['runtime_hooks']:
+        runpy.run_path(str(ROOT / hook))
+
+    assert ctypes.util.find_library('portaudio') == (str(portaudio) if use_bundle else system_library)
+    assert ctypes.util.find_library('asound') == 'system-asound.so'

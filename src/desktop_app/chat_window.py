@@ -2,8 +2,7 @@
 💬 Chat Window
 
 A text chat interface for Jarvis, alongside the existing voice path. Voice
-and text share one conversation (the daemon's global dialogue memory). See
-``chat_window.spec.md`` for the full contract.
+and text share one conversation (the daemon's global dialogue memory).
 
 The window is created lazily by the system tray and kept alive for the
 session. Daemon callback signals are marshalled onto the Qt main thread via

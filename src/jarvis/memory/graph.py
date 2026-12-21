@@ -6,7 +6,7 @@ knowledge — anything learned during conversations that it wouldn't already kno
 Three fast-access entry points (recent nodes, top nodes, root node) ensure the
 most relevant knowledge is always reachable without exhaustive search.
 
-See graph.spec.md for the full specification.
+See spec-memory-graph for the full specification.
 """
 
 from __future__ import annotations
@@ -637,7 +637,7 @@ class GraphMemoryStore:
 
         Root and the seeded fixed branches (see ``FIXED_BRANCHES``) are
         non-deletable — the warm profile and extractor routing rely on
-        their stable presence (graph.spec.md §"Fixed Top-Level Branches").
+        their stable presence (spec-memory-graph).
         """
         if node_id == "root" or node_id in FIXED_BRANCH_IDS:
             return False

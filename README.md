@@ -19,9 +19,9 @@ Talk naturally, as if Jarvis were a third person in the room.
 
 Jarvis is built to be part of the conversation. Talk through an idea, discuss plans with a friend, then ask “Jarvis, what do you think?” While listening, it keeps a short, temporary rolling transcript of nearby speech so it can join an ongoing conversation using what was just discussed.
 
-Address Jarvis by name anywhere in a sentence and follow up naturally. Speech recognition, language models and speech synthesis run on hardware you control.
+Address Jarvis by name anywhere in a sentence and follow up naturally. If Jarvis misses a short reply, say its name again. Speech recognition, language models and speech synthesis run on hardware you control.
 
-Your diary and knowledge graph stay on your computer. Speech and chat models run locally when you use a local model server. Sensitive information is redacted before reaching model context or the saved diary. Web search, weather and connected tools use the network for those requests.
+Your diary and knowledge graph stay on your computer. Speech and chat models run locally when you use a local model server. Sensitive information is redacted before reaching model context or the saved diary. Web search, weather and connected tools use the network for those requests. If a search is blocked, Jarvis can check relevant sections of Wikipedia articles for a partial answer.
 
 <p align="center">
   <img src="docs/img/face.png" alt="Jarvis's floating amber face, with no frame or background" width="420">
@@ -39,6 +39,8 @@ Your diary and knowledge graph stay on your computer. Speech and chat models run
 | macOS · Intel | `Jarvis-macOS-x64.zip` | Extract, move to Applications, then right-click → Open |
 | Windows · x64 | `Jarvis-Windows-x64.zip` | Extract, then run `Jarvis.exe` |
 | Linux · x64 | `Jarvis-Linux-x64.tar.gz` | Extract, then run `./Jarvis/Jarvis` |
+
+Linux x64 packages are built on Ubuntu 24.04.
 
 **2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp.
 
@@ -178,9 +180,9 @@ Connect MCP servers for browser automation, Home Assistant, GitHub, databases an
 - 💾 **Whisper cannot allocate memory:** Close other applications or choose a smaller Whisper model in Settings, then restart Jarvis.
 
 <details>
-<summary><strong>No default microphone found</strong></summary>
+<summary><strong>Selected or default microphone unavailable</strong></summary>
 
-Select an available microphone in Jarvis Settings, or set a default recording input in your system Settings, then restart Jarvis. Jarvis keeps the selected input throughout startup and does not choose another microphone automatically when the default is unavailable.
+Device numbers can change when you connect or disconnect a display, headset or dock. If the saved number is missing or belongs to a playback device, Jarvis stops before recording. In Jarvis Settings, choose an available microphone or **System Default** under **Input Device**, then restart Jarvis. Check your system’s default recording input if you use **System Default**.
 
 </details>
 
@@ -215,7 +217,7 @@ Open **Logs** from the tray. The progress card shows transfer details when avail
 <details>
 <summary><strong>Warmup passed, but a request timed out</strong></summary>
 
-Warmup checks model loading with a small probe, not a full request. Voice intent detection has a separate timeout from chat. Check the limit shown in the log and your local server's responsiveness.
+Ollama warmup, voice and chat share a context window with tool and memory helpers to avoid reloading models mid-reply. A short probe can still succeed when a full request times out. Voice intent detection has its own deadline. Check the limit in the log and your local server's response time.
 
 </details>
 

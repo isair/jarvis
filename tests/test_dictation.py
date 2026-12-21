@@ -238,23 +238,26 @@ class TestRecordingStateMachine:
             np.testing.assert_allclose(whisper_audio, 0.2)
             engine._stop_recording(discard=True)
 
-    def test_missing_named_microphone_does_not_use_default_for_dictation(self, capsys):
+    @pytest.mark.parametrize('selected', ['Disconnected Headset', '-1', '0', '2'])
+    def test_unavailable_microphone_does_not_use_default_for_dictation(self, capsys, selected):
         ended = threading.Event()
-        engine = _make_engine(voice_device='Disconnected Headset', on_dictation_end=ended.set)
+        engine = _make_engine(voice_device=selected, on_dictation_end=ended.set)
         engine._recording = True
         engine._session = 1
 
         with patch('jarvis.dictation.dictation_engine.sd') as mock_sd, \
              patch('jarvis.dictation.dictation_engine._play_beep'):
-            mock_sd.query_devices.return_value = [
+            devices = [
+                {'name': 'Speaker', 'max_input_channels': 0},
                 {'name': 'Built-in Microphone', 'max_input_channels': 1},
             ]
+            mock_sd.query_devices.side_effect = lambda device=None: devices if device is None else devices[device]
             engine._begin_recording(1)
             mock_sd.InputStream.assert_not_called()
 
         assert not engine._recording
         assert ended.is_set()
-        assert 'Selected microphone not found' in capsys.readouterr().out
+        assert 'Choose an available input in Settings' in capsys.readouterr().out
 
     def test_dictation_uses_whisper_rate_if_native_rate_is_rejected(self):
         engine = _make_engine(voice_device='1')

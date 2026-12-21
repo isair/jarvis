@@ -103,3 +103,26 @@ def test_corrected_prerequisite_allows_later_distinct_operation(mock_config, db,
                 'Read report.txt, only delete it if reading succeeds.', dialogue_memory)
     assert operations == [('read', 'report.txt'), ('read', './report.txt'), ('delete', './report.txt')]
     assert 'read and deleted' in reply
+
+
+@pytest.mark.parametrize('model', ['gemma4:e2b', 'gpt-oss:20b'])
+@pytest.mark.parametrize('first, retry', [({}, {'location': ''}), ({'location': ' \t'}, {})])
+def test_blank_weather_locations_share_one_forecast_per_reply(
+    mock_config, db, dialogue_memory, model, first, retry,
+):
+    mock_config.llm_chat_model = model
+    forecasts = []
+
+    def outcome(db, cfg, tool_name, tool_args, **kwargs):
+        place = tool_args.get('location', '').strip() or 'Local'
+        forecasts.append(place)
+        return ToolExecutionResult(success=True, reply_text=f'{place}: 15 C')
+
+    answer = {'message': {'content': 'It is 15 C.'}}
+    responses = [_call(first), _call(retry), _call({'location': ' '}),
+                 _call({'location': 'London'}), answer]
+    _run(mock_config, db, dialogue_memory, responses, outcome)
+    assert forecasts == ['Local', 'London']
+
+    _run(mock_config, db, dialogue_memory, [_call({}), answer], outcome)
+    assert forecasts == ['Local', 'London', 'Local']

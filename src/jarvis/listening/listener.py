@@ -6,6 +6,8 @@ Coordinates audio capture, speech recognition, echo detection, and state managem
 
 from __future__ import annotations
 import functools
+import re
+import unicodedata
 import os
 import threading
 import time
@@ -51,6 +53,24 @@ class LowConfidenceEvent:
     confidence: float
     transcript: str
     reason: Literal["low_confidence"] = "low_confidence"
+
+
+def _continues_exchange(heard: str, spoken: str) -> bool:
+    """Conservative cues for a hot-window follow-up when inference fails."""
+    questions = ("?", "？", "؟")
+    if not heard:
+        return False
+    if heard.endswith(questions) or spoken.rstrip().endswith(questions):
+        return True
+    if unicodedata.category(heard[-1]).startswith("P"):
+        return False
+
+    # ASR can omit punctuation. Require a word in common with playback.
+    # Literal echoes are checked separately with combining marks intact.
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"\w+", unicodedata.normalize("NFC", text).casefold()))
+
+    return bool(words(heard) & words(spoken))
 
 
 def is_whisper_hallucination(no_speech_prob: float, threshold: float) -> bool:
@@ -350,7 +370,6 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
 
     Returns ``True`` if a cache directory was found and deleted.
     """
-    import re
     import shutil
 
     # CTranslate2 error format:
@@ -959,7 +978,7 @@ class VoiceListener(threading.Thread):
                 last_tts_text=last_tts_text,
                 last_tts_finish_time=last_tts_finish_time,
                 in_hot_window=could_be_hot_window,
-                current_text=text_lower,
+                current_text=accepted_text if could_be_hot_window else text_lower,
             )
 
             if not self._transcription_is_current(generation):
@@ -978,11 +997,10 @@ class VoiceListener(threading.Thread):
                 reason = self._intent_judge.last_failure_reason or "no segments or unavailable"
                 print(f"  🧠 Intent judge: unavailable ({reason})", flush=True)
                 debug_log(f"intent judge returned None — falling back ({reason})", "voice")
-                # Hot window fallback: if the early echo check already cleared
-                # this text, accept it even without the judge's verdict.
-                if could_be_hot_window:
-                    last_tts_text_fb = (self.echo_detector._last_tts_text or "") if same_tts_context else ""
-                    is_pure_echo = self.echo_detector.is_hot_window_echo(text_lower, last_tts_text_fb)
+                if could_be_hot_window and (
+                    accepted_text != text.strip() or _continues_exchange(accepted_text, last_tts_text)
+                ):
+                    is_pure_echo = self.echo_detector.is_hot_window_echo(text_lower, last_tts_text)
                     if not is_pure_echo:
                         print(f"  🧠 Intent fallback: accepting hot window speech", flush=True)
                         debug_log(f"✅ Hot window fallback (judge unavailable): \"{text_lower}\"", "voice")
@@ -1013,10 +1031,9 @@ class VoiceListener(threading.Thread):
                             debug_log("🔇 Directed echo rejected", "voice")
                             self._stop_thinking_tune()
                             return
-                    wake_word = getattr(self.cfg, "wake_word", "jarvis")
-                    aliases = list(set(getattr(self.cfg, "wake_aliases", [])) | {wake_word})
-                    has_wake_word = self._wake_timestamp is not None or is_wake_word_detected(text_lower, wake_word, aliases)
-                    if could_be_hot_window or has_wake_word:
+                    if self._wake_timestamp is not None or (
+                        could_be_hot_window and intent_judgment.confidence != "low"
+                    ):
                         debug_log(f"✅ Intent judge accepted ({intent_judgment.confidence})", "voice")
                         self.state_manager.cancel_hot_window_activation()
                         self._transcript_buffer.mark_segment_processed(text_lower)
@@ -1025,7 +1042,7 @@ class VoiceListener(threading.Thread):
                         self._start_thinking_tune()
                         print(f"\n✨ Working on it: {self.state_manager.get_pending_query()}")
                         return
-                    debug_log("⚠️ Directed decision ignored without a current wake signal", "voice")
+                    debug_log("Insufficient evidence of address without a wake word", "voice")
 
                 # Engagement timing cannot turn another person's speech into a request.
                 if not intent_judgment.directed and intent_judgment.confidence == "high":
@@ -1291,7 +1308,6 @@ class VoiceListener(threading.Thread):
         Returns:
             True if the text appears to be a hallucination
         """
-        import re
         from collections import Counter
 
         if not text:
@@ -1851,7 +1867,9 @@ class VoiceListener(threading.Thread):
             input_devices = [d for d in devices if d.get('max_input_channels', 0) > 0]
             debug_log(f"PortAudio initialised: {len(input_devices)} input device(s) found", "voice")
             if not input_devices:
-                print("  ❌ No microphone found. Please connect a microphone.", flush=True)
+                print("  ❌ No microphone found.", flush=True)
+                print("     💡 Connect a microphone and check the selected input in Jarvis Settings.",
+                      flush=True)
                 return
         except Exception as e:
             debug_log(f"PortAudio device query failed: {e}", "voice")
