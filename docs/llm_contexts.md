@@ -102,7 +102,9 @@ sends the current redacted request alone to FAST, before ordinary routing.
 Empty requests and requests over 1,000 characters bypass the feature.
 This classification uses a JSON schema, temperature zero, thinking off,
 24 output tokens and the lower of eight seconds and the tool timeout.
-Only an exact inspection decision allows a read. Desktop actions return a
+Only an exact inspection decision allows a read. The same decision distinguishes
+general inspection from questions about tab selection, checked controls
+and combo box expansion. Desktop actions return a
 local refusal. Other decisions and classification failures leave the
 ordinary reply path in control. Chat allows three seconds to change focus.
 Both inference steps use the shared model transport with redirects disabled.
@@ -111,13 +113,18 @@ Both inference steps use the shared model transport with redirects disabled.
 `controls({})` over a dedicated stdio MCP connection, outside the model's
 catalogue. The call timeout is eight seconds after setup. The worker idles out
 after 15 seconds. Flat visible controls retain only redacted labels (120
-characters), selected roles and boolean states, bounded by 48 controls
-and 5,000 encoded bytes. Empty or failed observations return local guidance.
+characters), selected roles and boolean states. Missing or non-boolean
+selection on tabs, checked state on checkboxes, radios and switches, and
+expansion on combo boxes are marked `unknown`. The list is bounded by 48
+controls and 5,000 encoded bytes. Empty or failed observations return local guidance.
+If no control of the relevant type reports the requested state, Jarvis
+answers locally that it cannot tell and skips CHAT.
 
 [Desktop reply](../src/jarvis/reply/desktop_awareness.py) sends the redacted
 question, list and partial flag as untrusted JSON to one
-direct CHAT call. The prompt restricts answers to descriptions and observes
-English speech requirements for Piper and Chatterbox. Thinking is off,
+direct CHAT call. The prompt restricts answers to descriptions and treats
+missing states as unknown. Keyboard focus and availability do not establish
+selection or check marks. Piper and Chatterbox use English speech. Thinking is off,
 temperature is zero, output is capped at 256 tokens and the timeout is
 the lower of 30 seconds and the configured chat timeout. The shared Ollama
 window applies. Redirects are refused. The reply (up to 1,200 characters)

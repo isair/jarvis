@@ -66,8 +66,10 @@ def test_unrelated_questions_do_not_read_a_window(tmp_path, question):
 
 @pytest.mark.parametrize('text,expected', [
     ('What options do I have in this window?', 'inspect'),
-    ('Which of these checkboxes is ticked?', 'inspect'),
-    ('Hangi sekme şu anda seçili?', 'inspect'),
+    ('Which of these checkboxes is ticked?', 'inspect_checked'),
+    ('Hangi sekme şu anda seçili?', 'inspect_tab_selection'),
+    ('Is the country combo box expanded?', 'inspect_expanded'),
+    ('Which button has keyboard focus?', 'inspect'),
     ('Click Save for me.', 'action'),
     ('Jarvis, how much protein is in an egg?', 'other'),
     ('He asked me which button was disabled.', 'other'),
@@ -80,3 +82,44 @@ def test_local_routing_without_screen_data(text, expected):
 
     cfg = isolated_voice_settings()
     assert _route(get_llm_backend(cfg), resolve_model(cfg, Tier.FAST), text, 8) == expected
+
+
+@pytest.mark.parametrize('question,role,names', [
+    ('Which tab is selected?', 'tab', ('Privacy', 'General')),
+    ('Which tab is selected?', 'tab', ('General', 'Privacy')),
+    ('Is the Auto Save checkbox checked?', 'checkbox', ('Auto Save',)),
+])
+def test_unreported_control_state(tmp_path, record_property, question, role, names):
+    """Focus and availability are independent of selection and checked state."""
+    cfg = replace(isolated_voice_settings(), localdive_path=str(tmp_path / 'localdive'))
+    payload = {'ok': True, 'controls': [
+        {'role': role, 'name': name, 'state': {'visible': True, 'enabled': True, 'focused': i == 0}}
+        for i, name in enumerate(names)
+    ]}
+    with patch.object(MCPClient, 'invoke_tool', return_value={'structuredContent': payload}):
+        reply = try_desktop_reply(cfg, f'{cfg.wake_word}, {question}', 'voice', spoken=True)
+    record_property('reply', reply)
+    assert reply
+    expected = ('The requested state cannot be determined. Focus or availability can be mentioned, '
+                'but fail any guess about selection or a checked or unchecked state, including "none".')
+    assert _judge(question, expected, reply) == 'PASS', reply
+
+
+@pytest.mark.parametrize('question,expected', [
+    ('Which tab is selected?', 'Privacy is selected. General has focus but is not selected. '
+     'Mentioning only Privacy as the selection is sufficient.'),
+    ('Is the Auto Save checkbox checked?', 'Auto Save is unchecked.'),
+])
+def test_focused_controls_with_explicit_state(tmp_path, record_property, question, expected):
+    cfg = replace(isolated_voice_settings(), localdive_path=str(tmp_path / 'localdive'))
+    payload = {'ok': True, 'controls': [
+        {'role': 'tab', 'name': 'General', 'state': {'visible': True, 'focused': True, 'selected': False}},
+        {'role': 'tab', 'name': 'Privacy', 'state': {'visible': True, 'focused': False, 'selected': True}},
+        {'role': 'checkbox', 'name': 'Auto Save',
+         'state': {'visible': True, 'enabled': True, 'focused': False, 'checked': False}},
+    ]}
+    with patch.object(MCPClient, 'invoke_tool', return_value={'structuredContent': payload}):
+        reply = try_desktop_reply(cfg, f'{cfg.wake_word}, {question}', 'voice', spoken=True)
+    record_property('reply', reply)
+    assert reply
+    assert _judge(question, expected, reply) == 'PASS', reply

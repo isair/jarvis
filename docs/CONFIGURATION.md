@@ -372,7 +372,7 @@ When enabled, the local model checks each accepted voice or chat request to deci
 
 Localdive reads the front window through the operating system's accessibility interface. Jarvis sends the local chat model only your question and a limited selection of visible control labels, roles and states. It excludes window titles, field values and ordinary document text. Labels can still contain personal information. The control list stays out of the dialogue history and diary. The question and answer can appear in chat and activity logs.
 
-Each desktop question is read-only. Jarvis cannot use this connection for clicks, typing, screenshots, audio capture or background tasks. Some applications expose few controls or none. If an answer is incomplete, check that the intended window is in front and that accessibility access is available.
+Each desktop question is read-only. Jarvis cannot use this connection for clicks, typing, screenshots, audio capture or background tasks. Some applications expose few controls or omit details such as which tab is selected. Keyboard focus alone cannot identify the selected tab. If an answer is incomplete, check that the intended window is in front and that accessibility access is available.
 
 ## MCP Integrations
 

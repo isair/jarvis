@@ -281,3 +281,42 @@ def test_interactive_chat_and_voice_read_fresh_state_without_retaining_labels(se
     assert spoken == ['Reload is available.']
     assert 'Reload' in io[1][-1][1] and 'Save' not in io[1][-1][1]
     assert history.get_recent_messages() == original
+
+
+@pytest.mark.parametrize('role,flag', [
+    ('tab', 'selected'), ('checkbox', 'checked'), ('radio', 'checked'),
+    ('switch', 'checked'), ('combobox', 'expanded'),
+])
+def test_control_state_distinguishes_unknown_from_false(settings, io, role, flag):
+    io[2]['controls'] = [
+        control('First', role, focused=True),
+        control('Second', role, **{flag: False}),
+        control('Third', role, **{flag: True}),
+        control('Fourth', role, **{flag: 'false'}),
+    ]
+    ask(settings, 'Jarvis, describe the controls in the front window')
+    controls = json.loads(io[1][0][1])['controls']
+    assert [c.get(flag) for c in controls] == ['unknown', False, True, 'unknown']
+    assert controls[0]['focused'] is True
+
+
+@pytest.mark.parametrize('route,role,flag', [
+    ('inspect_tab_selection', 'tab', 'selected'),
+    ('inspect_checked', 'switch', 'checked'),
+    ('inspect_expanded', 'combobox', 'expanded'),
+])
+def test_missing_requested_state_cannot_be_guessed(settings, io, monkeypatch, route, role, flag):
+    from jarvis.reply.desktop_awareness import try_desktop_reply
+
+    decision = json.dumps({'route': route})
+    monkeypatch.setattr(OllamaBackend, 'chat', lambda *a, **kw: {'message': {'content': decision}})
+    io[2]['controls'] = [
+        control('Example', role, focused=True),
+        control('Unrelated button', 'button', **{flag: True}),
+    ]
+    reply = try_desktop_reply(settings, 'Jarvis, describe the current state', 'voice')
+    assert reply and 'cannot tell' in reply
+    assert not io[1]
+    io[2]['controls'] = [control('Example', role, focused=True, **{flag: False})]
+    try_desktop_reply(settings, 'Jarvis, describe the current state', 'voice')
+    assert json.loads(io[1][0][1])['controls'][0][flag] is False

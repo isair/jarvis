@@ -8,6 +8,16 @@ from ...utils.redact import redact
 _ROLES = frozenset({'button', 'checkbox', 'radio', 'switch', 'tab', 'menuitem',
                     'link', 'slider', 'combobox'})
 _FLAGS = ('enabled', 'focused', 'checked', 'selected', 'expanded')
+_STATE_BY_ROLE = {
+    'tab': 'selected', 'checkbox': 'checked', 'radio': 'checked',
+    'switch': 'checked', 'combobox': 'expanded',
+}
+
+
+def reports_state(controls: list[dict], flag: str) -> bool:
+    """An unrelated role cannot establish the requested state."""
+    return any(_STATE_BY_ROLE.get(c['role']) == flag and isinstance(c.get(flag), bool)
+               for c in controls)
 
 
 def visible_controls(executable: str) -> tuple[list[dict], bool]:
@@ -42,6 +52,9 @@ def visible_controls(executable: str) -> tuple[list[dict], bool]:
             continue
         control = {'role': role, 'name': redact(name, max_len=120)}
         control.update({key: state[key] for key in _FLAGS if isinstance(state.get(key), bool)})
+        # Accessibility backends can report focus without selection or a check mark.
+        if flag := _STATE_BY_ROLE.get(role):
+            control.setdefault(flag, 'unknown')
         remaining -= len(json.dumps(control, ensure_ascii=False).encode()) + 2
         if remaining < 0 or len(controls) >= 48:
             partial = True
