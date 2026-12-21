@@ -462,6 +462,7 @@ def submit_text_query(
             print(f'⌨️ Typed: "{display_query}"', flush=True)
             _notify_chat("start", display_query, callbacks=callbacks, use_ipc=use_ipc)
             from .reply.engine import run_reply_engine
+            display_only = threading.Event()
             reply = run_reply_engine(
                 db=db,
                 cfg=cfg,
@@ -473,8 +474,12 @@ def submit_text_query(
                 cancel_event=cancel_event,
                 desktop_source="chat",
                 desktop_active=lambda: not is_stop_requested(),
-                on_display_only=lambda: _notify_chat("display_only", None, callbacks=callbacks, use_ipc=use_ipc),
+                on_display_only=display_only.set,
             )
+            # A cancellation before storage returns None. Stop can also arrive
+            # after a stored reply, in which case the rewind position is real.
+            if display_only.is_set() or (reply is None and cancel_event.is_set()):
+                _notify_chat("display_only", None, callbacks=callbacks, use_ipc=use_ipc)
             if cancel_event.is_set():
                 debug_log("chat query cancelled, dropping reply", "chat")
                 reply = None

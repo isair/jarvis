@@ -1046,3 +1046,81 @@ def test_chat_activity_lines_reach_log_without_protocol_duplicates():
     assert _should_emit_as_log('🤖 Jarvis\n')
     assert _should_emit_as_log('  London.\n')
     assert not _should_emit_as_log(CHAT_IPC_PREFIX + '{"type":"complete","data":"London."}\n')
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stored", [False, True])
+def test_cancelled_chat_rewinds_only_stored_turns(qapp, monkeypatch, stored):
+    from threading import Event, Lock
+    from PyQt6.QtWidgets import QPushButton
+    from desktop_app.chat_window import ChatWindow
+    from jarvis import daemon
+    from jarvis.memory.conversation import DialogueMemory
+
+    history = DialogueMemory()
+    monkeypatch.setattr(daemon, "_global_dialogue_memory", history)
+    monkeypatch.setattr(daemon, "_global_stop_requested", False)
+    monkeypatch.setattr(daemon, "_global_cfg", object())
+    monkeypatch.setattr(daemon, "_global_db", object())
+    monkeypatch.setattr(daemon, "_chat_query_lock", Lock())
+    entered, release = Event(), Event()
+
+    def engine(text, cancel_event, **kwargs):
+        if text == "slow":
+            if stored:
+                history.add_message("user", text)
+            entered.set()
+            assert release.wait(5)
+            assert cancel_event.is_set()
+            return "late" if stored else None
+        history.add_message("user", text)
+        return "done"
+
+    monkeypatch.setattr("jarvis.reply.engine.run_reply_engine", engine)
+    window = ChatWindow()
+    try:
+        window.input_widget.setPlainText("slow")
+        window._send()
+        assert entered.wait(3)
+        window._stop()
+        release.set()
+        assert daemon.wait_for_chat_worker(timeout_sec=4)
+        qapp.processEvents()
+        assert "late" not in window.transcript_text()
+        window.input_widget.setPlainText("next")
+        window.send_button.click()
+        assert daemon.wait_for_chat_worker(timeout_sec=4)
+        qapp.processEvents()
+        assert "done" in window.transcript_text()
+        buttons = [b for b in window.transcript_widget.findChildren(QPushButton)
+                   if b.objectName().startswith("rewind_")]
+        assert len(buttons) == (2 if stored else 1)
+        submitted = []
+        window._submit_fn = submitted.append
+        buttons[-1].click()
+        assert submitted == ["next"]
+        assert [m["content"] for m in history.get_recent_messages()] == (["slow"] if stored else [])
+    finally:
+        release.set()
+        window.close()
+
+
+@pytest.mark.unit
+def test_enter_keeps_the_draft_until_chat_completion(qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from desktop_app.chat_window import ChatWindow
+
+    submitted = []
+    window = ChatWindow(submit_fn=submitted.append, cancel_fn=lambda: None)
+    window.input_widget.setPlainText("slow")
+    window._send()
+    window.input_widget.setPlainText("next")
+    QTest.keyClick(window.input_widget, Qt.Key.Key_Return)
+    window._stop()
+    QTest.keyClick(window.input_widget, Qt.Key.Key_Return)
+    assert submitted == ["slow"]
+    window._on_complete(None)
+    QTest.keyClick(window.input_widget, Qt.Key.Key_Return)
+    assert submitted == ["slow", "next"]
+    window.close()

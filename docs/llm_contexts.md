@@ -65,8 +65,7 @@ results are checked before conversation-cache publication. Cache misses recheck
 cancellation before starting routing/extraction inference. In-flight calls
 finish under their existing deadlines; no new timeout, model or prompt is
 introduced. Tool dispatch forwards the event into cooperative tool contexts, including
-bounded document refresh and ranking. Voice and text chat do not supply this
-task event.
+bounded document refresh and ranking. Text chat owns a separate event for the Stop button. Voice uses capture generation checks.
 
 **Shutdown admission and ownership.** Text submissions recheck shutdown after
 acquiring the shared query lock. Already admitted requests retain their
@@ -112,7 +111,9 @@ Both inference steps use the shared model transport with redirects disabled.
 Before reading controls and before sending them to CHAT, Jarvis rechecks
 daemon shutdown, voice capture validity or chat cancellation as applicable.
 A desktop question emits a display-only chat event. The visible exchange
-has no entry in dialogue memory and takes no rewind position.
+has no entry in dialogue memory and takes no rewind position. The same
+applies to text requests cancelled before storage. If Stop arrives after
+storage, chat suppresses the reply but retains the stored rewind position.
 
 [Localdive](../src/jarvis/tools/external/localdive.py) requests only
 `controls({})` over a dedicated stdio MCP connection, outside the model's

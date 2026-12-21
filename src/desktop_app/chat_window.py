@@ -617,7 +617,7 @@ class ChatWindow(QMainWindow):
         old reply (and everything after it) is replaced. Rewinding is
         disabled while a query is in flight.
         """
-        if self._query_in_flight or not self._daemon_available:
+        if self._query_in_flight or self._query_cancelled or not self._daemon_available:
             return
         messages = self._messages
         keep_until = None
@@ -672,6 +672,7 @@ class ChatWindow(QMainWindow):
         self._daemon_status = status
         self._daemon_available = status == "running"
         if not self._daemon_available:
+            self._query_cancelled = False
             self._query_in_flight = False
             self.stop_button.setVisible(False)
         self.input_widget.setEnabled(self._daemon_available)
@@ -690,24 +691,27 @@ class ChatWindow(QMainWindow):
     def _on_start(self, _query: str) -> None:
         # The user message is already echoed in _send. We keep the thinking
         # indicator on; nothing extra to render for the start event in the MVP.
-        self._set_thinking(True)
+        if not self._query_cancelled:
+            self._set_thinking(True)
 
     def _on_complete(self, reply: Optional[str]) -> None:
+        cancelled, self._query_cancelled = self._query_cancelled, False
         self._set_thinking(False)
-        if self._query_cancelled:
+        if cancelled:
             debug_log("chat reply dropped: the query was cancelled", "chat")
-            self._query_cancelled = False
             return
         if reply:
             self._append_assistant(reply)
 
     def _on_display_only(self) -> None:
-        """A desktop question has no corresponding user turn in daemon memory."""
+        """The submitted question has no corresponding turn in daemon memory."""
         if self._messages and self._messages[-1]["kind"] == "user":
             self._messages[-1]["user_index"] = None
             self._render_transcript(self._messages)
 
     def _on_busy(self) -> None:
+        self._query_cancelled = False
+        self._on_display_only()
         self._set_thinking(False)
         self._append_system("Jarvis is busy with another query already.")
 
@@ -841,7 +845,7 @@ class ChatWindow(QMainWindow):
                     rewind_btn.setStyleSheet(_REWIND_BTN_STYLE)
                     rewind_btn.setFixedSize(26, 26)
                     rewind_btn.setEnabled(
-                        self._daemon_available and not self._query_in_flight
+                        self._daemon_available and not self._query_in_flight and not self._query_cancelled
                     )
                     rewind_btn.clicked.connect(
                         lambda _checked=False, idx=user_index, txt=text:
@@ -910,13 +914,13 @@ class ChatWindow(QMainWindow):
 
     def _refresh_rewind_buttons(self) -> None:
         """Disable rewind while a query is in flight or the daemon is down."""
-        enabled = self._daemon_available and not self._query_in_flight
+        enabled = self._daemon_available and not self._query_in_flight and not self._query_cancelled
         for btn in self.transcript_widget.findChildren(QPushButton):
             if btn.objectName().startswith("rewind_"):
                 btn.setEnabled(enabled)
 
     def _refresh_send_button(self) -> None:
-        self.send_button.setEnabled(self._daemon_available and not self._query_in_flight)
+        self.send_button.setEnabled(self._daemon_available and not self._query_in_flight and not self._query_cancelled)
 
     def _refresh_status_label(self) -> None:
         if self._query_in_flight:
@@ -957,7 +961,8 @@ class ChatWindow(QMainWindow):
             and not (event.modifiers() & _Qt.KeyboardModifier.ShiftModifier)
         ):
             # Enter (or numpad Enter) sends; Shift+Enter inserts a newline.
-            self._send()
+            if self.send_button.isEnabled():
+                self._send()
             return
         # Default handling for all other keys.
         QPlainTextEdit.keyPressEvent(self.input_widget, event)
