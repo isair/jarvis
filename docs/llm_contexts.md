@@ -64,8 +64,10 @@ task event.
 
 **Shutdown admission and ownership.** Text submissions recheck shutdown after
 acquiring the shared query lock. Already admitted requests retain their
-existing inference and tool deadlines; normal and smoke cleanup hold that
-lock before final diary work or database closure. The five-second warning
+existing inference and tool deadlines. Every exit drains background tasks and
+takes the query lock before closing the database. Only a daemon that enters
+the event loop requests a final diary update under that lock. Smoke checks
+and failed starts skip the update. The five-second warning
 is a diagnostic grace period, not a resource-release deadline. Chat Stop
 continues to drop delivery after its in-flight reply returns.
 
