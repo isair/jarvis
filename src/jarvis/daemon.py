@@ -432,10 +432,12 @@ def submit_text_query(
         debug_log("chat query rejected: another query is running", "chat")
         return
 
-    if is_stop_requested():
+    # A bundled stop and restart can finish between the snapshot and admission.
+    if (is_stop_requested() or dm is not _global_dialogue_memory
+            or cfg is not _global_cfg or db is not _global_db):
         _chat_query_lock.release()
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
-        debug_log("chat query rejected during shutdown admission", "chat")
+        debug_log("chat query rejected after daemon session changed", "chat")
         return
 
     # Per-query cancellation flag. The Stop button sets this so the worker
@@ -888,8 +890,49 @@ def main(smoke_test: bool = False) -> None:
         release_daemon_lock(lock)
 
 
+def _stop_background_tasks() -> None:
+    global _global_task_manager
+    manager, _global_task_manager = _global_task_manager, None
+    if manager is not None:
+        manager.shutdown(wait=True)
+
+
 def _run_daemon(smoke_test: bool = False) -> None:
-    """Initialise and run the daemon while holding its single-instance lock."""
+    """Retire all query resources before releasing the single-instance lock."""
+    global _global_cfg, _global_db, _global_dialogue_memory
+    global _global_tts_engine, _global_dictation_engine, _warm_profile_graph_listener
+
+    try:
+        _serve_daemon(smoke_test)
+    finally:
+        request_stop()
+        # Startup can fail after discovery or task creation. Task workers
+        # acquire the query lock, so drain them before taking it ourselves.
+        try:
+            _stop_background_tasks()
+        finally:
+            with query_lock():
+                db, _global_db = _global_db, None
+                _global_cfg = _global_dialogue_memory = None
+                _global_tts_engine = _global_dictation_engine = None
+                # Refresh must never recover the commands of a retired daemon.
+                initialize_mcp_tools({}, verbose=False)
+                try:
+                    from .tools.external.mcp_runtime import shutdown_runtime
+                    shutdown_runtime()
+                except Exception as error:
+                    debug_log(f"MCP shutdown error: {type(error).__name__}", "mcp")
+                if _warm_profile_graph_listener is not None:
+                    from .memory.graph import unregister_graph_mutation_listener
+                    unregister_graph_mutation_listener(_warm_profile_graph_listener)
+                    _warm_profile_graph_listener = None
+                if db is not None:
+                    db.close()
+                debug_log("Daemon query resources retired", "jarvis")
+
+
+def _serve_daemon(smoke_test: bool) -> None:
+    """Initialise the active session and run its event loop."""
     global _global_dialogue_memory, _global_stop_requested, _global_tts_engine, _global_dictation_engine
     global _global_task_manager
     global _warm_profile_graph_listener
@@ -1166,9 +1209,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
             except Exception:
                 pass
 
-        if _global_task_manager is not None:
-            _global_task_manager.shutdown(wait=True)
-            _global_task_manager = None
+        _stop_background_tasks()
 
         with query_lock():
             timer_manager.shutdown(timeout_sec=None)
@@ -1177,27 +1218,6 @@ def _run_daemon(smoke_test: bool = False) -> None:
                     tts.stop()
                 except Exception:
                     pass
-
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception:
-                pass
-
-            db.close()
-
-        if _warm_profile_graph_listener is not None:
-            try:
-                from .memory.graph import unregister_graph_mutation_listener
-                unregister_graph_mutation_listener(_warm_profile_graph_listener)
-            except Exception:
-                pass
-            _warm_profile_graph_listener = None
-
-        # Reset module-level globals so in-process re-entry is clean.
-        _global_dialogue_memory = None
-        _global_tts_engine = None
-        _global_dictation_engine = None
 
         return
 
@@ -1304,9 +1324,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 pass
             debug_log("voice thread stopped", "jarvis")
 
-        if _global_task_manager is not None:
-            _global_task_manager.shutdown(wait=True)
-            _global_task_manager = None
+        _stop_background_tasks()
 
         # The grace-period warning does not retire a live query's resources.
         # Final cleanup acquires their shared owner lock before saving or closing.
@@ -1336,27 +1354,6 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
             if tts is not None:
                 tts.stop()
-
-            # Tear down persistent MCP sessions after task workers have stopped.
-            try:
-                from .tools.external.mcp_runtime import shutdown_runtime
-                shutdown_runtime()
-            except Exception as _e:
-                debug_log(f"MCP runtime shutdown error: {_e}", "jarvis")
-
-            db.close()
-
-        # Drop the warm-profile graph listener so the module registry does
-        # not retain a closure pointing at this run's DialogueMemory after
-        # shutdown — relevant for tests and any embedder that re-runs the
-        # daemon in-process.
-        if _warm_profile_graph_listener is not None:
-            try:
-                from .memory.graph import unregister_graph_mutation_listener
-                unregister_graph_mutation_listener(_warm_profile_graph_listener)
-            except Exception:
-                pass
-            _warm_profile_graph_listener = None
 
         debug_log("daemon stopped", "jarvis")
         print("👋 Daemon stopped", flush=True)

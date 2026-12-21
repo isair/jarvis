@@ -210,3 +210,102 @@ def test_empty_argv_element_is_shown_for_review(plugin, monkeypatch):
 
     monkeypatch.setattr(ServerReview, 'exec', review)
     window.plugins.review.click()
+
+
+@pytest.mark.parametrize('removal', ['revoke', 'uninstall', 'failed_start'])
+def test_restart_does_not_rediscover_removed_plugin_servers(plugin, monkeypatch, tmp_path,
+                                                            mock_config, removal):
+    from copy import copy
+    from threading import Event
+    from types import SimpleNamespace
+
+    from desktop_app.plugins_page import ServerReview
+    from jarvis import daemon
+    from jarvis.tools import registry
+    from jarvis.tools.builtin import timer
+
+    monkeypatch.setattr(ServerReview, 'exec', lambda self: ui.QDialog.DialogCode.Accepted)
+    window = ui.SettingsWindow()
+    window.plugins.install.click()
+    window.plugins.review.click()
+    window._on_save()
+
+    mock_config.mcps = load_settings().mcps
+    assert set(mock_config.mcps) == {'brew'}
+    mock_config.db_path = str(tmp_path / 'restart.db')
+    mock_config.location_enabled = False
+    mock_config.dictation_enabled = False
+    mock_config.background_tasks_enabled = False
+    monkeypatch.delenv('JARVIS_STDIN_IPC', raising=False)
+    for key in ('_global_dialogue_memory', '_global_db', '_global_cfg', '_global_voice_listener',
+                '_global_tts_engine', '_global_task_manager', '_warm_profile_graph_listener'):
+        monkeypatch.setattr(daemon, key, None)
+    monkeypatch.setattr(daemon, '_global_stop_requested', False)
+    monkeypatch.setattr(timer, '_manager_instance', None)
+    monkeypatch.setattr(daemon, '_install_signal_handlers', lambda: None)
+    monkeypatch.setattr(daemon, 'load_settings', lambda: mock_config)
+    monkeypatch.setattr(daemon, 'create_tts_engine',
+                        lambda **kw: SimpleNamespace(enabled=False, stop=lambda: None))
+    monkeypatch.setattr(daemon, '_check_and_update_diary', lambda *args, **kw: None)
+    monkeypatch.setattr(registry, '_mcp_tools_cache', {})
+    monkeypatch.setattr(registry, '_mcp_config_cache', {})
+    discoveries = []
+
+    class Client:
+        def __init__(self, config):
+            self.config = config
+
+        def list_tools(self, name):
+            discoveries.append(self.config[name]['command'])
+            return [{'name': 'status', 'description': 'Server status'}]
+
+    def listener(*args):
+        return SimpleNamespace(start=daemon.request_stop, stop=lambda: None,
+                               join=lambda **kw: None, is_alive=lambda: False)
+
+    monkeypatch.setattr(registry, 'MCPClient', Client)
+    monkeypatch.setattr(daemon, 'VoiceListener', listener)
+    if removal == 'failed_start':
+        def fail(*args):
+            raise RuntimeError('Listener unavailable')
+        with monkeypatch.context() as patch:
+            patch.setattr(daemon, 'VoiceListener', fail)
+            with pytest.raises(RuntimeError, match='Listener unavailable'):
+                daemon._run_daemon()
+    else:
+        daemon._run_daemon()
+    assert discoveries == ['example-server']
+
+    window = ui.SettingsWindow()
+    if removal == 'uninstall':
+        window.plugins.remove.click()
+    else:
+        monkeypatch.setattr(QMessageBox, 'question', lambda *a, **kw: QMessageBox.StandardButton.Yes)
+        window._on_mcp_remove()
+    window._on_save()
+    updated = copy(mock_config)
+    updated.mcps = load_settings().mcps
+    assert not updated.mcps
+
+    responses = []
+
+    def reply(**kwargs):
+        return 'An old session answered.'
+
+    def restart_settings():
+        done = Event()
+
+        def complete(value):
+            responses.append(value)
+            done.set()
+
+        daemon.submit_text_query('During restart', on_complete=complete)
+        assert done.wait(3)
+        return updated
+
+    monkeypatch.setattr('jarvis.reply.engine.run_reply_engine', reply)
+    monkeypatch.setattr(daemon, 'load_settings', restart_settings)
+    daemon._run_daemon()
+    tools, errors = registry.refresh_mcp_tools(verbose=False)
+    assert responses == [None]
+    assert not tools and not errors and discoveries == ['example-server']

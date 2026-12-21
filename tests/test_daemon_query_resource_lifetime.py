@@ -132,3 +132,29 @@ def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeyp
     assert delivered.wait(3)
     assert original_wait(timeout_sec=3), 'Owned late query did not drain'
     assert late == [None], 'A stopped daemon admitted another reply'
+
+
+def test_query_cannot_carry_retired_settings_across_a_restart(monkeypatch, runtime):
+    entered = []
+    completed = []
+    done = Event()
+
+    class RestartDuringAdmission:
+        def acquire(self, blocking=False):
+            daemon._global_dialogue_memory = object()
+            daemon._global_cfg = object()
+            daemon._global_db = object()
+            return True
+
+        def release(self):
+            done.set()
+
+    monkeypatch.setattr(daemon, '_global_dialogue_memory', object())
+    monkeypatch.setattr(daemon, '_global_cfg', object())
+    monkeypatch.setattr(daemon, '_global_db', object())
+    monkeypatch.setattr(daemon, '_chat_query_lock', RestartDuringAdmission())
+    monkeypatch.setattr('jarvis.reply.engine.run_reply_engine', lambda **kw: entered.append(kw['text']))
+    daemon.submit_text_query('Previous conversation', on_complete=completed.append)
+    assert done.wait(3)
+    assert not entered
+    assert completed == [None]
