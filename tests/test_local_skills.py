@@ -16,7 +16,7 @@ def package(root, name='tea-guide', description='Brew sencha tea', body='Use wat
 
 
 def session(root, enabled=True):
-    return SkillSession(SimpleNamespace(skills_enabled=enabled, skills_paths=[str(root)]))
+    return SkillSession(SimpleNamespace(installed_skills={}, skills_enabled=enabled, skills_paths=[str(root)]))
 
 
 def test_disabled_reads_nothing(tmp_path, monkeypatch):
@@ -68,7 +68,7 @@ def test_long_unicode_description_remains_discoverable(tmp_path):
 def test_unicode_metadata_and_ambiguous_names(tmp_path):
     package(tmp_path / 'one', description='İstanbul çay hazırlama')
     package(tmp_path / 'two', description='İstanbul çay hazırlama')
-    s = SkillSession(SimpleNamespace(skills_enabled=True, skills_paths=[str(tmp_path/'one'), str(tmp_path/'two')]))
+    s = SkillSession(SimpleNamespace(installed_skills={}, skills_enabled=True, skills_paths=[str(tmp_path/'one'), str(tmp_path/'two')]))
     hits = s.search('çay')
     assert len(hits) == 2
     with pytest.raises(ValueError, match='ambiguous'):
@@ -174,7 +174,7 @@ def test_cancelled_session_cannot_publish_new_guidance(tmp_path):
     import threading
     package(tmp_path)
     event = threading.Event()
-    s = SkillSession(SimpleNamespace(skills_enabled=True, skills_paths=[str(tmp_path)]), event)
+    s = SkillSession(SimpleNamespace(installed_skills={}, skills_enabled=True, skills_paths=[str(tmp_path)]), event)
     event.set()
     assert s.search('tea') == []
     with pytest.raises(ValueError, match='cancelled'):
@@ -183,7 +183,7 @@ def test_cancelled_session_cannot_publish_new_guidance(tmp_path):
 
 def test_disabled_catalogue_and_direct_dispatch_grant_no_access(tmp_path):
     from jarvis.tools.registry import available_builtin_tools, run_tool_with_retries
-    cfg = SimpleNamespace(skills_enabled=False, skills_paths=[str(tmp_path)])
+    cfg = SimpleNamespace(installed_skills={}, skills_enabled=False, skills_paths=[str(tmp_path)])
     assert not {'readSkill', 'searchSkills'} & available_builtin_tools(cfg).keys()
     result = run_tool_with_retries(None, cfg, 'readSkill', {'skill': 'tea-guide'}, '', '', '')
     assert not result.success
@@ -196,7 +196,7 @@ def test_skill_tool_reads_complete_relative_paths(tmp_path):
     (p / 'references').mkdir()
     (p / 'references' / 'detail.md').write_text('Owned reference', encoding='utf-8')
     s = session(tmp_path)
-    context = SimpleNamespace(cfg=SimpleNamespace(skills_enabled=True), skill_session=s)
+    context = SimpleNamespace(cfg=SimpleNamespace(installed_skills={}, skills_enabled=True), skill_session=s)
     result = ReadSkillTool().run({'path': 'tea-guide/references/detail.md'}, context)
     assert result.success
     assert json.loads(result.reply_text)['instructions'] == 'Owned reference'

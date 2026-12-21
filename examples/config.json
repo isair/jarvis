@@ -116,6 +116,7 @@
   "localdive_path": "",
   "skills_enabled": false,
   "skills_paths": [],
+  "installed_skills": {},
   "dictation_enabled": true,
   "dictation_hotkey": "ctrl+alt",
   "dictation_filler_removal": false,

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QWidget,
+    QFileDialog, QDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QLabel, QLineEdit, QSpinBox, QDoubleSpinBox, QCheckBox,
     QComboBox, QScrollArea, QGroupBox, QFormLayout, QPushButton,
     QMessageBox, QSizePolicy, QListWidget, QListWidgetItem,
@@ -30,6 +30,7 @@ from jarvis.config import (
 )
 from jarvis.debug import debug_log
 from jarvis.utils.audio_diagnostics import input_device_label
+from desktop_app.skills_page import SkillsPage
 from desktop_app.themes import apply_theme
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
 from desktop_app.whisper_models import settings_model_choices
@@ -70,6 +71,7 @@ CATEGORIES = [
     ("memory", "🧠 Memory & Dialogue"),
     ("location", "📍 Location"),
     ("features", "✨ Features"),
+    ("skills", "📚 Skills"),
     ("mcps", "🔌 MCP Servers"),
     ("advanced", "🔧 Advanced"),
 ]
@@ -363,10 +365,10 @@ def _build_field_metadata() -> List[FieldMeta]:
       "features", "str")
     f("skills_enabled", "Local Skills",
       "Use instructions from local SKILL.md packages in the folders you choose",
-      "features", "bool")
+      "skills", "bool")
     f("skills_paths", "Skill Library Folders",
       "Folders containing skill directories. Only add instructions you trust. Scripts are not run automatically.",
-      "features", "list")
+      "skills", "list")
     f("document_search_paths", "Document Search Folders",
       "Folders Jarvis may read for document search (.txt and .md files only)",
       "features", "list")
@@ -549,6 +551,9 @@ class SettingsWindow(QDialog):
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
             form.addRow(label, widget)
+            if fm.key == "skills_enabled":
+                self.skills = SkillsPage(self._merged.get("installed_skills"), widget)
+                form.addRow(self.skills)
 
         # Spacer at bottom
         form.addRow(QLabel(""), QLabel(""))
@@ -562,7 +567,7 @@ class SettingsWindow(QDialog):
 
         if fm.field_type == "bool":
             w = QCheckBox()
-            w.setChecked(bool(current))
+            w.setChecked(current is True if fm.key == "skills_enabled" else bool(current))
             w.setToolTip(fm.description)
             return w
 
@@ -701,6 +706,11 @@ class SettingsWindow(QDialog):
         layout.addLayout(btn_layout)
 
         def _on_add():
+            if fm.key == "skills_paths":
+                folder = QFileDialog.getExistingDirectory(self, "Add a trusted library of skill folders")
+                if folder and not list_w.findItems(folder, Qt.MatchFlag.MatchExactly):
+                    list_w.addItem(folder)
+                return
             text, ok = QInputDialog.getText(
                 self, f"Add {fm.label}",
                 "Enter value (e.g. 'wrong -> right'):",
@@ -945,6 +955,11 @@ class SettingsWindow(QDialog):
             else:
                 config[fm.key] = val
 
+        if self.skills.installed:
+            config["installed_skills"] = dict(self.skills.installed)
+        else:
+            config.pop("installed_skills", None)
+
         # Save MCP configs (empty dict = no MCPs, omit from config)
         if self._mcp_configs:
             config["mcps"] = dict(self._mcp_configs)
@@ -982,6 +997,9 @@ class SettingsWindow(QDialog):
         # Refresh all widgets
         for fm in FIELD_METADATA:
             self._set_widget_value(fm, self._defaults.get(fm.key))
+
+        self.skills.installed.clear()
+        self.skills.refresh()
 
         # Clear MCP configs
         self._mcp_configs = {}

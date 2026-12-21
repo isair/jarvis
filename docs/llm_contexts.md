@@ -14,7 +14,8 @@ providers receive no Ollama window setting.
 
 Optional local skills (`skills_enabled`, false by default) use the existing reply and
 coverage contexts. A reply-owned local lexical index searches
-only configured `skills_paths` and places at most five metadata matches in the
+configured `skills_paths` and enabled individual `installed_skills` (local package
+directories or built-in catalogue entries) and places at most five metadata matches in the
 reply system prompt. All metadata disclosure is capped at 4 KiB per reply,
 independent of the number of installed skills. `searchSkills` supports refined
 queries; `readSkill` loads complete instructions or relative UTF-8 references

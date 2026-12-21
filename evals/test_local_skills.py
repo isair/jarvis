@@ -68,3 +68,30 @@ def test_local_skill_instructions_and_reference_are_used(
     assert re.search(r'\b750\b|\bseven hundred(?: and)? fifty\b', reply, re.I), recipe
     assert 'citric' in reply.lower()
     assert all(name == 'kettle-care' for name, _ in loaded)
+
+
+def test_bundled_meeting_brief(tmp_path, monkeypatch, record_property):
+    cfg = replace(isolated_voice_settings(), skills_enabled=True, skills_paths=[],
+                  installed_skills={'bundled:meeting-brief': True}, planner_enabled=False,
+                  tool_result_digest_enabled=False, mcps={}, location_enabled=False)
+    loaded = []
+    original = SkillSession.read
+
+    def read(self, skill, relative='SKILL.md'):
+        result = original(self, skill, relative)
+        loaded.append(result['skill'])
+        return result
+
+    monkeypatch.setattr(SkillSession, 'read', read)
+    db = Database(':memory:')
+    try:
+        reply = engine.run_reply_engine(
+            db, cfg, None, 'Use the meeting-brief skill to summarise these meeting notes. '
+            'We agreed to launch on Friday. Sam will prepare the demo. The venue is undecided.',
+            DialogueMemory(), language='en', spoken_output=False)
+    finally:
+        db.close()
+    record_property('reply', reply)
+    assert 'meeting-brief' in loaded
+    assert_not_fallback_reply(reply, 'meeting brief')
+    assert all(term in reply.lower() for term in ('friday', 'sam', 'demo', 'venue')), reply

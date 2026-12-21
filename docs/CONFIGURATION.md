@@ -286,6 +286,25 @@ See [full MCP setup guide](#mcp-integrations) below.
 
 </details>
 
+## Skills
+
+In **Settings → Skills**, switch on **Local Skills** for both voice and chat.
+Choose **Install** on a bundled skill, or **Install SKILL.md** and select a
+trusted package. Save and restart, then try “Use meeting-brief to summarise
+these notes” followed by your notes. Disable keeps a package registered.
+Uninstall removes its registration. Neither changes the source files.
+
+Local packages stay in place. Their contents can change. Each `SKILL.md`
+needs YAML front matter with a lowercase `name` matching its directory and
+a `description`. References stay within that directory. Adding a **Skill Library
+Folder** separately authorises all its immediate skill directories, even if
+you remove an individual registration. Remove the library to revoke that grant.
+
+The `skills_enabled` switch defaults to false. `skills_paths` lists libraries.
+`installed_skills` maps each absolute package directory or bundled identifier
+(such as `bundled:meeting-brief`) to an enabled boolean. Skills provide
+instructions to the configured model without granting extra permissions.
+
 ## Read-only desktop awareness
 
 Jarvis can describe visible buttons, tabs, switches and similar controls in the front window. Desktop awareness is off until you set a trusted executable path.

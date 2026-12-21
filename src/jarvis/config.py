@@ -286,6 +286,7 @@ class Settings:
     # Optional instructions from explicitly authorised local skill folders
     skills_enabled: bool
     skills_paths: list[str]
+    installed_skills: dict[str, bool]
 
     # Dictation (hold-to-dictate)
     dictation_enabled: bool
@@ -682,6 +683,7 @@ def get_default_config() -> Dict[str, Any]:
         "localdive_path": "",
         "skills_enabled": False,
         "skills_paths": [],
+        "installed_skills": {},
 
         # Dictation (hold-to-dictate, WisprFlow-like)
         "dictation_enabled": True,
@@ -887,6 +889,7 @@ def load_settings() -> Settings:
     wikipedia_fallback_enabled = bool(merged.get("wikipedia_fallback_enabled", True))
     background_tasks_enabled = merged["background_tasks_enabled"] is True
     skills_enabled = merged['skills_enabled'] is True
+    installed = merged['installed_skills']
     raw_skill_paths = merged['skills_paths']
     skills_paths = [path.strip() for path in raw_skill_paths
                     if isinstance(path, str) and path.strip()] if isinstance(raw_skill_paths, list) else []
@@ -1035,6 +1038,8 @@ def load_settings() -> Settings:
         localdive_path=merged["localdive_path"].strip() if isinstance(merged["localdive_path"], str) else "",
         skills_enabled=skills_enabled,
         skills_paths=skills_paths,
+        installed_skills={key: value for key, value in installed.items()
+                          if isinstance(key, str) and isinstance(value, bool)} if isinstance(installed, dict) else {},
         document_search_enabled=document_search_enabled,
         document_search_paths=document_search_paths,
 
