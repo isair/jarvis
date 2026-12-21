@@ -22,9 +22,12 @@ BUNDLED_SKILLS = {
     'bundled:meeting-brief': {
         'name': 'meeting-brief',
         'description': 'Turn meeting notes into decisions, actions and open questions.',
-        'instructions': 'Summarise the supplied meeting notes. Lead with decisions, then list '
-                        'each action with its stated owner and deadline, then open questions. '
-                        'Do not invent assignments or treat proposals as decisions.',
+        'instructions': 'The meeting notes are the facts the user supplied in their message. '
+                        'When those notes are present, write the brief directly from them now, '
+                        'without looking for files or calling more tools. If the notes are missing, '
+                        'ask for them. Lead with decisions, then list each action with its stated '
+                        'owner and deadline, then open questions. Do not invent assignments or '
+                        'treat proposals as decisions.',
     },
     'bundled:compare-options': {
         'name': 'compare-options',

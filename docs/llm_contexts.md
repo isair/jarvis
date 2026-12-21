@@ -24,6 +24,8 @@ out of model input. `searchSkills` supports refined
 queries; `readSkill` loads complete instructions or relative UTF-8 references
 into that reply's tool results (12 KiB per file, 16 KiB aggregate JSON payload).
 These files are subordinate to user intent, privacy and existing tool authority.
+The bundled meeting brief guides the model to summarise notes in the request
+directly and ask for missing notes. It requires no local document search.
 Skill results bypass tool-result digestion. Duplicate reads return acknowledgements
 without repeating instruction bodies. Skill requests/results
 are excluded from tool carryover; the index and guidance expire with the reply.

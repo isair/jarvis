@@ -74,7 +74,14 @@ def test_local_skill_instructions_and_reference_are_used(
     assert all(name == 'kettle-care' for name, _ in loaded)
 
 
-def test_bundled_meeting_brief(tmp_path, monkeypatch, record_property):
+@pytest.mark.parametrize('spoken_output', [False, True])
+def test_bundled_meeting_brief(monkeypatch, record_property, spoken_output):
+    from jarvis.tools.builtin.document_search import DocumentSearchTool
+
+    def unexpected_search(*args, **kwargs):
+        pytest.fail('All meeting notes are in the request. No document search is needed.')
+
+    monkeypatch.setattr(DocumentSearchTool, 'run', unexpected_search)
     cfg = replace(isolated_voice_settings(), skills_enabled=True, skills_paths=[],
                   installed_skills={'bundled:meeting-brief': True}, planner_enabled=False,
                   tool_result_digest_enabled=False, mcps={}, location_enabled=False)
@@ -92,7 +99,7 @@ def test_bundled_meeting_brief(tmp_path, monkeypatch, record_property):
         reply = engine.run_reply_engine(
             db, cfg, None, 'Use the meeting-brief skill to summarise these meeting notes. '
             'We agreed to launch on Friday. Sam will prepare the demo. The venue is undecided.',
-            DialogueMemory(), language='en', spoken_output=False)
+            DialogueMemory(), language='en', spoken_output=spoken_output)
     finally:
         db.close()
     record_property('reply', reply)
