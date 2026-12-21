@@ -316,16 +316,23 @@ def get_config_path() -> Path:
     return Path.home() / ".config" / "jarvis" / "config.json"
 
 
+def read_config_for_update(path: Path) -> Dict[str, Any]:
+    """Only a missing file is safe to initialise as empty during an edit."""
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("Expected a settings object")
+    return data
+
+
 def _load_json(path: Path) -> Dict[str, Any]:
     try:
-        if path.exists():
-            with path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
+        return read_config_for_update(path)
     except Exception:
-        pass
-    return {}
+        return {}
 
 
 def _save_json(path: Path, data: Dict[str, Any]) -> bool:

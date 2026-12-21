@@ -26,7 +26,7 @@ from PyQt6.QtGui import QFont
 
 from jarvis.config import (
     get_default_config, load_config,
-    get_config_path, _save_json, _load_json,
+    get_config_path, _save_json, _load_json, read_config_for_update,
     SUPPORTED_CHAT_MODELS,
 )
 from jarvis.debug import debug_log
@@ -449,9 +449,11 @@ class SettingsWindow(QDialog):
         self.resize(840, 620)
         self._widgets: Dict[str, Any] = {}  # key -> widget
         self._config_path = get_config_path()
-        self._current_config = _load_json(self._config_path)
+        opened = _load_json(self._config_path)
+        self._saved_permissions = self._permissions(opened)
+        self._reset_requested = False
         self._defaults = get_default_config()
-        self._merged = {**self._defaults, **self._current_config}
+        self._merged = {**self._defaults, **opened}
 
         apply_theme(self)
         self._build_ui()
@@ -842,7 +844,9 @@ class SettingsWindow(QDialog):
         self._mcp_list.clear()
         for name in self._mcp_configs:
             entry = CATALOGUE_BY_NAME.get(name)
-            label = f"{entry.display_name}  ({name})" if entry else name
+            label = name
+            if entry and entry.matches_config(self._mcp_configs[name]):
+                label = f"{entry.display_name}  ({name})"
             if query not in label.casefold():
                 continue
             item = QListWidgetItem(label)
@@ -971,10 +975,30 @@ class SettingsWindow(QDialog):
 
     # -- Actions ------------------------------------------------------------
 
+    @staticmethod
+    def _permissions(config: dict) -> str:
+        # JSON keeps true distinct from 1 when comparing explicit opt-ins.
+        keys = ("mcps", "installed_plugins", "installed_skills", "skills_enabled", "skills_paths",
+                "localdive_path", "document_search_enabled", "document_search_paths", "background_tasks_enabled")
+        return json.dumps({key: config[key] for key in keys if key in config}, sort_keys=True)
+
     def _on_save(self) -> None:
         """Collect values from widgets and save to config.json."""
-        # Start from existing config (preserves keys we don't show in UI)
-        config = dict(self._current_config)
+        try:
+            config = read_config_for_update(self._config_path)
+        except (OSError, ValueError, RecursionError):
+            debug_log("Cannot read settings before save", "settings")
+            QMessageBox.warning(self, "Unable to save", "Check your settings file and try again.")
+            return
+
+        # A second editor may have revoked permissions while this window was open.
+        if self._permissions(config) != self._saved_permissions:
+            debug_log("Permission settings changed on disk", "settings")
+            QMessageBox.warning(self, "Settings changed",
+                                "Permissions changed outside this window. Reopen Settings to review them.")
+            return
+        if self._reset_requested:
+            config = {}
 
         for fm in FIELD_METADATA:
             val = self._get_value(fm)
@@ -1003,6 +1027,8 @@ class SettingsWindow(QDialog):
             config.pop("mcps", None)
 
         if _save_json(self._config_path, config):
+            self._saved_permissions = self._permissions(config)
+            self._reset_requested = False
             debug_log(f"settings saved to {self._config_path}", "settings")
             QMessageBox.information(
                 self, "✅ Saved",
@@ -1028,7 +1054,7 @@ class SettingsWindow(QDialog):
             return
 
         self._merged = dict(self._defaults)
-        self._current_config = {}
+        self._reset_requested = True
 
         # Refresh all widgets
         for fm in FIELD_METADATA:
@@ -1155,11 +1181,11 @@ class _MCPCatalogueDialog(QDialog):
             card_layout.setSpacing(12)
 
             cb = QCheckBox()
-            already_added = entry.name in existing
+            already_added = entry.matches_config(existing.get(entry.name))
             cb.setChecked(already_added)
-            if already_added:
+            if entry.name in existing:
                 cb.setEnabled(False)
-                cb.setToolTip("Already configured")
+                cb.setToolTip("Already configured" if already_added else entry.conflict_message)
             self._checkboxes[entry.name] = cb
             card_layout.addWidget(cb)
 
@@ -1170,12 +1196,13 @@ class _MCPCatalogueDialog(QDialog):
             name_label.setStyleSheet("font-weight: bold; font-size: 14px;")
             text_layout.addWidget(name_label)
 
-            desc_label = QLabel(entry.description)
+            conflict = entry.name in existing and not already_added
+            desc_label = QLabel(entry.conflict_message if conflict else entry.description)
             desc_label.setWordWrap(True)
             desc_label.setStyleSheet("color: #a1a1aa; font-size: 12px;")
             text_layout.addWidget(desc_label)
 
-            if entry.needs_api_key:
+            if entry.needs_api_key and not conflict:
                 key_label = QLabel(f"🔑 Requires {entry.api_key_env_var}")
                 key_label.setStyleSheet("color: #fbbf24; font-size: 11px;")
                 text_layout.addWidget(key_label)

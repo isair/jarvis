@@ -266,6 +266,11 @@ environment variables use `KEY=value` or quote the whole pair if needed.
 Save and restart to apply changes. The command summary hides arguments and
 environment values. The config file contains the actual values.
 
+If another server uses a catalogue name with a different configuration,
+the catalogue shows the conflict. Manage that server under **MCP Servers**.
+Setup leaves plugin server permissions to **Settings → Plugins**. If permissions
+change outside the window, reopen Settings before saving.
+
 ```json
 {
   "mcps": {

@@ -391,3 +391,122 @@ def test_revoke_only_the_selected_plugin_server(plugin, monkeypatch):
     assert set(saved.mcps) == {'pour'}
     assert SkillSession(saved).catalogue_size == 1
     assert json.loads(cfg.read_text())['installed_plugins']['kitchen']['approved'] == ['pour']
+
+
+@pytest.mark.parametrize('difference', ['command', 'arguments', 'environment'])
+def test_catalogue_name_does_not_identify_a_different_server(plugin, monkeypatch, difference):
+    from desktop_app.mcp_catalogue import get_wizard_entries
+    from desktop_app.plugins_page import ServerReview
+    from desktop_app.setup_wizard import MCPPage
+
+    manifest, cfg = plugin
+    entry = get_wizard_entries()[0]
+    spec = {'command': entry.command, 'args': list(entry.args)}
+    if difference == 'command':
+        spec['command'] = 'local-server'
+    elif difference == 'arguments':
+        spec['args'].append('custom')
+    if difference == 'environment':
+        cfg.write_text(json.dumps({'mcps': {entry.name: entry.to_config({'PATH': '/custom'})}}))
+    else:
+        data = json.loads(manifest.read_text())
+        data['mcpServers'] = {entry.name: spec}
+        manifest.write_text(json.dumps(data))
+        window = ui.SettingsWindow()
+        window.plugins.install.click()
+        monkeypatch.setattr(ServerReview, 'exec', lambda self: ui.QDialog.DialogCode.Accepted)
+        window.plugins.review.click()
+        window._on_save()
+
+    original = load_settings().mcps
+    assert original[entry.name]['command'] == spec['command']
+    settings = ui.SettingsWindow()
+    label = settings._mcp_list.currentItem().text()
+    assert entry.name in label and entry.display_name not in label
+
+    monkeypatch.setattr(ui._MCPCatalogueDialog, '_is_node_available', staticmethod(lambda: True))
+    monkeypatch.setattr(MCPPage, '_is_node_available', staticmethod(lambda: True))
+    wizard = MCPPage()
+    for panel in (ui._MCPCatalogueDialog(original), wizard):
+        box = panel._checkboxes[entry.name]
+        assert not box.isChecked() and not box.isEnabled()
+        assert any(entry.name in note.text() and 'in use' in note.text() for note in panel.findChildren(QLabel))
+    assert wizard.validatePage()
+    assert load_settings().mcps == original
+
+
+def test_catalogue_recognises_its_own_servers_without_displaying_keys(plugin, monkeypatch):
+    from desktop_app.mcp_catalogue import CATALOGUE
+
+    _, cfg = plugin
+    servers = {entry.name: entry.to_config(
+        {entry.api_key_env_var: 'private-value'} if entry.needs_api_key else {}
+    ) for entry in CATALOGUE}
+    cfg.write_text(json.dumps({'mcps': servers}))
+    monkeypatch.setattr(ui._MCPCatalogueDialog, '_is_node_available', staticmethod(lambda: True))
+    catalogue = ui._MCPCatalogueDialog(servers)
+    settings = ui.SettingsWindow()
+    for i, entry in enumerate(CATALOGUE):
+        assert entry.display_name in settings._mcp_list.item(i).text()
+        assert catalogue._checkboxes[entry.name].isChecked()
+        settings._mcp_list.setCurrentRow(i)
+        assert 'private-value' not in settings._mcp_detail.text()
+
+
+def test_matching_plugin_command_is_managed_in_settings(plugin, monkeypatch):
+    from desktop_app.mcp_catalogue import get_wizard_entries
+    from desktop_app.plugins_page import ServerReview
+    from desktop_app.setup_wizard import MCPPage
+
+    manifest, _ = plugin
+    entry = get_wizard_entries()[0]
+    data = json.loads(manifest.read_text())
+    data['mcpServers'] = {entry.name: {'command': entry.command, 'args': entry.args}}
+    manifest.write_text(json.dumps(data))
+    window = ui.SettingsWindow()
+    window.plugins.install.click()
+    monkeypatch.setattr(ServerReview, 'exec', lambda self: ui.QDialog.DialogCode.Accepted)
+    window.plugins.review.click()
+    window._on_save()
+
+    monkeypatch.setattr(MCPPage, '_is_node_available', staticmethod(lambda: True))
+    page = MCPPage()
+    box = page._checkboxes[entry.name]
+    assert box.isChecked() and not box.isEnabled()
+    assert page.validatePage()
+    window = ui.SettingsWindow()
+    window.plugins.remove.click()
+    window._on_save()
+    assert not load_settings().mcps
+
+
+@pytest.mark.parametrize('change', ['remove', 'revoke', 'replace', 'disable', 'malformed'])
+def test_stale_settings_do_not_restore_old_permissions(plugin, monkeypatch, change):
+    from desktop_app.plugins_page import ServerReview
+
+    _, path = plugin
+    window = ui.SettingsWindow()
+    window.plugins.install.click()
+    monkeypatch.setattr(ServerReview, 'exec', lambda self: ui.QDialog.DialogCode.Accepted)
+    window.plugins.review.click()
+    window._on_save()
+    stale = ui.SettingsWindow()
+    saved = json.loads(path.read_text())
+    if change == 'remove':
+        path.unlink()
+    elif change == 'malformed':
+        path.write_text('{"mcps":')
+    else:
+        if change == 'revoke':
+            saved.pop('mcps')
+        elif change == 'replace':
+            saved['mcps']['brew']['command'] = 'different'
+        else:
+            saved['skills_enabled'] = False
+        path.write_text(json.dumps(saved))
+    before = path.read_bytes() if path.exists() else None
+    messages = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda parent, title, text: messages.append(text))
+    stale._on_save()
+    assert (path.read_bytes() if path.exists() else None) == before
+    assert messages and stale.result() != ui.QDialog.DialogCode.Accepted
