@@ -273,6 +273,9 @@ class Settings:
     # language.
     wikipedia_fallback_enabled: bool
 
+    # An absolute Localdive executable path enables explicit desktop questions.
+    localdive_path: str
+
     # Optional background child runs
     background_tasks_enabled: bool
 
@@ -676,6 +679,7 @@ def get_default_config() -> Dict[str, Any]:
         "background_tasks_enabled": False,
         "document_search_enabled": False,
         "document_search_paths": [],
+        "localdive_path": "",
         "skills_enabled": False,
         "skills_paths": [],
 
@@ -1028,6 +1032,7 @@ def load_settings() -> Settings:
         brave_search_api_key=brave_search_api_key,
         wikipedia_fallback_enabled=wikipedia_fallback_enabled,
         background_tasks_enabled=background_tasks_enabled,
+        localdive_path=merged["localdive_path"].strip() if isinstance(merged["localdive_path"], str) else "",
         skills_enabled=skills_enabled,
         skills_paths=skills_paths,
         document_search_enabled=document_search_enabled,

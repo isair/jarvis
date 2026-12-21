@@ -356,6 +356,11 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("document_search_enabled", "Local Document Search",
       "Search the text and Markdown folders you choose",
       "features", "bool")
+    f("localdive_path", "Localdive Executable",
+      "Leave blank to disable desktop awareness. Enter the full path to a trusted Localdive "
+      "executable to read visible control labels and states with a local model. "
+      "Ask about the front window naturally. For chat, switch to it after sending your question.",
+      "features", "str")
     f("skills_enabled", "Local Skills",
       "Use instructions from local SKILL.md packages in the folders you choose",
       "features", "bool")

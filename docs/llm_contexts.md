@@ -81,6 +81,38 @@ control is evaluation-only; raw-context data flow matches the reply path.
 
 ---
 
+## Front-window questions
+
+[Foreground admission](../src/jarvis/reply/engine.py) comes only from chat
+and listener dispatch. With an absolute `localdive_path` and a loopback
+model endpoint, [desktop routing](../src/jarvis/reply/desktop_awareness.py)
+sends the current redacted request alone to FAST, before ordinary routing.
+Empty requests and requests over 1,000 characters bypass the feature.
+This classification uses a JSON schema, temperature zero, thinking off,
+24 output tokens and the lower of eight seconds and the tool timeout.
+Only an exact inspection decision allows a read. Desktop actions return a
+local refusal. Other decisions and classification failures leave the
+ordinary reply path in control. Chat allows three seconds to change focus.
+Both inference steps use the shared model transport with redirects disabled.
+
+[Localdive](../src/jarvis/tools/external/localdive.py) requests only
+`controls({})` over a dedicated stdio MCP connection, outside the model's
+catalogue. The call timeout is eight seconds after setup. The worker idles out
+after 15 seconds. Flat visible controls retain only redacted labels (120
+characters), selected roles and boolean states, bounded by 48 controls
+and 5,000 encoded bytes. Empty or failed observations return local guidance.
+
+[Desktop reply](../src/jarvis/reply/desktop_awareness.py) sends the redacted
+question, list and partial flag as untrusted JSON to one
+direct CHAT call. The prompt restricts answers to descriptions and observes
+English speech requirements for Piper and Chatterbox. Thinking is off,
+temperature is zero, output is capped at 256 tokens and the timeout is
+the lower of 30 seconds and the configured chat timeout. The shared Ollama
+window applies. Redirects are refused. The reply (up to 1,200 characters)
+returns to the usual voice or text delivery path. This turn bypasses the
+planner, tool loop, enrichment, history writes and diary. No control snapshot
+is reused between requests.
+
 ## 1. Main Reply Loop (agentic messages loop)
 
 Task requests can supply a cooperative cancellation event. Entry and loop checks

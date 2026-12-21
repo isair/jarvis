@@ -1110,7 +1110,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     language: Optional[str] = None,
                     quiet: bool = False,
                     speech_context: Optional["SpeechContext"] = None,
-                    *, cancel_event=None, spoken_output: bool = False) -> Optional[str]:
+                    *, cancel_event=None, spoken_output: bool = False,
+                    desktop_source: Optional[str] = None) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1125,6 +1126,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             web_search can pick locale-appropriate resources (e.g. the
             right Wikipedia host). None when invoked outside the voice
             path — tools then fall back to their own default.
+        desktop_source: Foreground voice or chat admission. Background tasks omit it.
         speech_context: Immutable voice reference data scoped to this reply.
         spoken_output: Whether the caller will speak the returned reply itself.
             Direct engine-owned speech is also detected from its enabled TTS
@@ -1144,6 +1146,20 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             debug_log(f"reply preparation cancelled after {stage}", "reply")
             return True
         return False
+
+    if desktop_source and getattr(cfg, 'localdive_path', ''):
+        from .desktop_awareness import try_desktop_reply
+        reply = try_desktop_reply(cfg, text, desktop_source, cancel_event,
+                                  spoken_output or bool(tts and tts.enabled))
+        if preparation_cancelled("desktop question"):
+            return None
+        if reply is not None:
+            # Keep observations out of planning, tools and diary enrichment.
+            if not quiet:
+                print(f"\n🤖 Jarvis\n  {_indent_text(reply)}\n", flush=True)
+            if tts is not None and tts.enabled:
+                tts.speak(reply)
+            return reply
 
     # Step 1: Redact sensitive information
     redacted = redact(text)

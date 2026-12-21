@@ -113,6 +113,7 @@
   "background_tasks_enabled": false,
   "document_search_enabled": false,
   "document_search_paths": [],
+  "localdive_path": "",
   "skills_enabled": false,
   "skills_paths": [],
   "dictation_enabled": true,

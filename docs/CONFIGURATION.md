@@ -286,6 +286,22 @@ See [full MCP setup guide](#mcp-integrations) below.
 
 </details>
 
+## Read-only desktop awareness
+
+Jarvis can describe visible buttons, tabs, switches and similar controls in the front window. Desktop awareness is off until you set a trusted executable path.
+
+1. Install [Localdive](https://github.com/EschatiaLabs/localdive) separately and follow its [local MCP setup](https://github.com/EschatiaLabs/localdive/blob/main/docs/mcp.md). Check accessibility permissions with `localdive doctor`. Use a version with the `controls` tool.
+2. Find the installed executable with `command -v localdive` on macOS or Linux, or `(Get-Command localdive).Source` in PowerShell. In **Settings → Features → Localdive Executable**, enter just that absolute path. Only use a program you trust. Jarvis starts it with the `mcp` argument. Adding the full server under MCP Servers separately would expose additional tools.
+3. Choose a locally running chat model, save and restart Jarvis. Use a loopback endpoint, for example `http://127.0.0.1:11434`. Check that the model server itself runs inference locally. Jarvis cannot tell whether a local server forwards data elsewhere.
+
+With the target window in front, ask **“Jarvis, which tab is selected?”** or **“Is the Save button available?”** In chat, send your question and switch to the target window within three seconds. Keep that window in front until the answer arrives.
+
+When enabled, the local model checks each accepted voice or chat request to decide whether it needs the front window. This adds one classification step. A model can misinterpret a question, so enable this only if you are comfortable sharing visible control labels with your local model. Clear **Localdive Executable** and restart to disable access. The corresponding JSON setting is `localdive_path`, empty by default.
+
+Localdive reads the front window through the operating system's accessibility interface. Jarvis sends the local chat model only your question and a limited selection of visible control labels, roles and states. It excludes window titles, field values and ordinary document text. Labels can still contain personal information. The control list stays out of the dialogue history and diary. The question and answer can appear in chat and activity logs.
+
+Each desktop question is read-only. Jarvis cannot use this connection for clicks, typing, screenshots, audio capture or background tasks. Some applications expose few controls or none. If an answer is incomplete, check that the intended window is in front and that accessibility access is available.
+
 ## MCP Integrations
 
 > **Session persistence:** each MCP server is launched once and its stdio session is kept open across tool calls. Stateful servers (e.g. browser automation, where the server owns a long-running Chrome process) work correctly. If you have a server you'd rather not keep resident, set `"idle_timeout_sec": 300` on its config entry and Jarvis will free it after that long without activity. If a server's tools legitimately run long (e.g. delegating a task to an external CLI agent), set `"timeout_sec": 600` to raise its 120-second default call timeout.

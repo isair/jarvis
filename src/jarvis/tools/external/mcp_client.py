@@ -308,6 +308,7 @@ def _result_to_dict(res: Any) -> Dict[str, Any]:
     meta = getattr(res, "meta", None)
     return {
         "content": raw_content,
+        "structuredContent": getattr(res, "structuredContent", None),
         "text": _flatten_content(raw_content),
         "isError": is_error,
         "meta": meta,

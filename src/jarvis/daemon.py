@@ -465,6 +465,8 @@ def submit_text_query(
                 dialogue_memory=dm,
                 language=None,
                 quiet=True,
+                cancel_event=cancel_event,
+                desktop_source="chat",
             )
             if cancel_event.is_set():
                 debug_log("chat query cancelled, dropping reply", "chat")

@@ -106,3 +106,16 @@ def test_explicit_url_credentials_remain_available(ambient_environment):
         assert backend('ollama', selected).direct("synthetic-model", "Synthetic context", "Synthetic input", timeout_sec=2) == "Synthetic reply"
         expected = base64.b64encode(b'Selected-user:Selected-password').decode()
         assert calls[0][1]['Authorization'] == 'Basic ' + expected
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai"])
+def test_private_window_requests_stop_at_a_redirect(provider, ambient_environment):
+    from jarvis.llm import http
+
+    with server(redirect=True) as (base, calls):
+        client = backend(provider, base)
+        with http.local_only():
+            assert client.direct("fixture", "Window", "Visible button", timeout_sec=2) is None
+        assert len(calls) == 1
+        assert client.direct("fixture", "Chat", "Ordinary request", timeout_sec=2) == "Synthetic reply"
+        assert calls[-1][0] == '/final'
