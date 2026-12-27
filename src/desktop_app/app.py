@@ -2503,11 +2503,9 @@ class JarvisSystemTray:
     def _on_ptt_state_changed(self, state: str) -> None:
         try:
             if hasattr(self, "dashboard_window"):
+                # The daemon owns Vosk pause/resume around capture so the
+                # GUI cannot resume the listener while PTT is still recording.
                 self.dashboard_window.set_ptt_state(state)
-                if state in ("RECORDING", "TRANSCRIBING", "PROCESSING", "SPEAKING"):
-                    self._set_voice_paused(True)
-                elif state in ("IDLE", "ERROR"):
-                    self._set_voice_paused(False)
             if state == "RECORDING":
                 self.dashboard_window.append_activity("Push-to-Takt: recording")
             elif state == "TRANSCRIBING":
@@ -2614,10 +2612,8 @@ class JarvisSystemTray:
         if mode == "push_to_talk":
             self._ptt_controller.configure(key)
             self._ptt_controller.start()
-            self._set_voice_paused(True)
         else:
             self._ptt_controller.shutdown()
-            self._set_voice_paused(False)
 
     def show_dashboard(self) -> None:
         """Show the Jarvis dashboard window."""
