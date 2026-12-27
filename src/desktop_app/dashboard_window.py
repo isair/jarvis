@@ -260,9 +260,15 @@ class DashboardWindow(QWidget):
             debug_log(f"core selection save failed: {exc}", "gui")
 
     def set_stt_status(self, vosk_connected: bool, whisper_loaded: bool,
-                      active_engine: str, ptt_state: str = "IDLE") -> None:
+                      active_engine: str, ptt_state: str = "IDLE",
+                      vosk_error: Optional[str] = None) -> None:
         self._stt_status_override = True
         vosk_text = "Connected" if vosk_connected else "Disconnected"
+        if not vosk_connected and vosk_error:
+            detail = str(vosk_error).strip()
+            if len(detail) > 80:
+                detail = detail[:77] + "..."
+            vosk_text = f"Disconnected ({detail})"
         whisper_text = "Loaded" if whisper_loaded else "Not loaded"
         self.set_status("stt", f"{active_engine} | Vosk: {vosk_text} | Whisper: {whisper_text}")
         self.ptt_label.setText(f"PTT: {ptt_state}")

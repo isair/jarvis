@@ -1176,7 +1176,11 @@ def _run_daemon(smoke_test: bool = False) -> None:
     debug_log("daemon started", "jarvis")
     print("✓ Daemon started", flush=True)
     print(f"🧠 Using chat model: {cfg.llm_chat_model}", flush=True)
-    print(f"🎤 Using whisper model: {cfg.whisper_model}", flush=True)
+    stt_engine = str(getattr(cfg, "stt_engine", "vosk") or "vosk").lower()
+    if stt_engine == "whisper":
+        print(f"🎤 Using whisper model: {cfg.whisper_model}", flush=True)
+    else:
+        print("🎤 STT engine: Home Assistant Vosk (Wyoming)", flush=True)
 
     # MCP preflight: discover and cache external MCP tools
     mcps = getattr(cfg, "mcps", {}) or {}

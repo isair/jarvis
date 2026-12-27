@@ -2759,18 +2759,13 @@ class JarvisSystemTray:
                     return
             status = manager.status()
             active_engine = status.get("active_engine", "vosk")
-            try:
-                from jarvis.config import load_settings
-                if str(getattr(load_settings(), "voice_control_mode", "wake_word")) == "push_to_talk":
-                    active_engine = "push_to_talk"
-            except Exception:
-                pass
             if hasattr(self, "dashboard_window"):
                 self.dashboard_window.set_stt_status(
                     status.get("vosk_connected", False),
                     status.get("whisper_loaded", False),
                     active_engine,
                     getattr(self.dashboard_window.ptt_label, "text", "").replace("PTT: ", "") or "IDLE",
+                    status.get("vosk_error"),
                 )
         except Exception:
             pass

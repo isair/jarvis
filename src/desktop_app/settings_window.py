@@ -281,7 +281,7 @@ def _build_field_metadata() -> List[FieldMeta]:
       "stt", "choice",
       choices=[("vosk", "Home Assistant Vosk (Wyoming)"),
                ("whisper", "Whisper (local)"),
-               ("auto", "Auto (Vosk preferred, Whisper fallback)")])
+               ("auto", "Auto (Vosk)")])
     f("vosk_wyoming_host", "Vosk Wyoming Host",
       "Home Assistant / Wyoming Vosk host",
       "stt", "str")
@@ -300,9 +300,6 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("vosk_timeout_sec", "Vosk Timeout",
       "Seconds to wait for a Vosk transcript",
       "stt", "float", min_val=1, max_val=60, step=1, suffix="s")
-    f("vosk_fallback_to_whisper", "Fallback to Whisper",
-      "Use local Whisper if Vosk is unavailable",
-      "stt", "bool")
 
     # --- Voice Control (metadata kept for category completeness; the custom
     # page below renders the interactive controls) ---

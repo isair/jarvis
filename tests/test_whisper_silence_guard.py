@@ -12,10 +12,12 @@ pytestmark = [pytest.mark.unit, pytest.mark.usefixtures('no_network')]
 
 def listener_with_decoder(monkeypatch, device, decoder, threshold=0.37):
     monkeypatch.setattr('jarvis.listening.listener.create_intent_judge', lambda cfg: None)
-    cfg = SimpleNamespace(sample_rate=16000, vad_enabled=False, hot_window_seconds=3,
-                          voice_collect_seconds=2, voice_max_collect_seconds=60,
-                          tune_enabled=False, whisper_min_confidence=0.3,
-                          whisper_no_speech_threshold=threshold)
+    cfg = SimpleNamespace(stt_engine="whisper", sample_rate=16000, vad_enabled=False,
+                          hot_window_seconds=3, voice_collect_seconds=2,
+                          voice_max_collect_seconds=60, tune_enabled=False,
+                          whisper_min_confidence=0.3,
+                          whisper_no_speech_threshold=threshold,
+                          whisper_vad_filter=True)
     listener = VoiceListener(MagicMock(), cfg, None, MagicMock())
     listener._whisper_backend = 'faster-whisper'
     listener._whisper_device = device

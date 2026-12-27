@@ -190,7 +190,7 @@ class Settings:
     whisper_min_audio_duration: float
 
     # Speech-to-Text Engine Selection
-    stt_engine: str  # "vosk", "whisper", or "auto" (vosk preferred, whisper fallback)
+    stt_engine: str  # "vosk"/"auto" use Vosk only; "whisper" uses Whisper
     vosk_wyoming_host: str
     vosk_wyoming_port: int
     vosk_ha_url: str
@@ -198,7 +198,7 @@ class Settings:
     vosk_language: str
     vosk_model: str
     vosk_timeout_sec: float
-    vosk_fallback_to_whisper: bool
+    vosk_fallback_to_whisper: bool  # deprecated/ignored; Vosk is exclusive
 
     # Voice Activity Detection (VAD)
     vad_enabled: bool
@@ -639,7 +639,7 @@ def get_default_config() -> Dict[str, Any]:
         "vosk_language": "de",
         "vosk_model": "vosk-model-small-de-0.15",
         "vosk_timeout_sec": 10.0,
-        "vosk_fallback_to_whisper": True,
+        "vosk_fallback_to_whisper": False,
 
         # Voice Activity Detection (VAD)
         "vad_enabled": True,
@@ -1032,7 +1032,7 @@ def load_settings() -> Settings:
     vosk_language = str(merged.get("vosk_language", "de"))
     vosk_model = str(merged.get("vosk_model", "vosk-model-small-de-0.15"))
     vosk_timeout_sec = float(merged.get("vosk_timeout_sec", 10.0))
-    vosk_fallback_to_whisper = bool(merged.get("vosk_fallback_to_whisper", True))
+    vosk_fallback_to_whisper = bool(merged.get("vosk_fallback_to_whisper", False))
 
     llm_chat_timeout_sec = float(merged.get("llm_chat_timeout_sec", 180.0))
     llm_tools_timeout_sec = float(merged.get("llm_tools_timeout_sec", 300.0))

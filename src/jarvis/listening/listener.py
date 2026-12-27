@@ -545,7 +545,6 @@ class VoiceListener(threading.Thread):
             self._stt_engine = "vosk"
         self._vosk: Optional[VoskSTT] = None
         self._vosk_available: bool = False
-        self._whisper_fallback_enabled: bool = bool(getattr(cfg, "vosk_fallback_to_whisper", True))
         self._mlx_model_repo: Optional[str] = None  # For MLX backend
         self.model: Optional[Any] = None  # WhisperModel for faster-whisper, None for MLX
         self._whisper_model_name = getattr(cfg, "whisper_model", "small")
@@ -2315,7 +2314,21 @@ class VoiceListener(threading.Thread):
                 self._stt_manager.register_vosk(self._vosk)
             else:
                 self._vosk = VoskSTT(self.cfg)
-            self._vosk_available = True
+            checker = getattr(self._vosk, "check_connection", None)
+            if callable(checker):
+                try:
+                    healthy = checker(
+                        timeout=min(2.0, max(0.5, float(getattr(self.cfg, "vosk_timeout_sec", 10.0))))
+                    )
+                except Exception as exc:
+                    healthy = False
+                    debug_log(f"Vosk startup health check failed: {type(exc).__name__}", "voice")
+                self._vosk_available = bool(healthy)
+                if not healthy:
+                    print("  ⚠️ Vosk connection check failed; PTT/wake word will report errors (no Whisper fallback)", flush=True)
+                    debug_log("Vosk startup health check failed", "voice")
+            else:
+                self._vosk_available = True
             self._whisper_backend = None
             debug_log("STT engine: Home Assistant Vosk", "voice")
 
@@ -2798,7 +2811,16 @@ class VoiceListener(threading.Thread):
         return decoded, info
 
     def _ensure_whisper_loaded(self) -> bool:
-        """Lazy-load Whisper for fallback use. Returns True on success."""
+        """Lazy-load Whisper for fallback use. Returns True on success.
+
+        Vosk (including auto) never uses Whisper; only the explicit Whisper
+        engine uses Whisper. The legacy fallback flag is ignored.
+        """
+        if self._stt_engine != "whisper":
+            # Vosk (including auto) is exclusive; the legacy fallback flag
+            # is ignored. Select whisper explicitly to use Whisper.
+            debug_log("Whisper fallback disabled; Vosk is exclusive", "voice")
+            return False
         if self._whisper_backend in ("faster-whisper", "mlx"):
             return self.model is not None or self._whisper_backend == "mlx"
         if not FASTER_WHISPER_AVAILABLE:
@@ -2830,30 +2852,29 @@ class VoiceListener(threading.Thread):
 
     def _transcribe_audio(self, audio) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
         """Run the configured STT engine and return text, language and events."""
-        # Primary: Home Assistant Vosk
-        if self._stt_engine in ("vosk", "auto") and self._vosk is not None:
+        # Vosk (including auto) is exclusive. Whisper only runs when the
+        # engine was explicitly selected as "whisper".
+        use_whisper = self._stt_engine == "whisper"
+
+        if self._stt_engine in ("vosk", "auto"):
+            if self._vosk is None:
+                print("  ⚠️ Vosk is not configured; Whisper is not used "
+                      "(select whisper explicitly)", flush=True)
+                return "", None, ()
             import time as _time
+            vosk_failed = False
             # Skip Vosk if circuit breaker is active
             if _time.monotonic() < getattr(self._vosk, "_disabled_until", 0.0):
-                debug_log("Vosk circuit breaker active, using Whisper fallback", "voice")
-                print("  ⚠️ Vosk disabled (circuit breaker), using Whisper fallback", flush=True)
-                if not self._whisper_fallback_enabled:
-                    return "", None, ()
-                if not self._ensure_whisper_loaded():
-                    return "", None, ()
-                # Fall through to Whisper path below
+                debug_log("Vosk circuit breaker active", "voice")
+                print("  ⚠️ Vosk disabled (circuit breaker)", flush=True)
+                vosk_failed = True
             else:
                 try:
                     text = self._vosk.transcribe(audio, sample_rate=self._samplerate)
                     if text is None:
                         debug_log("Vosk transcription failed (no response)", "voice")
                         print("  ⚠️ Vosk transcription failed: no response", flush=True)
-                        # Vosk failed - fall through to Whisper fallback
-                        if self._stt_engine == "vosk" and not self._whisper_fallback_enabled:
-                            return "", None, ()
-                        if not self._ensure_whisper_loaded():
-                            return "", None, ()
-                        # Fall through to Whisper path below
+                        vosk_failed = True
                     else:
                         text = text.strip()
                         if text:
@@ -2866,13 +2887,16 @@ class VoiceListener(threading.Thread):
                 except Exception as exc:
                     debug_log(f"Vosk transcription error: {type(exc).__name__}", "voice")
                     print(f"  ⚠️ Vosk transcription failed: {type(exc).__name__}", flush=True)
-                    if self._stt_engine == "vosk" and not self._whisper_fallback_enabled:
-                        return "", None, ()
-                    if not self._ensure_whisper_loaded():
-                        return "", None, ()
-                    # Fall through to Whisper path below
+                    vosk_failed = True
 
-        detected = None
+            if vosk_failed:
+                print("  ⚠️ Vosk unavailable; Whisper is not used "
+                      "(select whisper explicitly)", flush=True)
+                return "", None, ()
+
+        if not use_whisper:
+            return "", None, ()
+
         detected = None
         low_confidence_events = []
         try:

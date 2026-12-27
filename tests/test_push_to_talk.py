@@ -133,7 +133,7 @@ def test_manager_reuses_single_whisper_instance():
     from jarvis.listening.stt_manager import STTManager
 
     STTManager.reset()
-    manager = STTManager(SimpleNamespace(stt_engine="vosk"))
+    manager = STTManager(SimpleNamespace(stt_engine="whisper"))
     model = FakeWhisperModel()
     manager.register_listener_whisper(model, "faster-whisper", "cpu", None)
     assert manager.transcribe_ptt("audio") == "hello world"
@@ -162,7 +162,7 @@ def test_manager_rejects_second_whisper_instance():
     from jarvis.listening.stt_manager import STTManager
 
     STTManager.reset()
-    manager = STTManager(SimpleNamespace(stt_engine="vosk"))
+    manager = STTManager(SimpleNamespace(stt_engine="whisper"))
     manager.register_listener_whisper(FakeWhisperModel(), "faster-whisper", "cpu", None)
     with pytest.raises(RuntimeError):
         manager.register_listener_whisper(FakeWhisperModel(), "faster-whisper", "cpu", None)
@@ -246,8 +246,13 @@ def test_manager_loads_whisper_only_once(monkeypatch):
     sys.modules["faster_whisper"].WhisperModel = FakeModel
 
     STTManager.reset()
-    manager = STTManager(SimpleNamespace(stt_engine="vosk", whisper_model="tiny",
+    # Explicit Whisper normally uses the listener-owned model; simulate the
+    # manager-owned loading path to assert it loads exactly one model.
+    manager = STTManager(SimpleNamespace(stt_engine="whisper", whisper_model="tiny",
                                          whisper_device="cpu", whisper_compute_type="int8"))
+    # None forces the manager-owned loading path (the normal explicit
+    # Whisper listener path registers the model instead).
+    manager._whisper_owner = None
     manager.get_whisper()
     manager.get_whisper()
     assert FakeModel.instances == 1

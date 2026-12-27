@@ -48,6 +48,8 @@ def _create_mock_config(**kwargs):
     mock_cfg.whisper_device = kwargs.get("whisper_device", "auto")
     mock_cfg.whisper_compute_type = kwargs.get("whisper_compute_type", "int8")
     mock_cfg.whisper_backend = kwargs.get("whisper_backend", "faster-whisper")
+    mock_cfg.stt_engine = kwargs.get("stt_engine", "whisper")
+    mock_cfg.vosk_fallback_to_whisper = kwargs.get("vosk_fallback_to_whisper", True)
     mock_cfg.sample_rate = kwargs.get("sample_rate", 16000)
     mock_cfg.vad_enabled = kwargs.get("vad_enabled", True)
     mock_cfg.vad_aggressiveness = kwargs.get("vad_aggressiveness", 2)
@@ -612,10 +614,11 @@ class TestCpuOptimisations:
                                 from jarvis.listening.listener import VoiceListener
 
                                 mock_cfg = _create_mock_config(whisper_device="cpu")
+                                mock_cfg.whisper_cpu_threads = 0  # auto -> min(4, cpu_count)
                                 listener = VoiceListener(MagicMock(), mock_cfg, MagicMock(), MagicMock())
                                 listener.run()
 
-                                assert mock_class.call_args[1]["cpu_threads"] == 8
+                                assert mock_class.call_args[1]["cpu_threads"] == min(4, 8)
 
     def test_cpu_threads_set_when_device_is_auto(self):
         """CPU cores are passed to WhisperModel when device is auto (may resolve to CPU)."""
@@ -634,10 +637,11 @@ class TestCpuOptimisations:
                                 from jarvis.listening.listener import VoiceListener
 
                                 mock_cfg = _create_mock_config(whisper_device="auto")
+                                mock_cfg.whisper_cpu_threads = 0  # auto -> min(4, cpu_count)
                                 listener = VoiceListener(MagicMock(), mock_cfg, MagicMock(), MagicMock())
                                 listener.run()
 
-                                assert mock_class.call_args[1]["cpu_threads"] == 12
+                                assert mock_class.call_args[1]["cpu_threads"] == min(4, 12)
 
     def test_resolved_device_stored_from_ctranslate2(self):
         """The resolved device from CTranslate2 is stored on the listener."""
@@ -704,6 +708,7 @@ class TestCpuOptimisations:
                     from jarvis.listening.listener import VoiceListener
 
                     mock_cfg = MagicMock()
+                    mock_cfg.stt_engine = "whisper"
                     mock_cfg.sample_rate = 16000
                     mock_cfg.vad_enabled = False
                     mock_cfg.echo_tolerance = 0.3
@@ -1863,7 +1868,7 @@ class TestWhisperNoSpeechBackendContract:
         from jarvis.listening import listener as capture
 
         monkeypatch.setattr(capture, "create_intent_judge", lambda cfg: None)
-        cfg = SimpleNamespace(vad_enabled=False, voice_debug=False,
+        cfg = SimpleNamespace(stt_engine="whisper", vad_enabled=False, voice_debug=False,
                               whisper_min_confidence=.3,
                               whisper_no_speech_threshold=threshold)
         obj = capture.VoiceListener(None, cfg, None, None)
@@ -2028,3 +2033,69 @@ def cached_whisper_files(monkeypatch, tmp_path):
     monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr("jarvis.listening.model_download.prepare_faster_whisper_model",
                         lambda name: name)
+
+
+class TestVoskDoesNotFallBackToWhisper:
+    """Explicit Vosk must never silently load or use Whisper."""
+
+    class _FakeVosk:
+        def __init__(self, fail=True):
+            self.fail = fail
+            self._disabled_until = 0.0
+            self.calls = 0
+
+        def transcribe(self, audio, sample_rate=16000):
+            self.calls += 1
+            return None if self.fail else "hallo welt"
+
+    def _listener(self, engine, vosk, fallback):
+        from types import SimpleNamespace
+        from jarvis.listening.listener import VoiceListener
+        listener = object.__new__(VoiceListener)
+        listener._stt_engine = engine
+        listener._vosk = vosk
+        listener._whisper_fallback_enabled = fallback
+        listener._samplerate = 16000
+        listener.cfg = SimpleNamespace(
+            stt_engine=engine,
+            vosk_language="de",
+            vad_enabled=False,
+            voice_debug=False,
+            whisper_min_confidence=0.3,
+            whisper_no_speech_threshold=0.5,
+        )
+        listener.loaded = []
+        listener._ensure_whisper_loaded = lambda: (
+            listener.loaded.append(True) or False
+        )
+        return listener
+
+    def _audio(self):
+        import numpy as np
+        return np.zeros(1600, dtype=np.float32)
+
+    def test_explicit_vosk_failure_never_loads_whisper(self):
+        listener = self._listener("vosk", self._FakeVosk(fail=True), fallback=True)
+        text, lang, events = listener._transcribe_audio(self._audio())
+        assert text == "" and lang is None and events == ()
+        assert listener.loaded == []
+
+    def test_vosk_circuit_breaker_never_loads_whisper(self):
+        vosk = self._FakeVosk(fail=True)
+        vosk._disabled_until = __import__("time").monotonic() + 100
+        listener = self._listener("vosk", vosk, fallback=True)
+        text, lang, events = listener._transcribe_audio(self._audio())
+        assert text == "" and lang is None and events == ()
+        assert listener.loaded == []
+
+    def test_auto_fallback_disabled_never_loads_whisper(self):
+        listener = self._listener("auto", self._FakeVosk(fail=True), fallback=False)
+        text, lang, events = listener._transcribe_audio(self._audio())
+        assert text == "" and lang is None and events == ()
+        assert listener.loaded == []
+
+    def test_auto_uses_vosk_only_even_with_fallback_setting(self):
+        listener = self._listener("auto", self._FakeVosk(fail=True), fallback=True)
+        text, lang, events = listener._transcribe_audio(self._audio())
+        assert text == "" and lang is None and events == ()
+        assert listener.loaded == []

@@ -84,3 +84,19 @@ def test_dashboard_ptt_states_in_push_to_talk_mode(qapp):
             assert dashboard.ptt_label.text() == label
     finally:
         dashboard.close()
+
+
+def test_dashboard_shows_vosk_disconnection_error(qapp):
+    from desktop_app.dashboard_window import DashboardWindow
+
+    dashboard = DashboardWindow(core_theme="classic_amber")
+    try:
+        dashboard.set_stt_status(
+            False, False, "vosk", "IDLE", "connection refused"
+        )
+        text = dashboard.system_cards["stt"]._value.text()
+        assert "vosk" in text.lower()
+        assert "Disconnected" in text
+        assert "connection refused" in text
+    finally:
+        dashboard.close()

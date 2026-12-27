@@ -2,6 +2,7 @@
 
 import pytest
 from PyQt6.QtTest import QTest
+from types import SimpleNamespace
 
 from desktop_app.app import JarvisSystemTray
 
@@ -156,3 +157,57 @@ def test_ptt_sound_duration_uses_bundled_file(qapp):
     tray = JarvisSystemTray.__new__(JarvisSystemTray)
     assert tray._ptt_sound_duration("ptt_activate") == pytest.approx(0.16, abs=0.001)
     assert tray._ptt_sound_duration("ptt_deactivate") == pytest.approx(0.14, abs=0.001)
+
+
+def test_refresh_stt_status_shows_vosk_not_push_to_talk(qapp, monkeypatch):
+    from desktop_app.app import JarvisSystemTray
+    import desktop_app.app as app_module
+    import jarvis.daemon as daemon_module
+    import jarvis.config
+
+    class Label:
+        def __init__(self):
+            self.text = "PTT: READY"
+
+        def setText(self, value):
+            self.text = value
+
+    class Dash:
+        def __init__(self):
+            self.ptt_label = Label()
+            self.stt_text = ""
+
+        def set_stt_status(self, vosk_connected, whisper_loaded, active_engine,
+                          ptt_state, vosk_error=None):
+            self.stt_text = (
+                f"{active_engine}|{vosk_connected}|{whisper_loaded}|{vosk_error}"
+            )
+
+    class Manager:
+        @staticmethod
+        def status():
+            return {
+                "vosk_connected": True,
+                "vosk_error": None,
+                "whisper_loaded": False,
+                "active_engine": "vosk",
+                "whisper_owner": None,
+                "whisper_error": None,
+            }
+
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    tray.is_bundled = True
+    tray.dashboard_window = Dash()
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", Manager())
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", object())
+    monkeypatch.setattr(daemon_module, "_last_ptt_init_error", None)
+    monkeypatch.setattr(
+        jarvis.config, "load_settings",
+        lambda: SimpleNamespace(
+            voice_control_mode="push_to_talk", stt_engine="vosk"
+        ),
+    )
+
+    tray._refresh_stt_status()
+    assert "vosk" in tray.dashboard_window.stt_text.lower()
+    assert "push_to_talk" not in tray.dashboard_window.stt_text.lower()
