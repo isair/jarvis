@@ -62,3 +62,25 @@ def test_dashboard_shows_offline_without_daemon(qapp, monkeypatch):
         assert dashboard.status_label.text() == "● OFFLINE"
     finally:
         dashboard.close()
+
+
+def test_dashboard_ptt_states_in_push_to_talk_mode(qapp):
+    from desktop_app.dashboard_window import DashboardWindow
+
+    dashboard = DashboardWindow(core_theme="classic_amber")
+    try:
+        dashboard._ptt_mode = "push_to_talk"
+        expected = {
+            "IDLE": "PTT: READY",
+            "ACTIVATION_SOUND": "PTT: READY",
+            "RECORDING": "PTT: LISTENING",
+            "TRANSCRIBING": "PTT: TRANSCRIBING",
+            "PROCESSING": "PTT: THINKING",
+            "SPEAKING": "PTT: SPEAKING",
+            "ERROR": "PTT: ERROR",
+        }
+        for state, label in expected.items():
+            dashboard.set_ptt_state(state)
+            assert dashboard.ptt_label.text() == label
+    finally:
+        dashboard.close()

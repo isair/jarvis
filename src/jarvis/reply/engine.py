@@ -5,10 +5,12 @@ Handles memory enrichment, tool planning and execution.
 """
 
 from __future__ import annotations
-from typing import Optional, TYPE_CHECKING
+
+import inspect
 import json
 import time
 from hashlib import sha256
+from typing import Callable, Optional, TYPE_CHECKING
 from contextlib import closing
 
 from ..tools.types import ToolExecutionResult
@@ -1211,7 +1213,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     language: Optional[str] = None,
                     quiet: bool = False,
                     speech_context: Optional["SpeechContext"] = None,
-                    *, cancel_event=None, spoken_output: bool = False) -> Optional[str]:
+                    *, cancel_event=None, spoken_output: bool = False,
+                    on_speech_started: Optional[Callable[[], None]] = None,
+                    on_speech_finished: Optional[Callable[[str], None]] = None) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1230,6 +1234,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         spoken_output: Whether the caller will speak the returned reply itself.
             Direct engine-owned speech is also detected from its enabled TTS
             instance. Silent callers keep the default False.
+        on_speech_started: Called immediately before engine-owned TTS playback
+            begins (when a TTS engine is enabled).
+        on_speech_finished: Called with the TTS terminal outcome ("completed",
+            "failed", "cancelled", "interrupted") when playback ends.
         quiet: When True, the engine does not print the reply to stdout.
             The text-chat worker owns logging of scrubbed delivered replies
             after its cancellation check. Voice replies print here.
@@ -3676,9 +3684,40 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         except Exception as e:
             debug_log(f"reply formatting failed: {e}", "planning")
 
-        # TTS output - callbacks handled by calling code
+        # TTS output - callbacks let the caller track playback completion.
         if tts is not None and tts.enabled:
-            tts.speak(safe_reply)
+            if on_speech_started is not None:
+                try:
+                    on_speech_started()
+                except Exception as exc:
+                    debug_log(f"speech start callback failed: {exc}", "tts")
+
+            def _finish_speech(outcome: str) -> None:
+                if on_speech_finished is None:
+                    return
+                try:
+                    on_speech_finished(outcome)
+                except Exception as exc:
+                    debug_log(f"speech finish callback failed: {exc}", "tts")
+
+            speak_kwargs = {}
+            try:
+                parameters = inspect.signature(tts.speak).parameters
+                supports_terminal = ("terminal_callback" in parameters or any(
+                    parameter.kind is inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters.values()))
+            except (TypeError, ValueError):
+                supports_terminal = False
+            if supports_terminal:
+                speak_kwargs["terminal_callback"] = _finish_speech
+            # Third-party/fake TTS objects may only accept the text; keep
+            # working with them instead of breaking the reply path.
+            try:
+                tts.speak(safe_reply, **speak_kwargs)
+            except Exception as exc:
+                debug_log(f"TTS speak failed: {type(exc).__name__}: {exc}", "tts")
+                _finish_speech("failed")
+                raise
 
     # Step 11: Add to dialogue memory
     if cancel_event is not None and cancel_event.is_set():

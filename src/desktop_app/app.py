@@ -33,6 +33,7 @@ import signal
 import psutil
 import threading
 import traceback
+import uuid
 import atexit
 import webbrowser
 import urllib.parse
@@ -42,7 +43,9 @@ from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from desktop_app.cuda_recovery import CudaRecoveryAction
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMainWindow, QTextEdit, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QDialog, QPushButton, QProgressBar, QScrollArea, QFrame
+from PyQt6.QtWidgets import (QApplication, QSystemTrayIcon, QMenu, QMainWindow, QTextEdit,
+                            QVBoxLayout, QHBoxLayout, QWidget, QLabel, QDialog, QPushButton,
+                            QProgressBar, QScrollArea, QFrame, QMessageBox)
 from PyQt6.QtGui import QIcon, QAction, QFont, QTextCursor, QTextCharFormat, QColor
 from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QObject, QThread, QUrl
 from desktop_app.qt_worker import KeepAliveWorker
@@ -2666,26 +2669,55 @@ class JarvisSystemTray:
             # Sounds are played by the desktop; acknowledge completion so the
             # daemon does not start recording/transcribing early.
             if state == "ACTIVATION_SOUND":
+                debug_log("[PTT] activation sound started", "ptt")
                 if self._sound_player.play("ptt_activate"):
+                    def _finished_activation():
+                        debug_log("[PTT] activation sound finished", "ptt")
+                        self._send_ptt_command("confirm_activation")
                     QTimer.singleShot(int((self._ptt_sound_duration("ptt_activate") + 0.05) * 1000),
-                                     lambda: self._send_ptt_command("confirm_activation"))
+                                     _finished_activation)
                 else:
-                    QMessageBox.warning(None, "Push-to-Talk",
-                                        f"Activation sound could not be played: {self._sound_player.last_error}")
-                    self._send_ptt_command("confirm_activation")
+                    message = (f"Activation sound could not be played: "
+                               f"{self._sound_player.last_error}")
+                    print(f"❌ [PTT] {message}", flush=True)
+                    if getattr(self, "dashboard_window", None) is not None:
+                        self.dashboard_window.append_activity(f"PTT error: {message}")
+                    QMessageBox.warning(None, "Push-to-Talk", message)
+                    # Recording must never start without a completed cue.
+                    self._send_ptt_command("release", uuid.uuid4().hex)
             elif state == "DEACTIVATION_SOUND":
+                debug_log("[PTT] deactivation sound started", "ptt")
                 if self._sound_player.play("ptt_deactivate"):
+                    def _finished_deactivation():
+                        debug_log("[PTT] deactivation sound finished", "ptt")
+                        self._send_ptt_command("confirm_deactivation")
                     QTimer.singleShot(int((self._ptt_sound_duration("ptt_deactivate") + 0.05) * 1000),
-                                     lambda: self._send_ptt_command("confirm_deactivation"))
+                                     _finished_deactivation)
                 else:
-                    QMessageBox.warning(None, "Push-to-Talk",
-                                        f"Deactivation sound could not be played: {self._sound_player.last_error}")
-                    self._send_ptt_command("confirm_deactivation")
+                    message = (f"Deactivation sound could not be played: "
+                               f"{self._sound_player.last_error}")
+                    print(f"⚠️ [PTT] {message}; transcribing anyway", flush=True)
+                    if getattr(self, "dashboard_window", None) is not None:
+                        self.dashboard_window.append_activity(f"PTT warning: {message}")
+                    QMessageBox.warning(None, "Push-to-Talk", message)
+                    # Capture is already stopped; transcription may proceed.
+                    self._send_ptt_command("confirm_deactivation", uuid.uuid4().hex)
         except Exception as exc:
             debug_log(f"PTT status parse failed: {exc}", "voice")
 
     def _ptt_sound_duration(self, name: str) -> float:
-        # Bundled cue lengths; kept small and local.
+        # Use the bundled file duration so recording never starts before the
+        # cue has fully played (plus the 50 ms confirmation buffer).
+        import wave
+        from desktop_app.sounds import sound_path
+        try:
+            with wave.open(sound_path(name), "rb") as wf:
+                frames = wf.getnframes()
+                rate = wf.getframerate()
+                if frames > 0 and rate > 0:
+                    return frames / rate
+        except Exception:
+            pass
         return 0.16 if name == "ptt_activate" else 0.14
 
     def _on_ptt_daemon_transcript(self, line: str) -> None:

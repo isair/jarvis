@@ -268,16 +268,26 @@ class DashboardWindow(QWidget):
         self.ptt_label.setText(f"PTT: {ptt_state}")
 
     def set_ptt_state(self, state: str) -> None:
-        labels = {
-            "IDLE": "VOICE: WAKE WORD",
-            "CUE": "PTT: READY",
-            "RECORDING": "PTT: LISTENING",
-            "TRANSCRIBING": "PTT: TRANSCRIBING",
-            "PROCESSING": "PTT: PROCESSING",
-            "SPEAKING": "PTT: SPEAKING",
-            "ERROR": "PTT: ERROR",
-        }
-        self.ptt_label.setText(labels.get(state, f"PTT: {state}"))
+        ptt_mode = getattr(self, "_ptt_mode", "wake_word") == "push_to_talk"
+        if state == "IDLE":
+            text = "PTT: READY" if ptt_mode else "VOICE: WAKE WORD"
+        elif state in ("KEY_HOLD_PENDING", "ACTIVATION_SOUND"):
+            text = "PTT: READY"
+        elif state == "DEACTIVATION_SOUND":
+            text = "PTT: FINALIZING"
+        elif state == "RECORDING":
+            text = "PTT: LISTENING"
+        elif state == "TRANSCRIBING":
+            text = "PTT: TRANSCRIBING"
+        elif state == "PROCESSING":
+            text = "PTT: THINKING"
+        elif state == "SPEAKING":
+            text = "PTT: SPEAKING"
+        elif state == "ERROR":
+            text = "PTT: ERROR"
+        else:
+            text = f"PTT: {state}"
+        self.ptt_label.setText(text)
         if state in ("RECORDING", "TRANSCRIBING", "PROCESSING", "SPEAKING"):
             self.ptt_label.setStyleSheet("font-size: 11px; font-weight: 700; color: #22d3ee;")
         elif state == "ERROR":

@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 import time
 from types import SimpleNamespace
 
@@ -168,7 +169,7 @@ def test_manager_rejects_second_whisper_instance():
     STTManager.reset()
 
 
-def test_ptt_engine_release_before_1s_aborts(qapp):
+def test_ptt_engine_release_during_activation_aborts(qapp):
     from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
 
     events = []
@@ -177,13 +178,16 @@ def test_ptt_engine_release_before_1s_aborts(qapp):
         SimpleNamespace(),
         voice_thread=None,
         emit=lambda kind, data: events.append((kind, data)),
-        hold_seconds=5.0,
     )
     engine.press()
-    assert engine.state == PTTState.KEY_HOLD_PENDING
+    # No artificial hold: the cue starts on the press itself.
+    assert engine.state == PTTState.ACTIVATION_SOUND
     engine.release()
     assert engine.state == PTTState.IDLE
-    assert not any(data.get("state") == "ACTIVATION_SOUND" for kind, data in events if kind == "status")
+    assert not any(data.get("state") == "RECORDING" for kind, data in events if kind == "status")
+    # A late activation confirmation must not start recording after abort.
+    engine.confirm("activation")
+    assert engine.state == PTTState.IDLE
 
 
 def test_ptt_engine_hold_then_activation_and_deactivation(qapp, monkeypatch):
@@ -194,7 +198,6 @@ def test_ptt_engine_hold_then_activation_and_deactivation(qapp, monkeypatch):
         SimpleNamespace(transcribe_ptt=lambda audio, cfg=None: "hello"),
         voice_thread=None,
         emit=lambda kind, data: None,
-        hold_seconds=0.05,
     )
     started = {}
     engine._start_recording = lambda: (
@@ -202,9 +205,7 @@ def test_ptt_engine_hold_then_activation_and_deactivation(qapp, monkeypatch):
         engine._set_state(PTTState.RECORDING),
     )[1]
     engine.press()
-    deadline = time.monotonic() + 1.0
-    while engine.state != PTTState.ACTIVATION_SOUND and time.monotonic() < deadline:
-        time.sleep(0.01)
+    # The cue starts immediately; recording waits for the sound confirmation.
     assert engine.state == PTTState.ACTIVATION_SOUND
     assert started.get("called") is None
     engine.confirm("activation")
@@ -282,14 +283,11 @@ def test_ptt_engine_transcribes_with_central_manager_and_submits(qapp, monkeypat
         SimpleNamespace(stt_engine="vosk", sample_rate=16000),
         FakeManager(),
         voice_thread=FakeVoice(),
-        hold_seconds=0.05,
         emit=lambda kind, data: None,
     )
     engine._start_recording = lambda: engine._set_state(PTTState.RECORDING)
     engine.press()
-    deadline = time.monotonic() + 1.0
-    while engine.state != PTTState.ACTIVATION_SOUND and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert engine.state == PTTState.ACTIVATION_SOUND
     engine.confirm("activation")
     assert engine.state == PTTState.RECORDING
     engine._chunks = [np.zeros(2000, dtype=np.float32)]
@@ -347,7 +345,6 @@ def test_ptt_engine_mode_pauses_and_resumes_vosk(qapp):
         SimpleNamespace(),
         voice_thread=Voice(),
         emit=lambda kind, data: None,
-        hold_seconds=0.05,
     )
     engine.set_mode("push_to_talk")
     assert engine.state == PTTState.IDLE
@@ -404,7 +401,6 @@ def test_ptt_engine_accepts_ptt_alias_and_pauses_vosk(qapp):
         SimpleNamespace(),
         voice_thread=Voice(),
         emit=lambda kind, data: None,
-        hold_seconds=0.05,
     )
     assert engine.mode == "push_to_talk"
     engine.set_mode("ptt")
@@ -620,7 +616,7 @@ def test_ptt_engine_waits_for_manager_and_keeps_identity(qapp, monkeypatch):
     created = []
 
     class FakeEngine:
-        def __init__(self, cfg, manager, voice, emit=None):
+        def __init__(self, cfg, manager, voice, emit=None, tts=None):
             created.append((cfg, manager, voice))
 
     monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
@@ -651,7 +647,7 @@ def test_daemon_recovers_missing_stt_manager_singleton(qapp, monkeypatch):
     created = []
 
     class FakeEngine:
-        def __init__(self, cfg, manager, voice, emit=None):
+        def __init__(self, cfg, manager, voice, emit=None, tts=None):
             created.append((cfg, manager, voice))
 
     monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
@@ -683,3 +679,337 @@ def test_daemon_rejects_non_stt_manager(qapp, monkeypatch):
     monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
     daemon_module._create_ptt_engine(object())
     assert daemon_module._global_ptt_engine is None
+
+
+def test_ptt_engine_duplicate_press_and_confirm_are_ignored(qapp):
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    starts = []
+    engine = PushToTalkEngine(
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000),
+        SimpleNamespace(transcribe_ptt=lambda audio, cfg=None: "hello"),
+        voice_thread=None,
+        emit=lambda kind, data: None,
+    )
+    engine._start_recording = lambda: (starts.append(1),
+                                     engine._set_state(PTTState.RECORDING))[1]
+
+    engine.press()
+    engine.press()  # duplicate key-down must not restart the cue
+    assert engine.state == PTTState.ACTIVATION_SOUND
+    engine.confirm("activation")
+    engine.confirm("activation")  # duplicate confirmation must not double-record
+    assert len(starts) == 1
+    assert engine.state == PTTState.RECORDING
+
+
+def test_ptt_engine_waits_for_tts_playback_before_idle(qapp, monkeypatch):
+    import numpy as np
+    import jarvis.daemon as daemon_module
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    class FakeTTS:
+        enabled = True
+
+    class FakeManager:
+        def transcribe_ptt(self, audio, cfg=None):
+            return "hello jarvis"
+
+    submitted = {}
+
+    def fake_submit(text, **kwargs):
+        submitted.update(kwargs)
+        kwargs["on_speech_started"]()
+        kwargs["on_complete"]("spoken answer")
+
+        def finish_playback():
+            kwargs["on_speech_finished"]("completed")
+
+        threading.Timer(0.05, finish_playback).start()
+
+    monkeypatch.setattr(daemon_module, "submit_text_query", fake_submit)
+    engine = PushToTalkEngine(
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000),
+        FakeManager(),
+        voice_thread=None,
+        emit=lambda kind, data: None,
+        tts=FakeTTS(),
+    )
+    engine._start_recording = lambda: engine._set_state(PTTState.RECORDING)
+
+    engine.press()
+    engine.confirm("activation")
+    engine._chunks = [np.zeros(2000, dtype=np.float32)]
+    engine.release()
+    engine.confirm("deactivation")
+
+    deadline = time.monotonic() + 2.0
+    while engine.state != PTTState.SPEAKING and time.monotonic() < deadline:
+        time.sleep(0.01)
+    # on_complete fires while playback is still running; IDLE must wait.
+    assert engine.state == PTTState.SPEAKING
+
+    deadline = time.monotonic() + 2.0
+    while engine.state != PTTState.IDLE and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert engine.state == PTTState.IDLE
+    assert "on_speech_finished" in submitted
+
+
+def test_ptt_engine_reply_completes_immediately_without_tts(qapp, monkeypatch):
+    import numpy as np
+    import jarvis.daemon as daemon_module
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    class FakeManager:
+        def transcribe_ptt(self, audio, cfg=None):
+            return "hello jarvis"
+
+    def fake_submit(text, **kwargs):
+        kwargs["on_complete"]("answer")
+
+    monkeypatch.setattr(daemon_module, "submit_text_query", fake_submit)
+    engine = PushToTalkEngine(
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000),
+        FakeManager(),
+        voice_thread=None,
+        emit=lambda kind, data: None,
+    )
+    engine._start_recording = lambda: engine._set_state(PTTState.RECORDING)
+
+    engine.press()
+    engine.confirm("activation")
+    engine._chunks = [np.zeros(2000, dtype=np.float32)]
+    engine.release()
+    engine.confirm("deactivation")
+
+    deadline = time.monotonic() + 2.0
+    while engine.state != PTTState.IDLE and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert engine.state == PTTState.IDLE
+
+
+def test_ptt_engine_activation_watchdog_aborts(qapp):
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    engine = PushToTalkEngine(
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000),
+        SimpleNamespace(),
+        voice_thread=None,
+        emit=lambda kind, data: None,
+    )
+    engine._ACTIVATION_CONFIRM_TIMEOUT_S = 0.1
+    engine.press()
+    assert engine.state == PTTState.ACTIVATION_SOUND
+
+    deadline = time.monotonic() + 1.0
+    while engine.state != PTTState.IDLE and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert engine.state == PTTState.IDLE
+
+
+def test_submit_text_query_uses_shared_tts_and_speech_callbacks(qapp, monkeypatch):
+    import threading
+
+    import jarvis.daemon as daemon_module
+    from jarvis.reply import engine as engine_module
+
+    captured = {}
+    started = []
+    finished = []
+    completed = []
+    done = threading.Event()
+
+    class FakeTTS:
+        enabled = True
+        device = "default"
+
+    def fake_run(**kwargs):
+        captured.update(kwargs)
+        if kwargs.get("on_speech_started") is not None:
+            kwargs["on_speech_started"]()
+        if kwargs.get("on_speech_finished") is not None:
+            kwargs["on_speech_finished"]("completed")
+        return "hello there"
+
+    def on_started():
+        started.append(True)
+
+    def on_finished(outcome):
+        finished.append(outcome)
+
+    monkeypatch.setattr(engine_module, "run_reply_engine", fake_run)
+    monkeypatch.setattr(daemon_module, "_global_tts_engine", FakeTTS())
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace())
+    monkeypatch.setattr(daemon_module, "_global_db", object())
+    monkeypatch.setattr(daemon_module, "_global_dialogue_memory", object())
+
+    daemon_module.submit_text_query(
+        "hello",
+        on_complete=lambda reply: (completed.append(reply), done.set()),
+        on_speech_started=on_started,
+        on_speech_finished=on_finished,
+    )
+    assert done.wait(2.0)
+    assert captured["tts"] is not None
+    assert captured["spoken_output"] is True
+    assert captured["on_speech_started"] is on_started
+    assert captured["on_speech_finished"] is on_finished
+    assert started == [True]
+    assert finished == ["completed"]
+    assert completed == ["hello there"]
+
+
+def test_submit_text_query_without_tts_does_not_speak(qapp, monkeypatch):
+    import threading
+
+    import jarvis.daemon as daemon_module
+    from jarvis.reply import engine as engine_module
+
+    captured = {}
+    done = threading.Event()
+
+    def fake_run(**kwargs):
+        captured.update(kwargs)
+        return "plain text"
+
+    monkeypatch.setattr(engine_module, "run_reply_engine", fake_run)
+    monkeypatch.setattr(daemon_module, "_global_tts_engine", None)
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace())
+    monkeypatch.setattr(daemon_module, "_global_db", object())
+    monkeypatch.setattr(daemon_module, "_global_dialogue_memory", object())
+
+    daemon_module.submit_text_query(
+        "hello",
+        on_complete=lambda reply: done.set(),
+    )
+    assert done.wait(2.0)
+    assert captured["tts"] is None
+    assert captured["spoken_output"] is False
+
+
+def test_create_ptt_engine_passes_shared_tts(qapp, monkeypatch):
+    import jarvis.daemon as daemon_module
+
+    created = {}
+
+    class FakeEngine:
+        def __init__(self, cfg, manager, voice, emit=None, tts=None):
+            created.update(cfg=cfg, manager=manager, voice=voice, emit=emit, tts=tts)
+
+    manager = daemon_module.STTManager(SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    tts = object()
+    monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", manager)
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace())
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+    monkeypatch.setattr(daemon_module, "_global_tts_engine", tts)
+
+    daemon_module._create_ptt_engine(None)
+    assert created["manager"] is manager
+    assert created["tts"] is tts
+
+
+def test_ptt_ipc_full_sequence_uses_one_engine(qapp, monkeypatch, capsys):
+    import numpy as np
+
+    import jarvis.daemon as daemon_module
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    class FakeTTS:
+        enabled = True
+
+    class FakeManager:
+        def transcribe_ptt(self, audio, cfg=None):
+            return "hello jarvis"
+
+    engine = PushToTalkEngine(
+        SimpleNamespace(voice_control_mode="push_to_talk", sample_rate=16000),
+        FakeManager(),
+        voice_thread=None,
+        emit=lambda kind, data: None,
+        tts=FakeTTS(),
+    )
+    engine._start_recording = lambda: engine._set_state(PTTState.RECORDING)
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", engine)
+    submitted = {}
+    submits = []
+
+    def fake_submit(text, **kwargs):
+        submits.append(text)
+        submitted.update(kwargs)
+
+    monkeypatch.setattr(daemon_module, "submit_text_query", fake_submit)
+
+    assert daemon_module.handle_ptt_press_stdin_line(
+        '__PTT_PRESS__:{"request_id":"p1"}'
+    )
+    ack = capsys.readouterr().out
+    assert '"ok": true' in ack and '"id": "p1"' in ack
+    assert engine.state == PTTState.ACTIVATION_SOUND
+
+    assert daemon_module.handle_ptt_confirm_stdin_line(
+        '__PTT_CONFIRM__:{"phase":"activation","request_id":"c1"}'
+    )
+    assert engine.state == PTTState.RECORDING
+
+    engine._chunks = [np.zeros(2000, dtype=np.float32)]
+    assert daemon_module.handle_ptt_release_stdin_line(
+        '__PTT_RELEASE__:{"request_id":"r1"}'
+    )
+    assert engine.state == PTTState.DEACTIVATION_SOUND
+
+    assert daemon_module.handle_ptt_confirm_stdin_line(
+        '__PTT_CONFIRM__:{"phase":"deactivation","request_id":"c2"}'
+    )
+    deadline = time.monotonic() + 2.0
+    while "on_speech_started" not in submitted and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert engine.state in (PTTState.TRANSCRIBING, PTTState.PROCESSING)
+
+    submitted["on_speech_started"]()
+    assert engine.state == PTTState.SPEAKING
+    # PTT stays locked while the answer is spoken; a new press is ignored.
+    engine.press()
+    assert engine.state == PTTState.SPEAKING
+    assert len(submits) == 1
+    submitted["on_complete"]("answer")
+    # Generation is done, but playback has not finished; stay SPEAKING.
+    assert engine.state == PTTState.SPEAKING
+    submitted["on_speech_finished"]("completed")
+    assert engine.state == PTTState.IDLE
+
+
+def test_daemon_ack_is_emitted_before_engine_processing(qapp, monkeypatch):
+    import builtins
+
+    import jarvis.daemon as daemon_module
+
+    events = []
+
+    class Engine:
+        def press(self):
+            events.append("engine.press")
+
+        def release(self):
+            events.append("engine.release")
+
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", Engine())
+    real_print = builtins.print
+
+    def spy_print(*args, **kwargs):
+        if args:
+            events.append(str(args[0]))
+        return real_print(*args, **kwargs)
+
+    monkeypatch.setattr(builtins, "print", spy_print)
+
+    assert daemon_module.handle_ptt_press_stdin_line(
+        '__PTT_PRESS__:{"request_id":"p1"}'
+    )
+    ack_index = next(i for i, event in enumerate(events)
+                    if event.startswith("__PTT_ACK__"))
+    press_index = events.index("engine.press")
+    assert ack_index < press_index

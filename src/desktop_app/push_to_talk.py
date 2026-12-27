@@ -57,7 +57,6 @@ class PushToTalkController(QObject):
         self._app = None
         self._focus_filter_installed = False
         self._last_press: dict[str, float] = {}
-        self._release_timer: Optional[threading.Timer] = None
         self._ack_timer: Optional[threading.Timer] = None
         self._awaiting: Optional[tuple[str, str]] = None
         self._shutdown = threading.Event()
@@ -135,9 +134,6 @@ class PushToTalkController(QObject):
 
     def shutdown(self) -> None:
         self._shutdown.set()
-        if self._release_timer is not None:
-            self._release_timer.cancel()
-            self._release_timer = None
         if self._listener is not None:
             try:
                 self._listener.stop()
@@ -288,14 +284,6 @@ class PushToTalkController(QObject):
             self._state = PTTState.ERROR
         self.state_changed.emit(PTTState.ERROR.value)
         self.error.emit(f"Push-to-Talk daemon did not acknowledge {action} id={request_id}")
-
-    def _watchdog(self) -> None:
-        # Kept for compatibility; acknowledgement timeouts handle dead IPC.
-        with self._lock:
-            if self._awaiting is None:
-                return
-            action, request_id = self._awaiting
-        self._ack_timeout(action, request_id)
 
 
 def _normalize_key_name(name: str) -> str:

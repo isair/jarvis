@@ -1,5 +1,6 @@
 """Regression tests for the bundled-mode PTT poller timer."""
 
+import pytest
 from PyQt6.QtTest import QTest
 
 from desktop_app.app import JarvisSystemTray
@@ -100,3 +101,58 @@ def test_external_ptt_send_includes_request_id(qapp):
     assert tray.daemon_process.stdin.lines == [
         '__PTT_PRESS__:{"request_id": "req-123"}\n'
     ]
+
+
+def test_activation_sound_failure_aborts_before_recording(qapp, monkeypatch):
+    from desktop_app.app import JarvisSystemTray
+
+    class Sound:
+        last_error = "no output device"
+
+        def play(self, name):
+            assert name == "ptt_activate"
+            return False
+
+    class Controller:
+        def apply_status(self, state):
+            self.last = state
+
+    class Dash:
+        def __init__(self):
+            self.activity = []
+
+        def append_activity(self, text):
+            self.activity.append(text)
+
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    tray._sound_player = Sound()
+    tray._ptt_controller = Controller()
+    tray.dashboard_window = Dash()
+    commands = []
+    tray._send_ptt_command = lambda *args: commands.append(args)
+    import desktop_app.app as app_module
+
+    warnings = []
+
+    class FakeMessageBox:
+        @staticmethod
+        def warning(*args, **kwargs):
+            warnings.append(args)
+
+    monkeypatch.setattr(app_module, "QMessageBox", FakeMessageBox)
+
+    tray._on_ptt_daemon_status('__PTT_STATUS__:{"state": "ACTIVATION_SOUND"}')
+
+    assert len(commands) == 1
+    assert commands[0][0] == "release"
+    assert all("confirm" not in cmd[0] for cmd in commands)
+    assert warnings
+    assert any("Activation sound" in item for item in tray.dashboard_window.activity)
+
+
+def test_ptt_sound_duration_uses_bundled_file(qapp):
+    from desktop_app.app import JarvisSystemTray
+
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    assert tray._ptt_sound_duration("ptt_activate") == pytest.approx(0.16, abs=0.001)
+    assert tray._ptt_sound_duration("ptt_deactivate") == pytest.approx(0.14, abs=0.001)

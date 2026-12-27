@@ -1,20 +1,21 @@
-"""In-daemon Push-to-Talk engine with a 1s hold and sequenced sounds.
+"""In-daemon Push-to-Talk engine with an immediate activation cue.
 
 Protocol (stdin from desktop):
-  __PTT_PRESS__:          start hold timer
+  __PTT_PRESS__:          start activation cue (no artificial hold)
   __PTT_RELEASE__:        cancel/stop capture
   __PTT_CONFIRM__:{"phase":"activation"|"deactivation"}  sound finished
   __PTT_MODE__:{"mode":"push_to_talk"|"wake_word"}        runtime mode switch
 
-The daemon owns audio and Whisper; the desktop only owns key capture and
-sound playback acknowledgement.
+The daemon owns audio and Whisper; the desktop owns key capture and sound
+playback acknowledgement. Recording starts only after the desktop confirms the
+activation cue completed. The reply is spoken through the daemon's shared TTS
+engine; the engine returns to IDLE only after playback finishes.
 """
 
 from __future__ import annotations
 
 import json
 import threading
-import time
 from enum import Enum
 from typing import Optional
 
@@ -23,7 +24,6 @@ from ..debug import debug_log
 
 class PTTState(str, Enum):
     IDLE = "IDLE"
-    KEY_HOLD_PENDING = "KEY_HOLD_PENDING"
     ACTIVATION_SOUND = "ACTIVATION_SOUND"
     RECORDING = "RECORDING"
     DEACTIVATION_SOUND = "DEACTIVATION_SOUND"
@@ -34,24 +34,30 @@ class PTTState(str, Enum):
 
 
 class PushToTalkEngine:
+    # If the desktop never acknowledges the activation cue (e.g. it crashed),
+    # abort instead of leaving the engine stuck in ACTIVATION_SOUND. This is
+    # a failure watchdog, not a delay in the normal press path.
+    _ACTIVATION_CONFIRM_TIMEOUT_S = 5.0
+
     def __init__(self, cfg, stt_manager, voice_thread=None, emit=None,
-                 hold_seconds: float = 1.0):
+                 tts=None):
         self.cfg = cfg
         self.stt_manager = stt_manager
         self.voice_thread = voice_thread
         self._emit = emit or (lambda _type, _data: None)
+        self._tts = tts
         self._state = PTTState.IDLE
         self._lock = threading.RLock()
         self._held = threading.Event()
         self._stream = None
         self._chunks = []
         self._recording_started = False
-        self._hold_timer: Optional[threading.Timer] = None
         self._confirm_timer: Optional[threading.Timer] = None
+        self._activation_timer: Optional[threading.Timer] = None
+        self._speech_pending = False
         self._worker = None
         configured_mode = str(getattr(cfg, "voice_control_mode", "wake_word") or "wake_word").lower()
         self.mode = "push_to_talk" if configured_mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
-        self.hold_seconds = max(0.1, float(hold_seconds))
         self.activation_s = float(getattr(cfg, "ptt_activation_sound_s", 0.16) or 0.16)
         self.deactivation_s = float(getattr(cfg, "ptt_deactivation_sound_s", 0.14) or 0.14)
         if self.mode == "push_to_talk":
@@ -89,6 +95,11 @@ class PushToTalkEngine:
         mode = "push_to_talk" if mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
         with self._lock:
             self.mode = mode
+            for timer in (self._activation_timer, self._confirm_timer):
+                if timer is not None:
+                    timer.cancel()
+            self._activation_timer = None
+            self._confirm_timer = None
         if mode == "push_to_talk":
             # Stop any active capture and keep Vosk permanently quiet.
             voice = self.voice_thread
@@ -98,9 +109,6 @@ class PushToTalkEngine:
                 except Exception:
                     pass
             self._held.set()
-            if self._hold_timer is not None:
-                self._hold_timer.cancel()
-                self._hold_timer = None
             self._stop_stream()
             self._pause_all_vosk(True)
             self._set_state(PTTState.IDLE)
@@ -119,58 +127,85 @@ class PushToTalkEngine:
             if self._state not in (PTTState.IDLE, PTTState.ERROR):
                 debug_log(f"[PTT-ENGINE] press ignored in state {self._state.value}", "ptt")
                 return
-            debug_log("[PTT-ENGINE] press accepted; starting hold timer", "ptt")
             self._held.set()
             self._chunks = []
             self._recording_started = False
-            self._state = PTTState.KEY_HOLD_PENDING
-        debug_log("[PTT-ENGINE] hold pending", "ptt")
-        self._emit("status", {"state": PTTState.KEY_HOLD_PENDING.value})
+            self._speech_pending = False
+            # The cue starts immediately; the daemon must not delay it.
+            self._state = PTTState.ACTIVATION_SOUND
+        debug_log("[PTT-ENGINE] press accepted; activation cue started", "ptt")
+        self._emit("status", {"state": PTTState.ACTIVATION_SOUND.value})
         self._pause_vosk("ptt", True)
-        self._hold_timer = threading.Timer(self.hold_seconds, self._hold_elapsed)
-        self._hold_timer.daemon = True
-        self._hold_timer.start()
+        self._activation_timer = threading.Timer(
+            self._ACTIVATION_CONFIRM_TIMEOUT_S, self._confirm_activation_timeout)
+        self._activation_timer.daemon = True
+        self._activation_timer.start()
 
     def release(self) -> None:
         self._held.clear()
         with self._lock:
-            abort = self._state in (PTTState.KEY_HOLD_PENDING, PTTState.ACTIVATION_SOUND)
-            recording = self._state == PTTState.RECORDING
-            if abort:
-                if self._hold_timer is not None:
-                    self._hold_timer.cancel()
-                    self._hold_timer = None
+            state = self._state
+            abort = False
+            recording = False
+            recovered = False
+            if state == PTTState.ACTIVATION_SOUND:
+                if self._activation_timer is not None:
+                    self._activation_timer.cancel()
+                    self._activation_timer = None
                 self._state = PTTState.IDLE
+                abort = True
+            elif state == PTTState.RECORDING:
+                self._recording_started = False
+                self._state = PTTState.DEACTIVATION_SOUND
+                recording = True
+            elif state == PTTState.ERROR:
+                self._state = PTTState.IDLE
+                recovered = True
         if abort:
+            debug_log("[PTT-ENGINE] key released during activation cue; aborted", "ptt")
             self._emit("status", {"state": PTTState.IDLE.value})
             self._resume_vosk_for_mode()
             return
         if recording:
+            debug_log("[PTT-ENGINE] key released; recording stopped", "ptt")
             self._stop_stream()
-            with self._lock:
-                self._recording_started = False
-                self._state = PTTState.DEACTIVATION_SOUND
             self._emit("status", {"state": PTTState.DEACTIVATION_SOUND.value})
             # Safety timeout: if the desktop never acknowledges the sound,
             # proceed with transcription instead of hanging.
             self._confirm_timer = threading.Timer(3.0, self._confirm_deactivation_timeout)
             self._confirm_timer.daemon = True
             self._confirm_timer.start()
+            return
+        if recovered:
+            debug_log("[PTT-ENGINE] release recovered the engine from ERROR", "ptt")
+            self._emit("status", {"state": PTTState.IDLE.value})
+            self._resume_vosk_for_mode()
+            return
+        if state == PTTState.IDLE:
+            debug_log("[PTT-ENGINE] duplicate release ignored", "ptt")
+            return
+        debug_log(f"[PTT-ENGINE] release ignored in state {state.value} "
+                  "(transcription or playback in progress)", "ptt")
 
-    def _hold_elapsed(self) -> None:
+    def _confirm_activation_timeout(self) -> None:
         with self._lock:
-            if not self._held.is_set() or self._state != PTTState.KEY_HOLD_PENDING:
+            if self._state != PTTState.ACTIVATION_SOUND:
                 return
-            self._state = PTTState.ACTIVATION_SOUND
-        debug_log("[PTT-ENGINE] activation sound state", "ptt")
-        self._emit("status", {"state": PTTState.ACTIVATION_SOUND.value})
+            self._state = PTTState.IDLE
+        debug_log("[PTT-ENGINE] activation cue was not confirmed; aborted", "ptt")
+        self._emit("status", {"state": PTTState.IDLE.value})
+        self._resume_vosk_for_mode()
 
     def confirm(self, phase: str) -> None:
         if phase == "activation":
             with self._lock:
                 if self._state != PTTState.ACTIVATION_SOUND or not self._held.is_set():
                     return
+                if self._activation_timer is not None:
+                    self._activation_timer.cancel()
+                    self._activation_timer = None
                 self._state = PTTState.RECORDING
+            debug_log("[PTT-ENGINE] activation cue finished; recording", "ptt")
             self._start_recording()
         elif phase == "deactivation":
             with self._lock:
@@ -180,6 +215,7 @@ class PushToTalkEngine:
                     self._confirm_timer.cancel()
                     self._confirm_timer = None
                 self._state = PTTState.TRANSCRIBING
+            debug_log("[PTT-ENGINE] deactivation cue finished; transcription started", "ptt")
             self._transcribe_and_submit()
 
     def _confirm_deactivation_timeout(self) -> None:
@@ -187,6 +223,7 @@ class PushToTalkEngine:
             if self._state != PTTState.DEACTIVATION_SOUND:
                 return
             self._state = PTTState.TRANSCRIBING
+        debug_log("[PTT-ENGINE] deactivation cue was not confirmed; transcribing anyway", "ptt")
         self._transcribe_and_submit()
 
     def _start_recording(self) -> None:
@@ -241,16 +278,47 @@ class PushToTalkEngine:
             audio = np.concatenate(chunks, axis=0).flatten()
         sample_rate = int(getattr(self.cfg, "sample_rate", 16000))
         if audio is None or len(audio) < int(0.08 * sample_rate):
+            debug_log("[PTT-ENGINE] audio too short; discarding", "ptt")
             self._set_state(PTTState.IDLE)
             self._resume_vosk_for_mode()
             return
         self._set_state(PTTState.TRANSCRIBING)
+        debug_log("[PTT-ENGINE] transcription started", "ptt")
         self._worker = threading.Thread(target=self._transcribe_worker, args=(audio,), daemon=True)
         self._worker.start()
+
+    def _speech_started(self) -> None:
+        self._speech_pending = True
+        self._set_state(PTTState.SPEAKING)
+        print("[PTT] TTS synthesis started", flush=True)
+        debug_log("[PTT-ENGINE] TTS playback started", "ptt")
+
+    def _speech_finished(self, outcome: str) -> None:
+        self._speech_pending = False
+        suffix = "finished" if outcome == "completed" else f"failed: {outcome}"
+        print(f"[PTT] TTS playback {suffix}", flush=True)
+        debug_log(f"[PTT-ENGINE] TTS playback finished ({outcome})", "ptt")
+        self._set_state(PTTState.IDLE)
+        self._resume_vosk_for_mode()
+
+    def _complete(self, reply) -> None:
+        # The reply may still be in the TTS queue. Wait for the terminal
+        # callback so IDLE means "answer finished playing", not "generated".
+        if self._speech_pending:
+            return
+        if self._tts is not None and getattr(self._tts, "enabled", False):
+            # TTS enabled but no speech started (e.g. cancelled before output).
+            self._speech_pending = False
+        self._set_state(PTTState.IDLE)
+        self._resume_vosk_for_mode()
+        spoken = self._tts is not None and getattr(self._tts, "enabled", False)
+        debug_log(f"[PTT-ENGINE] reply complete (spoken={spoken})", "ptt")
 
     def _transcribe_worker(self, audio) -> None:
         try:
             text = self.stt_manager.transcribe_ptt(audio, self.cfg)
+            debug_log(f"[PTT-ENGINE] transcription finished "
+                      f"({len((text or '').strip())} chars)", "ptt")
             if not text or not text.strip():
                 self._set_state(PTTState.IDLE)
                 self._resume_vosk_for_mode()
@@ -259,14 +327,16 @@ class PushToTalkEngine:
             self._set_state(PTTState.PROCESSING)
             from ..daemon import submit_text_query
 
-            def _complete(_reply):
-                self._set_state(PTTState.IDLE)
-                self._resume_vosk_for_mode()
-
             def _busy():
                 self._fail("Jarvis is busy; try again shortly.")
 
-            submit_text_query(text, on_complete=_complete, on_busy=_busy)
+            submit_text_query(
+                text,
+                on_complete=self._complete,
+                on_busy=_busy,
+                on_speech_started=self._speech_started,
+                on_speech_finished=self._speech_finished,
+            )
         except Exception as exc:
             self._fail(str(exc))
 
@@ -281,6 +351,11 @@ class PushToTalkEngine:
 
     def _fail(self, message: str) -> None:
         self._stop_stream()
+        for timer in (self._activation_timer, self._confirm_timer):
+            if timer is not None:
+                timer.cancel()
+        self._activation_timer = None
+        self._confirm_timer = None
         with self._lock:
             self._recording_started = False
         debug_log(f"PTT error: {message}", "ptt")
@@ -290,10 +365,10 @@ class PushToTalkEngine:
 
     def shutdown(self) -> None:
         self._held.set()
-        for timer in (self._hold_timer, self._confirm_timer):
+        for timer in (self._activation_timer, self._confirm_timer):
             if timer is not None:
                 timer.cancel()
-        self._hold_timer = None
+        self._activation_timer = None
         self._confirm_timer = None
         self._stop_stream()
         self._pause_all_vosk(False)

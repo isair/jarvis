@@ -408,13 +408,16 @@ def submit_text_query(
     on_complete=None,
     on_busy=None,
     use_ipc: bool = False,
+    on_speech_started=None,
+    on_speech_finished=None,
 ) -> None:
     """Submit a text query to the reply engine (fire-and-forget).
 
-    Runs ``run_reply_engine`` on a worker thread with ``tts=None`` and the
-    shared global dialogue memory, so text and voice are one conversation.
-    Results are delivered via the per-call callbacks (bundled mode) and/or
-    ``__CHAT__:`` IPC events (subprocess mode).
+    Runs ``run_reply_engine`` on a worker thread with the daemon's single
+    shared TTS engine (when enabled) and the shared global dialogue memory,
+    so text and voice are one conversation. Results are delivered via the
+    per-call callbacks (bundled mode) and/or ``__CHAT__:`` IPC events
+    (subprocess mode).
 
     A second submission while one is running is rejected with a ``busy``
     event rather than queued. A running query can be cancelled with
@@ -478,15 +481,46 @@ def submit_text_query(
             print(f'⌨️ Typed: "{display_query}"', flush=True)
             _notify_chat("start", display_query, callbacks=callbacks, use_ipc=use_ipc)
             from .reply.engine import run_reply_engine
+            tts = _global_tts_engine
+            tts_enabled = bool(tts is not None and getattr(tts, "enabled", False))
+            if tts_enabled:
+                device = (getattr(tts, "audio_device", None)
+                          or getattr(tts, "output_device", None) or "default")
+                print(f"[TTS] engine selected: {type(tts).__name__}; "
+                      f"audio output device: {device}", flush=True)
+            else:
+                print("[TTS] disabled; replying with text only", flush=True)
+
+            def _default_speech_started() -> None:
+                print("[TTS] synthesis started", flush=True)
+                print("[TTS] playback started", flush=True)
+
+            def _default_speech_finished(outcome: str) -> None:
+                suffix = "finished" if outcome == "completed" else f"failed: {outcome}"
+                print(f"[TTS] playback {suffix}", flush=True)
+
+            speech_started = on_speech_started
+            speech_finished = on_speech_finished
+            if tts_enabled:
+                if speech_started is None:
+                    speech_started = _default_speech_started
+                if speech_finished is None:
+                    speech_finished = _default_speech_finished
+
             reply = run_reply_engine(
                 db=db,
                 cfg=cfg,
-                tts=None,
+                tts=tts,
                 text=text,
                 dialogue_memory=dm,
                 language=None,
                 quiet=True,
+                spoken_output=tts_enabled,
+                on_speech_started=speech_started,
+                on_speech_finished=speech_finished,
             )
+            if reply:
+                print(f"[TTS] response received ({len(reply)} chars)", flush=True)
             if cancel_event.is_set():
                 debug_log("chat query cancelled, dropping reply", "chat")
                 reply = None
@@ -693,6 +727,7 @@ def _create_ptt_engine(voice_thread) -> None:
                 _global_stt_manager,
                 voice_thread,
                 emit=_emit_ptt_event,
+                tts=get_tts_engine(),
             )
             _last_ptt_init_error = None
             print("  [PTT-INIT] engine ready", flush=True)
