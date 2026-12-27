@@ -1907,13 +1907,13 @@ class VoiceListener(threading.Thread):
                 debug_log(f"microphone permission check error: {e}", "voice")
                 print(f"  ⚠️  Microphone check error: {e}", flush=True)
 
-        # Kick off LLM warmups in parallel with Whisper load so the first
-        # user engagement doesn't pay cold-load cost on either model. All
-        # warmup output (Whisper + LLMs) is indented under this header to
-        # visually group the phase.
-        print("  🔥 Warming up models...", flush=True)
+        # No startup model warmup: Jarvis has exactly one chat model and no
+        # intent/router/embed model. LM Studio loads it on the first real
+        # request; a startup probe would only add latency and false failures.
+        print("     ℹ️ LLM warmup disabled: one chat model loads on demand", flush=True)
+        debug_log("LLM warmup disabled: single on-demand chat model", "voice")
         self._llm_warmup_started_at = time.time()
-        self._llm_warmup_threads = self._start_llm_warmup()
+        self._llm_warmup_threads = []
 
         if self._stt_engine == "whisper":
             # Determine and initialise Whisper backend
@@ -2214,10 +2214,10 @@ class VoiceListener(threading.Thread):
             self._whisper_backend = None
             debug_log("STT engine: Home Assistant Vosk", "voice")
 
-        # Wait for LLM probes before announcing "Listening!". A single
-        # 60s budget is shared across
-        # all warmup threads so a slow/down Ollama can't block us from
-        # listening — we'll just pay the cold-load cost on demand.
+        # No LLM warmup is performed and no probe blocks startup. The single
+        # chat model loads on demand; its error is reported by the request
+        # path. Keep the thread join only for compatibility with callers
+        # that inject warmup threads.
         warmup_threads = getattr(self, "_llm_warmup_threads", [])
         if warmup_threads:
             budget = 60.0
@@ -2225,13 +2225,11 @@ class VoiceListener(threading.Thread):
             for t in warmup_threads:
                 remaining = max(0.0, deadline - time.time())
                 t.join(timeout=remaining)
-
-            still_warming = any(t.is_alive() for t in warmup_threads)
-            self._report_llm_warmup()
-
-            if still_warming:
+            if any(t.is_alive() for t in warmup_threads):
                 debug_log("LLM warmup still running after 60s — continuing without", "voice")
                 print("     ⏳ Some model probes are still running; continuing startup.", flush=True)
+            else:
+                self._report_llm_warmup()
 
         # Audio parameters
         frame_ms = int(getattr(self.cfg, "vad_frame_ms", 20))
