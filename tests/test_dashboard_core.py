@@ -1,6 +1,7 @@
 """Jarvis HUD dashboard tests (offscreen Qt)."""
 
 import json
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -222,6 +223,53 @@ def test_dashboard_performance_details_withhold_non_completed(qapp, tmp_path):
         assert dialog.history_table.item(0, 4).text() == "—"
     finally:
         dialog.close()
+
+
+def test_dashboard_speech_card_reports_error_without_mpg123(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        shutil, "which",
+        lambda name: "/usr/bin/tool" if name != "mpg123" else None,
+    )
+    window = DashboardWindow(performance_path=tmp_path / "perf.json")
+    try:
+        assert window._tts_available is False
+        window._lm_connected = True
+        window._ha_state = "connected"
+        window._mic_available = True
+        window._update_status_cards()
+        assert window.status_cards["speech"]._status_text == "Fehler"
+    finally:
+        window.close()
+
+
+def test_dashboard_speech_card_ready_with_mpg123(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    window = DashboardWindow(performance_path=tmp_path / "perf.json")
+    try:
+        assert window._tts_available is True
+        window._lm_connected = True
+        window._ha_state = "connected"
+        window._mic_available = True
+        window._update_status_cards()
+        assert window.status_cards["speech"]._status_text == "Bereit"
+    finally:
+        window.close()
+
+
+def test_dashboard_refreshes_tts_availability(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        shutil, "which",
+        lambda name: None if name == "mpg123" else f"/usr/bin/{name}",
+    )
+    window = DashboardWindow(performance_path=tmp_path / "perf.json")
+    try:
+        assert window._tts_available is False
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+        window._live_status_worker = lambda: None
+        window._refresh_system_status()
+        assert window._tts_available is True
+    finally:
+        window.close()
 
 
 def test_dashboard_performance_details_shows_completed(qapp, tmp_path, dashboard):

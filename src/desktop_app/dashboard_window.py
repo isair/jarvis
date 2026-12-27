@@ -10,6 +10,7 @@ performance detail view.
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -549,8 +550,15 @@ class DashboardWindow(QWidget):
     def _read_tts_available(self) -> bool:
         try:
             from jarvis.config import load_settings
-            engine = str(getattr(load_settings(), "tts_engine", "") or "").lower()
-            return bool(engine) and engine not in ("none", "off", "disabled")
+            cfg = load_settings()
+            engine = str(getattr(cfg, "tts_engine", "") or "").lower()
+            if not engine or engine in ("none", "off", "disabled"):
+                return False
+            if not bool(getattr(cfg, "tts_enabled", True)):
+                return False
+            if engine == "home_assistant" and shutil.which("mpg123") is None:
+                return False
+            return True
         except Exception:
             return False
 
@@ -744,6 +752,10 @@ class DashboardWindow(QWidget):
                 self._mic_available = bool(inputs)
             except Exception:
                 self._mic_available = False
+
+            # Re-check the TTS player dependency so a newly installed mpg123
+            # is picked up without restarting the HUD.
+            self._tts_available = self._read_tts_available()
 
             if not hasattr(self, "_last_live_check") or (
                 time.monotonic() - self._last_live_check > 5.0
