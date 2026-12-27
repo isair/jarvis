@@ -68,9 +68,14 @@ from jarvis.utils.console import configure_utf8_streams
 from jarvis.llm.model_names import missing_ollama_models
 from jarvis.config import get_config_path, _default_db_path, get_model_recommendations, Settings
 from desktop_app.diary_dialog import DiaryUpdateDialog
-from desktop_app.themes import JARVIS_THEME_STYLESHEET, COLORS, apply_theme
+from desktop_app.themes import JARVIS_THEME_STYLESHEET, COLORS, apply_theme, ThemeManager
 from desktop_app.log_output import LogStream, clean_log, parse_progress
 from desktop_app.face_widget import FaceWindow
+from desktop_app.dashboard_window import DashboardWindow
+from desktop_app.push_to_talk import (
+    PushToTalkController, PTTConfig, PTTState, format_pynput_key,
+)
+from desktop_app.sounds import SoundPlayer
 from jarvis.timer_events import TIMER_ALARM_IPC_PREFIX, parse_alarm_event, alarm_event_token
 from desktop_app.timer_alarm_dialog import TimerAlarmDialog
 
@@ -1816,6 +1821,20 @@ class JarvisSystemTray:
         self.log_viewer = LogViewerWindow()
         self.log_signals = LogSignals()
         self.log_signals.new_log.connect(self.log_viewer.append_log)
+
+        # Theme manager (live theme switching)
+        try:
+            from jarvis.config import load_settings
+            cfg = load_settings()
+            self.theme_manager = ThemeManager.instance(
+                getattr(cfg, "ui_theme", "dark_amber"),
+                getattr(cfg, "ui_accent_color", None),
+                getattr(cfg, "ui_core_theme", None),
+            )
+        except Exception:
+            self.theme_manager = ThemeManager.instance()
+        self.theme_manager.theme_changed.connect(self._on_theme_changed)
+        self.theme_manager.core_theme_changed.connect(self._on_core_theme_changed)
         self.log_signals.voice_status.connect(self._on_voice_pause_status)
 
         # Timer-alarm dialogue (singleton, created lazily on the GUI
@@ -1831,6 +1850,24 @@ class JarvisSystemTray:
         # Note: Creating the face window also initializes the SpeakingState singleton
         # in the main thread, which is important for cross-thread signal delivery
         self.face_window = FaceWindow()
+        try:
+            from jarvis.config import load_settings
+            _cfg = load_settings()
+            _core_theme = getattr(_cfg, "ui_core_theme", None)
+        except Exception:
+            _core_theme = None
+        self.dashboard_window = DashboardWindow(core_theme=_core_theme)
+        # Push-to-Talk controller: global key capture, audio capture and
+        # Whisper transcription run off the GUI thread.
+        self._sound_player = SoundPlayer()
+        self._ptt_controller = PushToTalkController(
+            config=PTTConfig(),
+            play_sound=self._sound_player.play,
+        )
+        self._ptt_controller.state_changed.connect(self._on_ptt_state_changed)
+        self._ptt_controller.transcript_ready.connect(self._on_ptt_transcript)
+        self._ptt_controller.error.connect(self._on_ptt_error)
+        self._refresh_ptt_mode()
 
         # Create dictation history window (hidden by default)
         from desktop_app.dictation_history import DictationHistoryWindow
@@ -2264,6 +2301,9 @@ class JarvisSystemTray:
         self.log_viewer.activateWindow()
         self.face_window.show()
         self.face_window.raise_()
+        if getattr(self, "dashboard_window", None) is not None:
+            self.dashboard_window.show()
+            self.dashboard_window.raise_()
 
     def show_log_viewer(self) -> None:
         """Show the log viewer window and bring it to front."""
@@ -2405,6 +2445,137 @@ class JarvisSystemTray:
         """Show the face window and bring it to front."""
         self.face_window.show()
         self.face_window.raise_()
+
+    # -- Push-to-Talk --------------------------------------------------------
+
+    def _ptt_submit_text(self, text: str) -> None:
+        """Send transcribed text through the existing Jarvis chat pipeline."""
+        if self._chat_submit_fn is not None:
+            try:
+                self._chat_submit_fn(text)
+                return
+            except Exception as exc:
+                debug_log(f"PTT chat submit failed: {exc}", "voice")
+        try:
+            from jarvis.daemon import CHAT_QUERY_IPC_PREFIX
+            import json
+            if self.daemon_process is not None and self.daemon_process.stdin is not None:
+                self.daemon_process.stdin.write(
+                    f"{CHAT_QUERY_IPC_PREFIX}{json.dumps({'text': text}, ensure_ascii=False)}\n"
+                )
+                self.daemon_process.stdin.flush()
+        except Exception as exc:
+            debug_log(f"PTT fallback submit failed: {exc}", "voice")
+
+    def _set_voice_paused(self, paused: bool) -> None:
+        """Pause/resume the daemon listener so PTT never shares the mic."""
+        try:
+            from jarvis.daemon import VOICE_PAUSE_IPC_PREFIX
+            import json
+            if self.daemon_process is not None and self.daemon_process.stdin is not None:
+                self.daemon_process.stdin.write(
+                    f"{VOICE_PAUSE_IPC_PREFIX}{json.dumps({'paused': paused, 'request_id': 'ptt'})}\n"
+                )
+                self.daemon_process.stdin.flush()
+        except Exception:
+            pass
+
+    def _ptt_play(self, name: str) -> None:
+        self._sound_player.play(name)
+
+    def _on_ptt_state_changed(self, state: str) -> None:
+        try:
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.set_ptt_state(state)
+                if state in ("RECORDING", "TRANSCRIBING", "PROCESSING", "SPEAKING"):
+                    self._set_voice_paused(True)
+                elif state in ("IDLE", "ERROR"):
+                    self._set_voice_paused(False)
+            if state == "RECORDING":
+                self.dashboard_window.append_activity("Push-to-Takt: recording")
+            elif state == "TRANSCRIBING":
+                self.dashboard_window.append_activity("Push-to-Talk: transcribing")
+            elif state == "ERROR":
+                self.dashboard_window.append_activity("Push-to-Talk: error")
+        except Exception:
+            pass
+
+    def _on_ptt_transcript(self, text: str) -> None:
+        try:
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.append_activity(f"PTT transcript: {text[:120]}")
+        except Exception:
+            pass
+
+    def _on_ptt_error(self, message: str) -> None:
+        try:
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.append_activity(f"PTT error: {message}")
+        except Exception:
+            pass
+
+    def _refresh_ptt_mode(self) -> None:
+        """Reconcile the controller with the persisted speech mode."""
+        try:
+            from jarvis.config import load_settings
+            cfg = load_settings()
+            mode = str(getattr(cfg, "voice_control_mode", "wake_word"))
+            key = str(getattr(cfg, "push_to_talk_key", "Key.ctrl_r") or "Key.ctrl_r")
+        except Exception:
+            mode, key = "wake_word", "Key.ctrl_r"
+        if mode == "push_to_talk":
+            self._ptt_controller.configure(key)
+            self._ptt_controller.start()
+            self._set_voice_paused(True)
+        else:
+            self._ptt_controller.shutdown()
+            self._set_voice_paused(False)
+
+    def show_dashboard(self) -> None:
+        """Show the Jarvis dashboard window."""
+        # Keep the PTT key listener in sync with the last saved settings.
+        try:
+            self._refresh_ptt_mode()
+        except Exception:
+            pass
+        try:
+            self.dashboard_window.show()
+            self.dashboard_window.raise_()
+            self.dashboard_window.activateWindow()
+        except Exception as e:
+            from jarvis.debug import debug_log
+            debug_log(f"dashboard show failed: {e}", "gui")
+
+    def _on_theme_changed(self, theme: str, accent: object) -> None:
+        """Re-apply the theme to all open windows."""
+        try:
+            accent_str = accent if isinstance(accent, str) else None
+            from desktop_app.themes import apply_theme
+            apply_theme(self.log_viewer, theme, accent_str)
+            apply_theme(self.memory_viewer, theme, accent_str)
+            if hasattr(self, "dashboard_window"):
+                apply_theme(self.dashboard_window, theme, accent_str)
+                if hasattr(self.dashboard_window, "core"):
+                    self.dashboard_window.core.apply_theme(theme, accent_str)
+                    try:
+                        from jarvis.config import load_settings
+                        _ct = getattr(load_settings(), "ui_core_theme", None)
+                        if _ct:
+                            self.dashboard_window.apply_core_theme(_ct)
+                    except Exception:
+                        pass
+        except Exception as e:
+            from jarvis.debug import debug_log
+            debug_log(f"theme apply failed: {e}", "gui")
+
+    def _on_core_theme_changed(self, core_theme: str) -> None:
+        """Re-apply the energy core theme to the dashboard."""
+        try:
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.apply_core_theme(core_theme)
+        except Exception as e:
+            from jarvis.debug import debug_log
+            debug_log(f"core theme apply failed: {e}", "gui")
 
     def open_directory(self, directory_path: Path, directory_name: str) -> None:
         """Open a directory in the system file manager."""
@@ -2775,6 +2946,10 @@ class JarvisSystemTray:
                 self.log_signals.new_log.emit("🚀 Jarvis daemon started\n")
 
             self.is_listening = True
+            try:
+                self.dashboard_window._daemon_running = True
+            except Exception:
+                pass
             self.toggle_action.setText("⏻ Turn Off")
             self.status_action.setText("🟢 Status: Listening")
             self.update_icon()
@@ -3130,6 +3305,10 @@ class JarvisSystemTray:
 
             self._daemon_stop_expected = False
             self.is_listening = False
+            try:
+                self.dashboard_window._daemon_running = False
+            except Exception:
+                pass
             self.toggle_action.setText("▶️ Turn On")
             self.status_action.setText("⚪ Status: Stopped")
             self.update_icon()
@@ -3206,6 +3385,11 @@ class JarvisSystemTray:
             skip_diary: If True, skips the diary dialog during shutdown.
                        Used when quitting for an update to allow faster exit.
         """
+        # Stop push-to-talk first so no mic/stream survives app shutdown.
+        try:
+            self._ptt_controller.shutdown()
+        except Exception:
+            pass
         # Stop daemon if running
         if self.is_listening:
             self.stop_daemon(show_diary_dialog=not skip_diary)

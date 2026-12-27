@@ -38,6 +38,54 @@ COLORS = {
     "error_light": "#f87171",
 }
 
+THEME_PALETTES = {
+    "dark_amber": {"bg_primary": "#0a0b0f", "bg_secondary": "#12141a", "bg_tertiary": "#1a1d26", "bg_card": "#161920", "bg_hover": "#1e222c", "accent_primary": "#f59e0b", "accent_secondary": "#fbbf24", "text_primary": "#f4f4f5", "text_secondary": "#a1a1aa", "text_muted": "#71717a", "border": "#27272a"},
+    "dark_graphite": {"bg_primary": "#0d0e12", "bg_secondary": "#16181f", "bg_tertiary": "#1e2129", "bg_card": "#181b22", "bg_hover": "#22262f", "accent_primary": "#6b7280", "accent_secondary": "#9ca3af", "text_primary": "#e5e7eb", "text_secondary": "#9ca3af", "text_muted": "#6b7280", "border": "#2a2d35"},
+    "dark_blue": {"bg_primary": "#0a0e1a", "bg_secondary": "#111827", "bg_tertiary": "#1a2235", "bg_card": "#141b2d", "bg_hover": "#1e293b", "accent_primary": "#3b82f6", "accent_secondary": "#60a5fa", "text_primary": "#f1f5f9", "text_secondary": "#94a3b8", "text_muted": "#64748b", "border": "#1e293b"},
+    "light": {"bg_primary": "#f8fafc", "bg_secondary": "#f1f5f9", "bg_tertiary": "#e2e8f0", "bg_card": "#ffffff", "bg_hover": "#e8edf3", "accent_primary": "#d97706", "accent_secondary": "#f59e0b", "text_primary": "#0f172a", "text_secondary": "#475569", "text_muted": "#94a3b8", "border": "#cbd5e1"},
+}
+
+def _resolve_palette(theme, accent=None):
+    p = dict(THEME_PALETTES.get(theme, THEME_PALETTES["dark_amber"]))
+    if accent:
+        p["accent_primary"] = accent
+        p["accent_secondary"] = accent
+    return p
+
+def get_theme_stylesheet(theme: str = "dark_amber", accent: str | None = None) -> str:
+    p = _resolve_palette(theme, accent)
+    is_light = theme == "light"
+    text_on_accent = "#0a0b0f"
+    return f"""
+    QWidget {{ background-color: {p['bg_primary']}; color: {p['text_primary']}; }}
+    QMainWindow, QDialog, QWizard, QWizardPage {{ background-color: {p['bg_primary']}; }}
+    QPushButton {{ background-color: {p['bg_secondary']}; color: {p['text_primary']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 6px 14px; }}
+    QPushButton:hover {{ background-color: {p['bg_hover']}; border-color: {p['accent_primary']}; }}
+    QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background-color: {p['bg_secondary']}; color: {p['text_primary']}; border: 1px solid {p['border']}; border-radius: 6px; padding: 4px 8px; }}
+    QLineEdit:focus, QTextEdit:focus {{ border-color: {p['accent_primary']}; }}
+    QLabel {{ color: {p['text_primary']}; }}
+    QGroupBox {{ border: 1px solid {p['border']}; border-radius: 8px; margin-top: 12px; padding-top: 8px; color: {p['text_secondary']}; font-weight: 600; }}
+    QTabWidget::pane {{ border: 1px solid {p['border']}; border-radius: 8px; }}
+    QTabBar::tab {{ background: {p['bg_secondary']}; color: {p['text_secondary']}; border: 1px solid {p['border']}; border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; padding: 6px 14px; margin-right: 2px; }}
+    QTabBar::tab:selected {{ background: {p['bg_secondary']}; color: {p['accent_secondary']}; }}
+    QTabBar::tab:hover {{ background: {p['bg_hover']}; }}
+    QScrollBar:vertical {{ background: transparent; width: 8px; }}
+    QScrollBar::handle:vertical {{ background: {p['border']}; border-radius: 4px; min-height: 20px; }}
+    QScrollBar::handle:vertical:hover {{ background: {p['accent_primary']}; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+    QMenuBar {{ background: {p['bg_secondary']}; color: {p['text_primary']}; }}
+    QMenuBar::item:selected {{ background: {p['bg_hover']}; }}
+    QMenu {{ background: {p['bg_secondary']}; color: {p['text_primary']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 4px; menu-scrollable: 1; }}
+    QMenu::item {{ padding: 8px 24px; border-radius: 4px; }}
+    QMenu::item:selected {{ background: {p['accent_primary']}; color: {text_on_accent}; }}
+    QMenu::item:disabled {{ color: {p['text_muted']}; }}
+    QToolTip {{ background: {p['bg_secondary']}; color: {p['text_primary']}; border: 1px solid {p['border']}; border-radius: 4px; padding: 4px; }}
+    QProgressBar {{ background: {p['bg_secondary']}; border: 1px solid {p['border']}; border-radius: 4px; text-align: center; }}
+    QProgressBar::chunk {{ background: {p['accent_primary']}; border-radius: 3px; }}
+    """
+
+
+
 CHAT_THEME_STYLESHEET = f"""
     QMainWindow#chatWindow, QWidget#phoneShell {{ background: transparent; }}
     QWidget#chatSurface {{
@@ -605,8 +653,90 @@ def _ensure_icons() -> dict[str, str]:
     return paths
 
 
-def apply_theme(widget) -> None:
+def apply_theme(widget, theme: str = "dark_amber", accent: str | None = None) -> None:
     """Apply the Jarvis theme to a Qt widget, including SVG-based indicator icons."""
     icons = _ensure_icons()
     icon_css = _ICON_STYLESHEET_TEMPLATE.format(**icons)
-    widget.setStyleSheet(JARVIS_THEME_STYLESHEET + icon_css)
+    try:
+        stylesheet = get_theme_stylesheet(theme, accent)
+    except Exception:
+        stylesheet = JARVIS_THEME_STYLESHEET
+    widget.setStyleSheet(stylesheet + icon_css)
+
+
+from PyQt6.QtCore import QObject, pyqtSignal
+
+
+class ThemeManager(QObject):
+    theme_changed = pyqtSignal(str, object)
+    core_theme_changed = pyqtSignal(str)
+
+    _instance = None
+
+    def __init__(self, theme: str = "dark_amber", accent: str | None = None,
+                 core_theme: str | None = None):
+        super().__init__()
+        self._theme = theme
+        self._accent = accent
+        self._core_theme = core_theme
+
+    @classmethod
+    def instance(cls, theme: str = "dark_amber", accent: str | None = None,
+                 core_theme: str | None = None):
+        if cls._instance is None:
+            cls._instance = cls(theme, accent, core_theme)
+        return cls._instance
+
+    @classmethod
+    def reset(cls):
+        cls._instance = None
+
+    @property
+    def theme(self) -> str:
+        return self._theme
+
+    @property
+    def accent(self) -> str | None:
+        return self._accent
+
+    @property
+    def core_theme(self) -> str | None:
+        return self._core_theme
+
+    def set_theme(self, theme: str, accent: str | None = None) -> None:
+        if theme not in THEME_PALETTES:
+            theme = "dark_amber"
+        changed = (theme != self._theme) or (accent != self._accent)
+        self._theme = theme
+        self._accent = accent
+        if changed:
+            self.theme_changed.emit(theme, accent)
+
+    def set_core_theme(self, core_theme: str | None) -> None:
+        if core_theme is None:
+            return
+        changed = (core_theme != self._core_theme)
+        self._core_theme = core_theme
+        if changed:
+            self.core_theme_changed.emit(core_theme)
+
+    def stylesheet(self) -> str:
+        return get_theme_stylesheet(self._theme, self._accent)
+
+
+# Re-export energy core themes for convenience / settings.
+try:
+    from desktop_app.ai_core_widget import (
+        CORE_THEMES, CORE_STYLES, ENERGY_CORES, REACTOR_THEMES, AI_CORE_THEMES,
+        CORE_THEME_NAMES, CORE_THEME_CHOICES, CORE_THEME_LIST, DEFAULT_CORE_THEME,
+    )
+except Exception:
+    CORE_THEMES = {}
+    CORE_STYLES = {}
+    ENERGY_CORES = {}
+    REACTOR_THEMES = {}
+    AI_CORE_THEMES = {}
+    CORE_THEME_NAMES = []
+    CORE_THEME_CHOICES = []
+    CORE_THEME_LIST = []
+    DEFAULT_CORE_THEME = "classic_amber"

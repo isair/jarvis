@@ -141,6 +141,9 @@ class Settings:
     tts_engine: str  # "piper" (default) or "chatterbox"
     tts_voice: str | None
     tts_rate: int | None  # Words per minute (WPM), 200=normal
+    tts_home_assistant_url: str
+    tts_home_assistant_entity_id: str
+    tts_home_assistant_token_file: str
     tts_chatterbox_device: str  # "cuda", "auto", or "cpu" for Chatterbox
     tts_chatterbox_audio_prompt: str | None  # Path to audio file for voice cloning with Chatterbox
     tts_chatterbox_exaggeration: float  # Emotion exaggeration control (0.0-1.0+)
@@ -179,9 +182,23 @@ class Settings:
     whisper_backend: str  # "auto", "mlx", or "faster-whisper"
     whisper_device: str  # "cuda", "auto", or "cpu" (only for faster-whisper)
     whisper_compute_type: str
+    whisper_cpu_threads: int  # 0 = auto (capped at 4 physical-oriented threads)
+    whisper_beam_size: int  # 1 = fast greedy decoding
+    whisper_vad_filter: bool  # extra Whisper VAD; off when the app VAD/endpoint handles segmentation
     whisper_min_confidence: float
     whisper_no_speech_threshold: float
     whisper_min_audio_duration: float
+
+    # Speech-to-Text Engine Selection
+    stt_engine: str  # "vosk", "whisper", or "auto" (vosk preferred, whisper fallback)
+    vosk_wyoming_host: str
+    vosk_wyoming_port: int
+    vosk_ha_url: str
+    vosk_ha_entity: str
+    vosk_language: str
+    vosk_model: str
+    vosk_timeout_sec: float
+    vosk_fallback_to_whisper: bool
 
     # Voice Activity Detection (VAD)
     vad_enabled: bool
@@ -193,7 +210,24 @@ class Settings:
     tts_max_utterance_ms: int
 
     # UI/UX Features
+    ui_theme: str  # "dark_amber", "dark_graphite", "dark_blue", "light"
+    ui_accent_color: str  # hex color, e.g. "#f59e0b"
+    ui_core_theme: str  # energy core theme id (see desktop_app.ai_core_widget.CORE_THEMES)
+    core_theme: str  # alias for ui_core_theme
+    ai_core_theme: str  # alias for ui_core_theme
+    core_style: str  # alias for ui_core_theme
+    energy_core: str  # alias for ui_core_theme
+    reactor_theme: str  # alias for ui_core_theme
+    ai_core_style: str  # alias for ui_core_theme
+    ui_core: str  # alias for ui_core_theme
+    ui_core_style: str  # alias for ui_core_theme
+    ui_energy_core: str  # alias for ui_core_theme
+    core: str  # alias for ui_core_theme
+    style: str  # alias for ui_core_theme
     tune_enabled: bool
+    voice_control_mode: str  # "wake_word" or "push_to_talk"
+    push_to_talk_key: str  # Qt key name, e.g. "Key_Control" (right ctrl)
+    push_to_talk_enabled: bool
     hot_window_enabled: bool
     hot_window_seconds: float
     low_power_mode: bool
@@ -553,6 +587,9 @@ def get_default_config() -> Dict[str, Any]:
         "tts_engine": "piper",  # "piper" (default) or "chatterbox"
         "tts_voice": None,
         "tts_rate": 200,  # Words per minute (WPM), 200=normal
+        "tts_home_assistant_url": "http://192.168.178.105:8123",
+        "tts_home_assistant_entity_id": "tts.zubairs_zimmer_pico_tts_de_de",
+        "tts_home_assistant_token_file": "~/.config/jarvis/ha_token",
         "tts_chatterbox_device": "cuda",  # "cuda" (recommended), "auto", or "cpu"
         "tts_chatterbox_audio_prompt": None,  # Path to audio file for voice cloning
         "tts_chatterbox_exaggeration": 0.5,  # Emotion exaggeration (0.0-1.0+)
@@ -581,13 +618,27 @@ def get_default_config() -> Dict[str, Any]:
         "wake_fuzzy_ratio": 0.78,
 
         # Whisper Speech Recognition
-        "whisper_model": "medium",
+        "whisper_model": "tiny",
         "whisper_backend": "auto",  # "auto" (MLX on Apple Silicon, else faster-whisper), "mlx", or "faster-whisper"
         "whisper_device": "auto",  # "cuda" (recommended if available), "auto", or "cpu" (only for faster-whisper)
         "whisper_compute_type": "int8",
+        "whisper_cpu_threads": 0,  # 0 = auto (min(4, cpu_count))
+        "whisper_beam_size": 1,  # fast greedy decoding
+        "whisper_vad_filter": False,  # app VAD/endpoint handles segmentation by default
         "whisper_min_confidence": 0.3,  # Filter low-confidence segments (hallucinations)
         "whisper_no_speech_threshold": 0.5,  # Hard cutoff: reject segments where no_speech_prob >= this
         "whisper_min_audio_duration": 0.15,
+
+        # Speech-to-Text Engine
+        "stt_engine": "vosk",  # "vosk", "whisper", or "auto"
+        "vosk_wyoming_host": "192.168.178.105",
+        "vosk_wyoming_port": 10400,
+        "vosk_ha_url": "http://192.168.178.105:8123",
+        "vosk_ha_entity": "stt.vosk",
+        "vosk_language": "de",
+        "vosk_model": "vosk-model-small-de-0.15",
+        "vosk_timeout_sec": 10.0,
+        "vosk_fallback_to_whisper": True,
 
         # Voice Activity Detection (VAD)
         "vad_enabled": True,
@@ -600,6 +651,23 @@ def get_default_config() -> Dict[str, Any]:
 
         # UI/UX Features
         "tune_enabled": True,
+        "voice_control_mode": "wake_word",
+        "push_to_talk_key": "Key_Control",
+        "push_to_talk_enabled": False,
+        "ui_theme": "dark_amber",
+        "ui_accent_color": "#f59e0b",
+        "ui_core_theme": "classic_amber",
+        "core_theme": "classic_amber",
+        "ai_core_theme": "classic_amber",
+        "core_style": "classic_amber",
+        "energy_core": "classic_amber",
+        "reactor_theme": "classic_amber",
+        "ai_core_style": "classic_amber",
+        "ui_core": "classic_amber",
+        "ui_core_style": "classic_amber",
+        "ui_energy_core": "classic_amber",
+        "core": "classic_amber",
+        "style": "classic_amber",
         "hot_window_enabled": True,
         "hot_window_seconds": 3.0,
         "low_power_mode": False,
@@ -767,7 +835,7 @@ def load_settings() -> Settings:
     use_stdin = bool(merged.get("use_stdin", False))
     tts_enabled = bool(merged.get("tts_enabled", True))
     tts_engine = str(merged.get("tts_engine", "piper")).lower()
-    if tts_engine not in ("piper", "chatterbox"):
+    if tts_engine not in ("piper", "chatterbox", "home_assistant"):
         tts_engine = "piper"  # Default to piper if invalid value
     tts_voice_val = merged.get("tts_voice")
     tts_voice = None if tts_voice_val in (None, "", "null") else str(tts_voice_val)
@@ -776,6 +844,21 @@ def load_settings() -> Settings:
         tts_rate = None if tts_rate_val in (None, "", "null") else int(tts_rate_val)
     except Exception:
         tts_rate = None
+    tts_home_assistant_url = str(
+        merged.get("tts_home_assistant_url", "http://192.168.178.105:8123")
+    ).rstrip("/")
+    tts_home_assistant_entity_id = str(
+        merged.get(
+            "tts_home_assistant_entity_id",
+            "tts.zubairs_zimmer_pico_tts_de_de",
+        )
+    ).strip()
+    tts_home_assistant_token_file = _expand_path(
+        merged.get(
+            "tts_home_assistant_token_file",
+            "~/.config/jarvis/ha_token",
+        )
+    ) or "~/.config/jarvis/ha_token"
     tts_chatterbox_device = str(merged.get("tts_chatterbox_device", "cuda")).lower()
     if tts_chatterbox_device not in ("cuda", "auto", "cpu"):
         tts_chatterbox_device = "cuda"  # Default to cuda if invalid value
@@ -810,6 +893,9 @@ def load_settings() -> Settings:
     if whisper_device not in ("cuda", "auto", "cpu"):
         whisper_device = "auto"
     whisper_compute_type = str(merged.get("whisper_compute_type", "int8"))
+    whisper_cpu_threads = int(merged.get("whisper_cpu_threads", 0) or 0)
+    whisper_beam_size = int(merged.get("whisper_beam_size", 1) or 1)
+    whisper_vad_filter = bool(merged.get("whisper_vad_filter", False))
     voice_min_energy = float(merged.get("voice_min_energy", 0.02))
     vad_enabled = bool(merged.get("vad_enabled", True))
     vad_aggressiveness = int(merged.get("vad_aggressiveness", 2))
@@ -820,8 +906,38 @@ def load_settings() -> Settings:
     tts_max_utterance_ms = int(merged.get("tts_max_utterance_ms", 3000))
     sample_rate = int(merged.get("sample_rate", 16000))
     tune_enabled = bool(merged.get("tune_enabled", True))
+    voice_control_mode = str(merged.get("voice_control_mode", "wake_word"))
+    if voice_control_mode not in ("wake_word", "push_to_talk"):
+        voice_control_mode = "wake_word"
+    push_to_talk_key = str(merged.get("push_to_talk_key", "Key_Control"))
+    push_to_talk_enabled = bool(merged.get("push_to_talk_enabled", False))
     hot_window_enabled = bool(merged.get("hot_window_enabled", True))
     hot_window_seconds = float(merged.get("hot_window_seconds", 3.0))
+
+    # UI Theme
+    ui_theme = str(merged.get("ui_theme", "dark_amber"))
+    if ui_theme not in ("dark_amber", "dark_graphite", "dark_blue", "light"):
+        ui_theme = "dark_amber"
+    ui_accent_color = str(merged.get("ui_accent_color", "#f59e0b"))
+    _core_theme_aliases = ("ui_core_theme", "ui_core", "ui_core_style", "ui_energy_core", "core_theme", "ai_core_theme", "core_style", "energy_core", "reactor_theme", "ai_core_style", "core", "style")
+    _raw_core = ""
+    for _k in _core_theme_aliases:
+        _v = merged.get(_k)
+        if _v:
+            _raw_core = str(_v)
+            break
+    if not _raw_core:
+        _raw_core = str(merged.get("ui_core_theme", "classic_amber"))
+    _valid_cores = {"classic_amber", "arc_reactor", "plasma_violet", "emerald_pulse",
+                    "crimson_core", "frost_ice", "golden_sun", "neon_magenta",
+                    "void_purple", "solar_flare"}
+    if _raw_core not in _valid_cores:
+        # try slugify
+        _slug = _raw_core.lower().replace(" ", "_").replace("-", "_")
+        _raw_core = _slug if _slug in _valid_cores else "classic_amber"
+    ui_core_theme = _raw_core
+    core_theme = ui_core_theme
+    ai_core_theme = ui_core_theme
     low_power_mode = bool(merged.get("low_power_mode", False))
     echo_energy_threshold = float(merged.get("echo_energy_threshold", 2.0))
     echo_tolerance = float(merged.get("echo_tolerance", 0.3))
@@ -899,6 +1015,20 @@ def load_settings() -> Settings:
     whisper_min_confidence = float(merged.get("whisper_min_confidence", 0.4))
     whisper_no_speech_threshold = float(merged.get("whisper_no_speech_threshold", 0.5))
     whisper_min_audio_duration = float(merged.get("whisper_min_audio_duration", 0.3))
+
+    # Speech-to-Text Engine
+    stt_engine = str(merged.get("stt_engine", "vosk")).lower()
+    if stt_engine not in ("vosk", "whisper", "auto"):
+        stt_engine = "vosk"
+    vosk_wyoming_host = str(merged.get("vosk_wyoming_host", "192.168.178.105"))
+    vosk_wyoming_port = int(merged.get("vosk_wyoming_port", 10400))
+    vosk_ha_url = str(merged.get("vosk_ha_url", "http://192.168.178.105:8123"))
+    vosk_ha_entity = str(merged.get("vosk_ha_entity", "stt.vosk"))
+    vosk_language = str(merged.get("vosk_language", "de"))
+    vosk_model = str(merged.get("vosk_model", "vosk-model-small-de-0.15"))
+    vosk_timeout_sec = float(merged.get("vosk_timeout_sec", 10.0))
+    vosk_fallback_to_whisper = bool(merged.get("vosk_fallback_to_whisper", True))
+
     llm_chat_timeout_sec = float(merged.get("llm_chat_timeout_sec", 180.0))
     llm_tools_timeout_sec = float(merged.get("llm_tools_timeout_sec", 300.0))
     llm_digest_timeout_sec = float(merged.get("llm_digest_timeout_sec", 8.0))
@@ -936,6 +1066,9 @@ def load_settings() -> Settings:
         tts_engine=tts_engine,
         tts_voice=tts_voice,
         tts_rate=tts_rate,
+        tts_home_assistant_url=tts_home_assistant_url,
+        tts_home_assistant_entity_id=tts_home_assistant_entity_id,
+        tts_home_assistant_token_file=tts_home_assistant_token_file,
         tts_chatterbox_device=tts_chatterbox_device,
         tts_chatterbox_audio_prompt=tts_chatterbox_audio_prompt,
         tts_chatterbox_exaggeration=tts_chatterbox_exaggeration,
@@ -974,9 +1107,23 @@ def load_settings() -> Settings:
         whisper_backend=whisper_backend,
         whisper_device=whisper_device,
         whisper_compute_type=whisper_compute_type,
+        whisper_cpu_threads=whisper_cpu_threads,
+        whisper_beam_size=whisper_beam_size,
+        whisper_vad_filter=whisper_vad_filter,
         whisper_min_confidence=whisper_min_confidence,
         whisper_no_speech_threshold=whisper_no_speech_threshold,
         whisper_min_audio_duration=whisper_min_audio_duration,
+
+        # Speech-to-Text Engine
+        stt_engine=stt_engine,
+        vosk_wyoming_host=vosk_wyoming_host,
+        vosk_wyoming_port=vosk_wyoming_port,
+        vosk_ha_url=vosk_ha_url,
+        vosk_ha_entity=vosk_ha_entity,
+        vosk_language=vosk_language,
+        vosk_model=vosk_model,
+        vosk_timeout_sec=vosk_timeout_sec,
+        vosk_fallback_to_whisper=vosk_fallback_to_whisper,
 
         # Voice Activity Detection (VAD)
         vad_enabled=vad_enabled,
@@ -989,8 +1136,27 @@ def load_settings() -> Settings:
 
         # UI/UX Features
         tune_enabled=tune_enabled,
+        voice_control_mode=voice_control_mode,
+        push_to_talk_key=push_to_talk_key,
+        push_to_talk_enabled=push_to_talk_enabled,
         hot_window_enabled=hot_window_enabled,
         hot_window_seconds=hot_window_seconds,
+
+        # UI Theme
+        ui_theme=ui_theme,
+        ui_accent_color=ui_accent_color,
+        ui_core_theme=ui_core_theme,
+        core_theme=core_theme,
+        ai_core_theme=ai_core_theme,
+        core_style=ui_core_theme,
+        energy_core=ui_core_theme,
+        reactor_theme=ui_core_theme,
+        ai_core_style=ui_core_theme,
+        ui_core=ui_core_theme,
+        ui_core_style=ui_core_theme,
+        ui_energy_core=ui_core_theme,
+        core=ui_core_theme,
+        style=ui_core_theme,
         low_power_mode=low_power_mode,
         echo_energy_threshold=echo_energy_threshold,
         echo_tolerance=echo_tolerance,
