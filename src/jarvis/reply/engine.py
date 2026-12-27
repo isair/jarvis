@@ -28,6 +28,7 @@ from ..tools.builtin.stop import STOP_SIGNAL
 from ..debug import debug_log
 from ..llm import (
     CHAT_CONTEXT_TOKENS,
+    ContextOverflowError,
     extract_text_from_response,
     get_embedding_backend,
     get_llm_backend,
@@ -53,6 +54,91 @@ def _chat_tool_payload(use_text_tools, tools_json_schema, tool_schemas, max_turn
             "response_schema": reply_output_schema(tool_schemas, max(1, max_turns)),
         }
     return tools_schema, extra_options
+
+
+_CONTEXT_RESPONSE_RESERVE = 512
+_CONTEXT_BUDGET = max(3072, CHAT_CONTEXT_TOKENS - _CONTEXT_RESPONSE_RESERVE)
+_MAX_PROMPT_TOOLS = 8
+_MAX_MEMORY_CHARS = 6000
+_MAX_RECENT_MESSAGES = 8
+_MAX_RECENT_CONTENT_CHARS = 2000
+_CONTEXT_OVERFLOW_REPLY = (
+    "Die Anfrage ist zu lang für den verfügbaren Kontext. "
+    "Bitte kürze sie oder teile sie in Teilen."
+)
+
+
+def _prompt_tool_names(names, extra=None):
+    """Bound the tool catalogue sent to the model while keeping escape hatches."""
+    ordered = list(extra or []) + list(names)
+    protected = [name for name in ("stop", "toolSearchTool") if name in ordered]
+    rest = [name for name in ordered if name not in protected]
+    return (protected + rest)[:_MAX_PROMPT_TOOLS]
+
+
+def _bound_memory_text(text: str) -> str:
+    if len(text) <= _MAX_MEMORY_CHARS:
+        return text
+    return text[:_MAX_MEMORY_CHARS] + "\n… (memory context truncated)"
+
+
+def _bound_recent_messages(messages: list) -> list:
+    bounded = []
+    for message in list(messages)[-_MAX_RECENT_MESSAGES:]:
+        row = dict(message)
+        content = row.get("content")
+        if isinstance(content, str) and len(content) > _MAX_RECENT_CONTENT_CHARS:
+            row["content"] = content[:_MAX_RECENT_CONTENT_CHARS] + "\n… (tool/result truncated)"
+        bounded.append(row)
+    return bounded
+
+
+def _estimate_message_tokens(messages: list) -> int:
+    """Conservative token estimate (characters/3 plus per-message overhead)."""
+    total = 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            total += max(1, len(content) // 4) + 4
+        for call in message.get("tool_calls") or []:
+            try:
+                encoded = json.dumps(call, ensure_ascii=False)
+            except (TypeError, ValueError):
+                encoded = str(call)
+            total += max(1, len(encoded) // 4) + 4
+    return total
+
+
+def _trim_messages_for_budget(messages: list, protected_ids: set, budget: int) -> bool:
+    """Trim old history/tool results, never the system or current request."""
+    while _estimate_message_tokens(messages) > budget:
+        removable = [i for i, message in enumerate(messages) if id(message) not in protected_ids]
+        if not removable:
+            return False
+        index = removable[0]
+        message = messages[index]
+        content = message.get("content")
+        if isinstance(content, str) and len(content) > 1200:
+            # Keep the truncation below the next threshold so the loop makes
+            # progress and then removes the message instead of truncating it
+            # forever.
+            message["content"] = content[:800] + "\n… (truncated)"
+            continue
+        messages.pop(index)
+    return True
+
+
+def _ensure_context_budget(messages: list, user_msg_index: int) -> bool:
+    protected = {id(messages[0]), id(messages[user_msg_index])}
+    if _trim_messages_for_budget(messages, protected, _CONTEXT_BUDGET):
+        return True
+    debug_log(
+        f"context budget exceeded after trimming: estimate={_estimate_message_tokens(messages)} "
+        f"budget={_CONTEXT_BUDGET} system_chars={len(str(messages[0].get('content', '')))} "
+        f"messages={len(messages)}; returning concise reply",
+        "planning",
+    )
+    return False
 
 
 def chat_with_messages(cfg, messages, *, timeout_sec=30.0, extra_options=None,
@@ -1276,6 +1362,19 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     redacted = redact(text)
     transcript_context = speech_context.render() if speech_context else ""
 
+    # Concise, non-sensitive routing trace. Raw user text is never logged.
+    _routing_calls = {"memory": False, "planner": False, "tools": False, "llm": False}
+
+    def _log_routing(intent: str, route: Optional[str] = None) -> None:
+        debug_log(
+            f"routing: intent={intent} route={route or 'none'} "
+            f"memory={'yes' if _routing_calls['memory'] else 'no'} "
+            f"planner={'yes' if _routing_calls['planner'] else 'no'} "
+            f"tools={'yes' if _routing_calls['tools'] else 'no'} "
+            f"llm={'yes' if _routing_calls['llm'] else 'no'}",
+            "routing",
+        )
+
     # Step 1b: Deterministic fast path. Everyday commands (system stats,
     # time, weather, app launch, volume, HA lights, identity) never reach
     # the planner, the tool router or the chat model. This is what keeps
@@ -1284,6 +1383,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         from ..listening.intent_router import (
             clarification_reply,
             is_incomplete_input,
+            looks_knowledge_chat,
             looks_reply_only,
             route_deterministic,
         )
@@ -1294,8 +1394,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         _route = None
         _router_available = False
     if _route is not None:
+        _log_routing("command", _route.tool or "reply")
         if _route.reply:
-            debug_log(f"deterministic reply: {redacted!r}", "planning")
             return _route.reply
         if _route.tool:
             # Import under a private name so the module-level
@@ -1333,17 +1433,18 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         if is_smalltalk(redacted):
             _canned = smalltalk_reply(redacted, "Jarvis")
             if _canned:
-                debug_log(f"deterministic small talk: {redacted!r}", "planning")
+                _log_routing("smalltalk")
                 return _canned
         if is_incomplete_input(redacted):
-            debug_log(f"incomplete input, clarification: {redacted!r}", "planning")
+            _log_routing("incomplete", "clarification")
             return clarification_reply(redacted)
-        if looks_reply_only(redacted):
+        if looks_reply_only(redacted) or looks_knowledge_chat(redacted):
             _reply_only_no_tools = True
             routed_tools = []
             action_plan = ["Reply to the user."]
             _plan_precomputed = True
-            debug_log(f"reply-only request, skipping tools/planner/memory: {redacted!r}", "planning")
+            kind = "knowledge" if looks_knowledge_chat(redacted) else "reply-only"
+            debug_log(f"routing: intent={kind} route=none memory=false planner=false tools=false llm=later", "routing")
 
     transcript_context = speech_context.render() if speech_context else ""
     context_signature = sha256(transcript_context.encode()).hexdigest() if transcript_context else ""
@@ -1528,6 +1629,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     else:
         if preparation_cancelled("routing cache lookup"):
             return None
+        _routing_calls["tools"] = True
+        _log_routing("planning")
         routed_tools = select_tools(
             query=redacted,
             builtin_tools=builtin_tools,
@@ -1604,7 +1707,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 "planning",
             )
 
-    _planner_schema = generate_tools_json_schema(routed_tools, mcp_tools)
+    _planner_schema = generate_tools_json_schema(_prompt_tool_names(routed_tools), mcp_tools)
     _planner_tool_catalog: list[tuple[str, str]] = []
     for _schema in (_planner_schema or []):
         _fn = _schema.get("function", {}) if isinstance(_schema, dict) else {}
@@ -1671,6 +1774,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         )
     else:
         _planner_ran = True
+        _routing_calls["planner"] = True
+        _log_routing("planning")
         try:
             action_plan = plan_query(
                 cfg=cfg,
@@ -1846,6 +1951,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     # thinking", a greeting, a pure opinion) this skips an LLM call we'd
     # have paid unconditionally in the old flow.
     if needs_memory:
+        _routing_calls["memory"] = True
+        _log_routing("planning")
         try:
             _extractor_query = redacted
             if _memory_topic_hint:
@@ -1914,7 +2021,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             )
             if context_results:
                 raw_diary_entries = list(context_results)
-                conversation_context = "\n".join(context_results)
+                conversation_context = _bound_memory_text("\n".join(context_results))
                 print(f"  📖 Diary: recalled {len(context_results)} entries", flush=True)
                 for entry in context_results[:3]:
                     # Show a short preview of each diary entry (first 80 chars,
@@ -1978,7 +2085,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
 
                     if graph_parts:
                         raw_graph_parts = list(graph_parts)
-                        graph_context = (
+                        graph_context = _bound_memory_text(
                             "Information the user has shared with you in prior conversations "
                             "(you have access to this — it is part of what the user has told "
                             "you, just not in the current session):\n" + "\n".join(graph_parts)
@@ -2034,7 +2141,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 flat = digest.replace("\n", " ")
                 preview = flat[:80] + ("…" if len(flat) > 80 else "")
                 print(f"  🧩 Memory digest: {len(digest)} chars — \"{preview}\"", flush=True)
-                memory_digest_text = digest
+                memory_digest_text = _bound_memory_text(digest)
             else:
                 print("  🧩 Memory digest: no directly-relevant past memory", flush=True)
             # Clear the raw injections — the digest replaces them entirely
@@ -2095,8 +2202,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         "planning",
     )
 
-    tools_desc = generate_tools_description(allowed_tools, mcp_tools)
-    tools_json_schema = generate_tools_json_schema(allowed_tools, mcp_tools)
+    _prompt_tools = _prompt_tool_names(allowed_tools)
+    tools_desc = generate_tools_description(_prompt_tools, mcp_tools)
+    tools_json_schema = generate_tools_json_schema(_prompt_tools, mcp_tools)
     # Flat list of tool names for schema constraints and parser filtering.
     known_tool_names: set = set()
     try:
@@ -2309,7 +2417,27 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 )
             )
 
-        return "\n".join(guidance)
+        # Bound the assembled prompt: keep the persona/model guidance and the
+        # action plan, cap memory/context/resource blocks, and trim the
+        # largest optional block if the total still exceeds a safe budget.
+        # This prevents a large memory/profile/tool-description block from
+        # pushing an otherwise small request over the model context.
+        _MAX_SYSTEM_PROMPT_CHARS = 24000
+        for _index in (2, 3, 4, 5, 6, 9):
+            if _index < len(guidance):
+                guidance[_index] = _bound_memory_text(guidance[_index])
+        _system_text = "\n".join(guidance)
+        if len(_system_text) > _MAX_SYSTEM_PROMPT_CHARS:
+            for _index in sorted(range(len(guidance)), key=lambda i: len(guidance[i]), reverse=True):
+                if _index in (0, 1, 7):
+                    continue
+                guidance[_index] = guidance[_index][:_MAX_MEMORY_CHARS]
+                _system_text = "\n".join(guidance)
+                if len(_system_text) <= _MAX_SYSTEM_PROMPT_CHARS:
+                    break
+        if getattr(cfg, "voice_debug", False):
+            debug_log(f"system prompt: {len(_system_text)} chars", "planning")
+        return _system_text
 
     messages = []  # type: ignore[var-annotated]
     recent_tool_outcomes = {}  # recent (name, argument JSON) signatures mapped to success
@@ -2317,9 +2445,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     invoked_tools_history: list[tuple[str, str, str]] = []
     # System message with guidance, tools, and enrichment
     messages.append({"role": "system", "content": _build_initial_system_message()})
-    # Include recent dialogue memory as-is
+    # Include recent dialogue memory, bounded to the model's practical prompt
+    # budget. The current user message is appended afterwards and never trimmed.
     if recent_messages:
-        messages.extend(recent_messages)
+        messages.extend(_bound_recent_messages(recent_messages))
     # Current user message
     user_msg_index = len(messages)
     messages.append({"role": "user", "content": redacted})
@@ -2965,6 +3094,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         # sending an empty schema makes strict OpenAI-compatible servers
         # reject the request with HTTP 400.
         _schema_retried = False
+        if not _ensure_context_budget(messages, user_msg_index):
+            return _CONTEXT_OVERFLOW_REPLY
+        _routing_calls["llm"] = True
+        _log_routing("chat")
         try:
             if _record_compiled_call is not None:
                 llm_resp = {'message': {'tool_calls': [{'type': 'function', 'function': _record_compiled_call}]}}
@@ -3044,6 +3177,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 use_text_tools=True,
                 response=llm_resp,
             )
+        except ContextOverflowError:
+            debug_log("LLM context overflow; returning concise reply", "llm")
+            return _CONTEXT_OVERFLOW_REPLY
         except (TimeoutError, OSError) as _chat_io_exc:
             debug_log(f"LLM I/O timeout/network error: {_chat_io_exc}", "planning")
             if turn < max_turns and not empty_response_retry_used:
@@ -3458,8 +3594,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     # block stay stale and the surfaced tools can't actually
                     # be invoked until the next reply.
                     if newly_added:
-                        tools_desc = generate_tools_description(allowed_tools, mcp_tools)
-                        tools_json_schema = generate_tools_json_schema(allowed_tools, mcp_tools)
+                        _prompt_tools = _prompt_tool_names(allowed_tools, newly_added)
+                        tools_desc = generate_tools_description(_prompt_tools, mcp_tools)
+                        tools_json_schema = generate_tools_json_schema(_prompt_tools, mcp_tools)
                         if use_text_tools:
                             # Rebuild the first system message so the fresh
                             # tools_desc replaces the stale one. _update_system_

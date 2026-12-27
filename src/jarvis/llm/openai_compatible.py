@@ -37,7 +37,8 @@ from . import http
 from .errors import is_timeout_error
 from .streaming import check_stream_deadline, iter_stream_lines
 from .backend import (
-    CHAT_CONTEXT_TOKENS, LLMBackend, ToolsNotSupportedError, response_is_incomplete,
+    CHAT_CONTEXT_TOKENS, ContextOverflowError, LLMBackend, ToolsNotSupportedError,
+    response_is_incomplete,
     strip_nonstandard_message_fields,
 )
 
@@ -532,6 +533,16 @@ class OpenAICompatibleBackend(LLMBackend):
             print("  ❌ LLM connection error", flush=True)
             raise
         except requests.exceptions.HTTPError as e:
+            detail = _http_error_detail(e, (self._api_key,))
+            if (
+                e.response is not None
+                and e.response.status_code in (400, 422)
+                and re.search(r"context|token|maximum", detail, re.IGNORECASE)
+            ):
+                # Never retry the same oversized payload; let the reply engine
+                # return a concise German explanation instead.
+                print(f"  ⚠️ LLM HTTP 400 (context overflow): {detail}", flush=True)
+                raise ContextOverflowError(detail) from e
             if e.response is not None and e.response.status_code == 400 and tools:
                 detail = _http_error_detail(e, (self._api_key,))
                 _mark_capability_unsupported(
@@ -545,7 +556,6 @@ class OpenAICompatibleBackend(LLMBackend):
             # ``str(e)`` includes "for url: <full URL>" — keep the status and
             # a sanitized server message for diagnosis, but never the URL,
             # credentials or private request content.
-            detail = _http_error_detail(e, (self._api_key,))
             print(f"  ❌ LLM HTTP error: {detail}", flush=True)
             return None
         except Exception as e:

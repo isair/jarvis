@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from jarvis.llm.backend import ToolsNotSupportedError
+from jarvis.llm.backend import ContextOverflowError, ToolsNotSupportedError
 from jarvis.llm.openai_compatible import OpenAICompatibleBackend
 from jarvis.listening.intent_judge import IntentJudge, IntentJudgeConfig
 from jarvis.listening import listener as listener_mod
@@ -67,6 +67,11 @@ class _Server:
                         }]})
                 elif mode == "empty":
                     self._json(200, {"choices": [{"message": {"content": ""}}]})
+                elif mode == "context_400":
+                    self._json(400, {"error": {"message": (
+                        "This model's maximum context length is 8192 tokens; "
+                        "the request requested 9294 tokens"
+                    ), "type": "invalid_request_error"}})
                 elif mode == "plain_400":
                     self._json(400, {"error": {"message": (
                         f"tool calling not enabled for key {API_KEY}"
@@ -415,3 +420,18 @@ def test_empty_response_returns_none_instead_of_fabricating(llm_server, capsys):
         timeout_sec=5,
     )
     assert result is None
+
+def test_context_overflow_raises_without_retry(llm_server, capsys):
+    llm_server.mode = "context_400"
+    backend = _backend(llm_server)
+    with pytest.raises(ContextOverflowError):
+        backend.chat(
+            "test-model",
+            [{"role": "user", "content": "x" * 40000}],
+            timeout_sec=5,
+        )
+    assert len(llm_server.requests) == 1
+    out = capsys.readouterr().out
+    assert "HTTP 400" in out or "context" in out.lower()
+    assert API_KEY not in out
+    assert PRIVATE_MARKER not in out

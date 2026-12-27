@@ -77,6 +77,10 @@ def response_is_incomplete(data: Dict[str, Any]) -> bool:
     )
 
 
+class ContextOverflowError(Exception):
+    """The server rejected a request because it exceeds the model context."""
+
+
 class ToolsNotSupportedError(Exception):
     """Raised when a backend rejects the ``tools`` parameter.
 
