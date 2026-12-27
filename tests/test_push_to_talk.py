@@ -570,5 +570,65 @@ def test_dashboard_shows_no_engine_when_missing(qapp, monkeypatch):
     import jarvis.daemon as daemon_module
     monkeypatch.setattr(daemon_module, "_global_stt_manager", Manager())
     monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+    monkeypatch.setattr(daemon_module, "_last_ptt_init_error", RuntimeError("boom"))
     tray._refresh_stt_status()
-    assert tray.dashboard_window.ptt_label.text == "PTT: NO ENGINE"
+    assert tray.dashboard_window.ptt_label.text == "PTT: ERROR"
+
+    monkeypatch.setattr(daemon_module, "_last_ptt_init_error", None)
+    tray._refresh_stt_status()
+    assert tray.dashboard_window.ptt_label.text == "PTT: INITIALIZING"
+
+
+def test_concurrent_ptt_init_creates_one_engine(qapp, monkeypatch):
+    import jarvis.daemon as daemon_module
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls = []
+    created = []
+
+    class FakeEngine:
+        def __init__(self, *args, **kwargs):
+            calls.append(1)
+            import time
+            time.sleep(0.05)
+            self.args = args
+
+    monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", object())
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        engines = list(pool.map(lambda _: daemon_module._ensure_ptt_engine(), range(8)))
+
+    assert len(calls) == 1
+    assert all(e is engines[0] for e in engines)
+    assert engines[0] is daemon_module._global_ptt_engine
+
+
+def test_ptt_engine_waits_for_manager_and_keeps_identity(qapp, monkeypatch):
+    import jarvis.daemon as daemon_module
+
+    created = []
+
+    class FakeEngine:
+        def __init__(self, cfg, manager, voice, emit=None):
+            created.append((cfg, manager, voice))
+
+    monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", None)
+    assert daemon_module._ensure_ptt_engine() is None
+
+    manager = object()
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", manager)
+    engine = daemon_module._ensure_ptt_engine()
+    assert engine is not None
+    assert created[0][1] is manager
+    assert daemon_module._ensure_ptt_engine() is engine
+    assert len(created) == 1

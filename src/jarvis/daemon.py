@@ -54,6 +54,8 @@ def _start_tts_engine(tts) -> None:
 # Central STT registry: exactly one Vosk and one Whisper instance.
 _global_stt_manager: Optional[STTManager] = None
 _global_ptt_engine: Optional[PushToTalkEngine] = None
+_last_ptt_init_error: Optional[BaseException] = None
+_ptt_init_lock = threading.Lock()
 
 # Global instances for coordination between modules
 _global_dialogue_memory: Optional[DialogueMemory] = None
@@ -625,35 +627,57 @@ def _create_ptt_engine(voice_thread) -> None:
     The engine is stored on the daemon global so stdin handlers, status
     emissions and shutdown all use the same instance.
     """
-    global _global_ptt_engine
+    global _global_ptt_engine, _last_ptt_init_error
     if _global_ptt_engine is not None:
+        print("  🟢 PTT engine already ready", flush=True)
         return
-    if _global_stt_manager is None:
-        debug_log("[PTT-ENGINE] initialization skipped: STT manager missing", "ptt")
-        return
-    if _global_cfg is None:
-        debug_log("[PTT-ENGINE] initialization skipped: daemon config missing", "ptt")
-        return
-    try:
-        _global_ptt_engine = PushToTalkEngine(
-            _global_cfg,
-            _global_stt_manager,
-            voice_thread,
-            emit=_emit_ptt_event,
-        )
-        debug_log("[PTT-ENGINE] initialized", "ptt")
-    except Exception as exc:
-        _global_ptt_engine = None
-        debug_log(f"[PTT-ENGINE] initialization failed: {type(exc).__name__}: {exc}", "ptt")
+    with _ptt_init_lock:
+        if _global_ptt_engine is not None:
+            print("  🟢 PTT engine already ready", flush=True)
+            return
+        if _global_stt_manager is None:
+            print("  ⏳ PTT init waiting: STTManager not available", flush=True)
+            debug_log("[PTT-INIT] waiting for STTManager", "ptt")
+            return
+        if _global_cfg is None:
+            print("  ⏳ PTT init waiting: daemon config not available", flush=True)
+            debug_log("[PTT-INIT] waiting for daemon config", "ptt")
+            return
+
+        print("  [PTT-INIT] STTManager instance available", flush=True)
+        print("  [PTT-INIT] creating engine", flush=True)
+        try:
+            _global_ptt_engine = PushToTalkEngine(
+                _global_cfg,
+                _global_stt_manager,
+                voice_thread,
+                emit=_emit_ptt_event,
+            )
+            _last_ptt_init_error = None
+            print("  [PTT-INIT] engine ready", flush=True)
+            debug_log("[PTT-INIT] engine ready", "ptt")
+        except Exception as exc:
+            _global_ptt_engine = None
+            _last_ptt_init_error = exc
+            print(f"  [PTT-INIT] failed: {type(exc).__name__}: {exc}", flush=True)
+            import traceback
+            traceback.print_exc()
+            debug_log(f"[PTT-INIT] failed: {type(exc).__name__}: {exc}", "ptt")
 
 
 def _ensure_ptt_engine() -> Optional[PushToTalkEngine]:
     """Lazy safety net: create the engine if startup initialization did not."""
+    global _last_ptt_init_error
     if _global_ptt_engine is not None:
         return _global_ptt_engine
     if _global_stt_manager is None or _global_cfg is None:
+        print("  [PTT-INIT] waiting for STTManager/config before PTT request", flush=True)
+        debug_log("[PTT-INIT] waiting for STTManager/config", "ptt")
         return None
-    _create_ptt_engine(getattr(globals().get("_global_voice_listener", None), None))
+    print("  [PTT-INIT] retrying initialization", flush=True)
+    _create_ptt_engine(globals().get("_global_voice_listener"))
+    if _global_ptt_engine is None and _last_ptt_init_error is not None:
+        print(f"  [PTT-INIT] retry failed: {type(_last_ptt_init_error).__name__}: {_last_ptt_init_error}", flush=True)
     return _global_ptt_engine
 
 
@@ -1259,7 +1283,11 @@ def _run_daemon(smoke_test: bool = False) -> None:
     _global_voice_listener = voice_thread
     _create_ptt_engine(voice_thread)
     if _global_ptt_engine is None:
-        print("  ⚠️ PTT engine unavailable; PTT requests will be rejected", flush=True)
+        reason = _last_ptt_init_error
+        if reason is None:
+            reason = "STTManager/config not available"
+        print(f"  ⚠️ PTT engine unavailable: {type(reason).__name__}: {reason}", flush=True)
+        print("  ⚠️ PTT requests will be rejected", flush=True)
     else:
         print("  🟢 PTT engine ready", flush=True)
 
