@@ -1,12 +1,16 @@
 """Jarvis HUD dashboard tests (offscreen Qt)."""
 
 import json
+import math
+import os
 import shutil
+import time
 from types import SimpleNamespace
 
 import pytest
 from PyQt6.QtWidgets import QApplication, QLabel
 
+from jarvis import mic_level
 from jarvis.activity import JarvisState, get_jarvis_state
 from jarvis.performance import PerformanceRecord
 from desktop_app.ai_core_widget import CORE_THEMES
@@ -53,6 +57,66 @@ def _mark_ready(dashboard):
     dashboard._mic_available = True
     dashboard._tts_available = True
     dashboard._update_status_cards()
+
+
+def _wait_mic_level(path, expected, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = mic_level.read_mic_level(max_age_s=1.0, path=path)
+        if value is not None and abs(value - expected) < 1e-4:
+            return value
+        time.sleep(0.01)
+    raise AssertionError(f"mic level {expected} not visible in {path}")
+
+
+def test_dashboard_core_uses_live_mic_level(dashboard, tmp_path, monkeypatch):
+    path = tmp_path / "mic_level"
+    monkeypatch.setattr(mic_level, "MIC_LEVEL_PATH", path)
+    mic_level.update_mic_level(0.8)
+    _wait_mic_level(path, 0.8)
+    monkeypatch.setattr(
+        "desktop_app.ai_core_widget.get_jarvis_state",
+        lambda: SimpleNamespace(state=JarvisState.LISTENING),
+    )
+    core = dashboard.core
+    core._timer.stop()
+    core._last_mic_read = 0.0
+    core._tick()
+    assert core._target_mic == pytest.approx(0.8)
+
+
+def test_dashboard_core_falls_back_to_synthetic_when_stale(dashboard, tmp_path, monkeypatch):
+    path = tmp_path / "stale_level"
+    path.write_text("0.9\n")
+    os.utime(path, (0, 0))
+    monkeypatch.setattr(mic_level, "MIC_LEVEL_PATH", path)
+    monkeypatch.setattr(
+        "desktop_app.ai_core_widget.get_jarvis_state",
+        lambda: SimpleNamespace(state=JarvisState.LISTENING),
+    )
+    core = dashboard.core
+    core._timer.stop()
+    core._last_mic_read = 0.0
+    core._tick()
+    assert core._target_mic == pytest.approx(
+        0.35 + 0.65 * abs(math.sin(core._elapsed * 12))
+    )
+
+
+def test_dashboard_core_is_zero_when_stale_and_idle(dashboard, tmp_path, monkeypatch):
+    path = tmp_path / "stale_idle_level"
+    path.write_text("0.9\n")
+    os.utime(path, (0, 0))
+    monkeypatch.setattr(mic_level, "MIC_LEVEL_PATH", path)
+    monkeypatch.setattr(
+        "desktop_app.ai_core_widget.get_jarvis_state",
+        lambda: SimpleNamespace(state=JarvisState.IDLE),
+    )
+    core = dashboard.core
+    core._timer.stop()
+    core._last_mic_read = 0.0
+    core._tick()
+    assert core._target_mic == 0.0
 
 
 def test_dashboard_has_four_status_cards_and_no_activity_log(dashboard):

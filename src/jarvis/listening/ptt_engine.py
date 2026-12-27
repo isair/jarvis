@@ -19,7 +19,10 @@ import threading
 from enum import Enum
 from typing import Optional
 
+import numpy as np
+
 from ..debug import debug_log
+from ..mic_level import normalize_mic_level, update_mic_level
 from ..performance import finish_performance_request, start_performance_request
 
 
@@ -285,11 +288,18 @@ class PushToTalkEngine:
             self._fail(f"Could not start microphone: {exc}")
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:
+        try:
+            audio = np.asarray(indata, dtype=np.float64)
+            rms = float(np.sqrt(np.mean(np.square(audio)))) if audio.size else 0.0
+            update_mic_level(normalize_mic_level(rms))
+        except Exception:
+            pass
         with self._lock:
             self._chunks.append(indata.copy())
 
     def _stop_stream(self) -> None:
         self._stop_recording_phase()
+        update_mic_level(0.0)
         stream = self._stream
         self._stream = None
         if stream is None:

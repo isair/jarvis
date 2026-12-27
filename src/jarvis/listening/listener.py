@@ -28,6 +28,7 @@ from .state_manager import StateManager, ListeningState
 from ..utils.audio_lock import portaudio_lock
 from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input_device
 from ..utils.audio_diagnostics import InputSignalLevels, input_device_label
+from ..mic_level import normalize_mic_level, update_mic_level
 from .wake_detection import is_wake_word_detected, is_stop_command, is_stop_command_echo
 from .transcript_buffer import TranscriptBuffer
 from .vosk_stt import VoskSTT
@@ -1757,6 +1758,12 @@ class VoiceListener(threading.Thread):
         if self._input_health_generation != self._capture_generation:
             self._reset_audio_health()
         mono = mono_capture(buf)
+        if not getattr(self, "capture_paused", False) and not getattr(self, "_should_stop", False):
+            try:
+                rms = float(np.sqrt(np.mean(np.square(mono, dtype=np.float64)))) if mono.size else 0.0
+                update_mic_level(normalize_mic_level(rms))
+            except Exception:
+                pass
         self._input_levels.observe(buf, mono)
         if self._pending_audio is not None:
             mono = np.concatenate((self._pending_audio, mono))

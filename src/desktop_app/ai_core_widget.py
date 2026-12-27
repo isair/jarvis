@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget, QVBoxLayout
 
 from jarvis.activity import JarvisState, get_jarvis_state
+from jarvis.mic_level import read_mic_level
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +197,8 @@ class AICoreWidget(QWidget):
         self._target_activation = 0.0
         self._mic_level = 0.0
         self._target_mic = 0.0
+        self._mic_level_live = False
+        self._last_mic_read = 0.0
         self._hover = 0.0
         self._target_hover = 0.0
         self._click_pulse = 0.0
@@ -336,9 +339,21 @@ class AICoreWidget(QWidget):
         is_speaking = self._state == JarvisState.SPEAKING
 
         if is_listening:
-            self._target_mic = 0.35 + 0.65 * abs(math.sin(self._elapsed * 12))
+            # The daemon publishes the real microphone RMS; fall back to a
+            # synthetic breath only when no fresh level is available (for
+            # standalone use or when the publisher is not running).
+            now_mono = self._time_mod.monotonic()
+            if now_mono - self._last_mic_read >= 0.1:
+                self._last_mic_read = now_mono
+                level = read_mic_level(max_age_s=0.75)
+                if level is not None:
+                    self._mic_level_live = True
+                    self._target_mic = level
+                else:
+                    self._target_mic = 0.35 + 0.65 * abs(math.sin(self._elapsed * 12))
         else:
             self._target_mic = 0.0
+            self._mic_level_live = False
 
         self._lightning_timer += dt
         if self._lightning_timer > 0.22:
