@@ -502,13 +502,45 @@ def looks_reply_only(text: str) -> bool:
     requests. Deterministic commands (system stats, time, weather, app
     launch, volume, lights) are checked by route_deterministic first, so
     they are never misclassified here.
+
+    Phase 28: broadened to cover normal conversational questions, so that
+    free-form chat never falls through to tool selection (which previously
+    picked ``stop`` / ``toolSearchTool`` for ordinary questions).
     """
     normalised = _normalise(text)
     if not normalised:
         return False
+    # Explicit explanation / description / why / how questions.
     if re.search(
         r"\b(?:erklär\w*|explain\w*|describe\w*|beschreib\w*|"
-        r"warum|wie funktioniert|why|how does|how do)\b",
+        r"warum|wie funktioniert|why|how does|how do|was ist|was sind|"
+        r"was bedeutet|what is|what are|what does)\b",
+        normalised,
+        re.IGNORECASE,
+    ):
+        return True
+    # Conversational requests that need no tool.
+    if re.search(
+        r"\b(?:erzähl\w*|tell me|stell mir|frag mich|frag mich|"
+        r"lass uns|let'?s|lass uns über|sprechen (?:über|wir)|"
+        r"hilf mir|help me|was soll ich|was hältst du|was denkst du|"
+        r"was denkst|what do you think|what should i|"
+        r"schwierige frage|interesting fact|interessanter fakt|"
+        r"gedicht|poem|auswendig|memoris|"
+        r"idee|idea|meinung|opinion)\b",
+        normalised,
+        re.IGNORECASE,
+    ):
+        return True
+    # Imperative chat starters that are not system commands.
+    if re.search(
+        r"^(?:erzähl|erzähle|stell|sag|sage|gib|zeig|zeige|"
+        r"tell|say|give|show|help|assist|lass)\b",
+        normalised,
+        re.IGNORECASE,
+    ) and not re.search(
+        r"\b(?:wetter|weather|cpu|ram|disk|zeit|uhrzeit|volume|lautstärke|"
+        r"licht|light|firefox|programm|prozess|datei|file|timer|wecker)\b",
         normalised,
         re.IGNORECASE,
     ):
@@ -641,10 +673,12 @@ def _classify_system_info(normalised: str) -> Optional[DeterministicRoute]:
 
 
 _KNOWLEDGE_QUESTION_RE = re.compile(
-    r"^(?:was|wer|wann|wo|warum|wie)\b"
+    r"^(?:was|wer|wann|wo|warum|wie|welche|welcher|welches)\b"
     r"|(?:\bwas ist (?:die|der|das|eine|ein)\b|\bwer (?:hat|schrieb|machte|ist)\b"
     r"|\bwann (?:war|ist)\b|\bwo (?:liegt|ist)\b"
-    r"|\bwie funktioniert\b|\bwarum ist\b)",
+    r"|\bwie funktioniert\b|\bwarum ist\b"
+    r"|\bwas (?:soll|mache|machen|tue|tun)\b"
+    r"|\bwas hältst\b|\bwas denkst\b)",
     re.IGNORECASE,
 )
 _KNOWLEDGE_EXCLUDE_RE = re.compile(

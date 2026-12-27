@@ -531,6 +531,11 @@ class OpenAICompatibleBackend(LLMBackend):
             # bubble the exception so callers (e.g. the intent judge) can
             # distinguish "server unreachable" from a transient HTTP error.
             print("  ❌ LLM connection error", flush=True)
+            debug_log(
+                f"LLM connection error: endpoint={self._base_url} model={chat_model if 'chat_model' in dir() else '?'} "
+                f"exc={type(exc).__name__}: {exc}",
+                "llm",
+            )
             raise
         except requests.exceptions.HTTPError as e:
             detail = _http_error_detail(e, (self._api_key,))

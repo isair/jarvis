@@ -1721,7 +1721,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         )
     elif _is_greeting:
         # Do not let a small model or stale router cache invent tools for greetings.
-        routed_tools = ["stop"] if "stop" in _full_catalog_names else []
+        routed_tools = []
         debug_log("simple greeting detected: skipping tool router and router cache", "planning")
     elif isinstance(_cached_routed, list):
         routed_tools = [name for name in _cached_routed if name in _full_catalog_names]
