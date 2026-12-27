@@ -574,6 +574,12 @@ Baseline on a local gemma4:e2b (as of 2026-04-22, 3 queries × 3 runs): main cha
 
 When you add or change a context, update `_CALLER_TO_CONTEXT` so it shows up in the report instead of landing in the `other:` bucket.
 
+### Per-request telemetry
+
+`jarvis/performance.py` records one request-scoped record per user request with `time.perf_counter()`: PTT recording, Vosk STT, routing, memory, planner, tool execution, Qwen/LM Studio generation, HA Pico TTS synthesis, MP3 download and audio playback. Components that did not run stay `skipped` with 0 ms; no values are estimated. TTS totals are only reported after the playback process actually exits, and failed/cancelled requests do not produce a successful total response time.
+
+The daemon writes an atomic JSON snapshot (latest request, last 20 summaries and averages) plus a JSONL log. The log stores durations, counts and status only — no transcript text. The desktop HUD reads the snapshot and shows the latest completed request and last-20 averages; **Details** exposes the full component/history view. This telemetry is separate from the benchmark above and does not change prompt or model behaviour.
+
 ## Keep this doc in sync
 
 This graph is the reference for LLM-latency optimisation. Treat it as authoritative: whenever code changes affect an LLM call — a new context, a removed one, a changed model/timeout/cap/gating/prompt source, or a new data-flow edge — update this file in the same PR. If the update would be more than a one-line tweak, reflect it in the relevant `spec-*` skill too.

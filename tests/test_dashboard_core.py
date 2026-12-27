@@ -1,102 +1,313 @@
-"""Dashboard V2 and core-selection smoke tests (offscreen Qt)."""
+"""Jarvis HUD dashboard tests (offscreen Qt)."""
 
-import os
+import json
+from types import SimpleNamespace
 
+import pytest
+from PyQt6.QtWidgets import QApplication, QLabel
+
+from jarvis.activity import JarvisState, get_jarvis_state
+from jarvis.performance import PerformanceRecord
 from desktop_app.ai_core_widget import CORE_THEMES
 from desktop_app.core_previews import preview_path
-from desktop_app.dashboard_window import DashboardWindow
+from desktop_app.dashboard_window import DashboardWindow, PerformanceDialog
 
 
-def test_dashboard_loads_with_nine_system_cards(qapp):
-    dashboard = DashboardWindow(core_theme="plasma_violet")
+def _completed_data(**overrides):
+    record = PerformanceRecord(persist=False)
+    record.mark_stt_end()
+    record.mark_text_ready("Das ist ein Test.")
+    record.add_phase("routing", 12)
+    record.add_phase("tts_synthesis", 30)
+    record.add_phase("audio_download", 5)
+    record.mark_playback_start()
+    record.add_phase("playback", 40)
+    record.mark_playback_end()
+    data = record.finish("completed")
+    data.update(overrides)
+    return data
+
+
+@pytest.fixture
+def dashboard(qapp, tmp_path):
+    window = DashboardWindow(performance_path=tmp_path / "perf.json")
+    # Deterministic tests: drive timers explicitly instead of racing them.
+    window._timer.stop()
+    window._status_timer.stop()
+    window._performance_timer.stop()
+    yield window
+    window.close()
+
+
+def _state(monkeypatch, state):
+    monkeypatch.setattr(
+        "jarvis.activity.get_jarvis_state",
+        lambda: SimpleNamespace(state=state),
+    )
+
+
+def _mark_ready(dashboard):
+    dashboard._lm_connected = True
+    dashboard._ha_state = "connected"
+    dashboard._mic_available = True
+    dashboard._tts_available = True
+    dashboard._update_status_cards()
+
+
+def test_dashboard_has_four_status_cards_and_no_activity_log(dashboard):
+    assert set(dashboard.status_cards) == {
+        "microphone", "ai", "speech", "home_assistant"
+    }
+    assert not hasattr(dashboard, "system_cards")
+    assert not hasattr(dashboard, "activity_list")
+    assert not hasattr(dashboard, "last_input_label")
+    assert not hasattr(dashboard, "last_response_label")
+
+    texts = " ".join(label.text() for label in dashboard.findChildren(QLabel))
+    upper = texts.upper()
+    assert "ACTIVITY TIMELINE" not in upper
+    assert "LAST INPUT" not in upper
+    assert "LAST RESPONSE" not in upper
+
+
+def test_dashboard_status_cards_reflect_live_states(dashboard, monkeypatch):
+    _state(monkeypatch, JarvisState.ASLEEP)
+    _mark_ready(dashboard)
+    assert dashboard.status_cards["microphone"]._status_text == "Bereit"
+    assert dashboard.status_cards["ai"]._status_text == "Verbunden"
+    assert dashboard.status_cards["speech"]._status_text == "Bereit"
+    assert dashboard.status_cards["home_assistant"]._status_text == "Verbunden"
+
+    _state(monkeypatch, JarvisState.THINKING)
+    dashboard._update_status_cards()
+    assert dashboard.status_cards["ai"]._status_text == "Verarbeitet"
+
+    _state(monkeypatch, JarvisState.SPEAKING)
+    dashboard._update_status_cards()
+    assert dashboard.status_cards["speech"]._status_text == "Spricht"
+
+    _state(monkeypatch, JarvisState.LISTENING)
+    dashboard._update_status_cards()
+    assert dashboard.status_cards["microphone"]._status_text == "Hört zu"
+
+    dashboard.set_ptt_state("RECORDING")
+    assert dashboard.status_cards["microphone"]._status_text == "Hört zu"
+    _state(monkeypatch, JarvisState.ASLEEP)
+    dashboard.set_ptt_state("IDLE")
+    assert dashboard.status_cards["microphone"]._status_text == "Bereit"
+
+
+def test_dashboard_error_states_are_short_and_coloured(dashboard, monkeypatch):
+    _state(monkeypatch, JarvisState.ASLEEP)
+    dashboard._lm_connected = False
+    dashboard._ha_state = "error"
+    dashboard._mic_available = False
+    dashboard._tts_available = False
+    dashboard._update_status_cards()
+
+    assert dashboard.status_cards["ai"]._status_text == "Fehler"
+    assert dashboard.status_cards["home_assistant"]._status_text == "Fehler"
+    assert dashboard.status_cards["microphone"]._status_text == "Fehler"
+    assert dashboard.status_cards["speech"]._status_text == "Fehler"
+
+    dashboard._ha_state = "unreachable"
+    dashboard._update_status_cards()
+    assert dashboard.status_cards["home_assistant"]._status_text == "Getrennt"
+
+    dashboard.set_stt_status(
+        False, False, "vosk", "IDLE", "connection refused"
+    )
+    dashboard._update_status_cards()
+    assert dashboard.status_cards["microphone"]._status_text == "Fehler"
+    # Internal errors must never leak into the HUD.
+    texts = " ".join(label.text() for label in dashboard.findChildren(QLabel))
+    assert "connection refused" not in texts.lower()
+    assert "vosk" not in texts.lower()
+
+
+def test_dashboard_performance_panel_shows_dashes_then_updates(dashboard):
+    panel = dashboard.performance_panel
+    assert panel.answer_value.text() == "—"
+    assert panel.note_label.text() == "No performance data yet"
+
+    data = _completed_data(
+        response_ms=1234,
+        first_speech_ms=2345,
+        total_response_ms=5678,
+        total_request_ms=6789,
+        first_visible_ms=1300,
+        characters=42,
+        words=7,
+    )
+    dashboard.update_performance(
+        data,
+        {
+            "response_ms": 1000,
+            "first_speech_ms": 2000,
+            "total_response_ms": 4000,
+            "total_request_ms": 5000,
+        },
+    )
+    assert panel.answer_value.text() == "1.23 s"
+    assert panel.first_word_value.text() == "2.35 s"
+    assert panel.total_response_value.text() == "5.68 s"
+    assert panel.total_request_value.text() == "6.79 s"
+    assert "Avg last 20" in panel.avg_label.text()
+    assert "1.00 s" in panel.avg_label.text()
+    assert "4.00 s" in panel.avg_label.text()
+    assert "Characters 42 · Words 7" in panel.counts_label.text()
+
+    # Failed/cancelled requests must not produce false success timings.
+    failed = _completed_data(
+        request_id="failed-1",
+        status="cancelled",
+        response_ms=9999,
+        first_speech_ms=9999,
+        total_response_ms=9999,
+        total_request_ms=9999,
+    )
+    dashboard.update_performance(failed, {})
+    assert panel.answer_value.text() == "—"
+    assert panel.first_word_value.text() == "—"
+    assert panel.total_response_value.text() == "—"
+    assert panel.total_request_value.text() == "—"
+    assert "cancelled" in panel.note_label.text()
+
+
+def test_dashboard_performance_polls_snapshot_file(dashboard, tmp_path):
+    path = tmp_path / "perf.json"
+    data = _completed_data(request_id="r1", response_ms=1111)
+    path.write_text(json.dumps({
+        "latest": data,
+        "history": [data],
+        "averages": {"response_ms": 1111, "total_response_ms": 2222},
+    }), encoding="utf-8")
+
+    dashboard._poll_performance()
+    assert dashboard.performance_panel.answer_value.text() == "1.11 s"
+    assert dashboard._last_performance_id == "r1"
+
+    data2 = _completed_data(request_id="r2", response_ms=2222)
+    path.write_text(json.dumps({
+        "latest": data2,
+        "history": [data2],
+        "averages": {},
+    }), encoding="utf-8")
+    dashboard._poll_performance()
+    assert dashboard.performance_panel.answer_value.text() == "2.22 s"
+    assert dashboard._last_performance_id == "r2"
+
+
+def test_dashboard_performance_details_withhold_non_completed(qapp, tmp_path):
+    path = tmp_path / "perf.json"
+    cancelled = _completed_data(
+        request_id="cancelled-1",
+        status="cancelled",
+        response_ms=9999,
+        first_speech_ms=9999,
+        total_response_ms=9999,
+        total_request_ms=9999,
+    )
+    path.write_text(json.dumps({
+        "latest": cancelled,
+        "history": [cancelled],
+        "averages": {},
+    }), encoding="utf-8")
+
+    dialog = PerformanceDialog(path)
     try:
-        assert dashboard.core.core_theme == "plasma_violet"
-        assert len(dashboard.system_cards) == 9
-        dashboard._refresh_system_status()
-        # Status cards must be populated from config/diagnostics (not placeholders
-        # when the config is valid); exact values depend on the environment.
-        assert all(card._value.text() for card in dashboard.system_cards.values())
+        assert "cancelled" in dialog.title_label.text()
+        assert "withheld" in dialog.totals_label.text()
+        assert dialog.history_table.item(0, 1).text() == "—"
+        assert dialog.history_table.item(0, 4).text() == "—"
     finally:
-        dashboard.close()
+        dialog.close()
 
 
-def test_core_selection_previews_exist_for_every_theme(qapp):
+def test_dashboard_performance_details_shows_completed(qapp, tmp_path, dashboard):
+    path = tmp_path / "perf.json"
+    data = _completed_data(
+        request_id="done-1",
+        response_ms=1234,
+        first_speech_ms=2345,
+        total_response_ms=5678,
+        total_request_ms=6789,
+        first_visible_ms=1300,
+        characters=42,
+        words=7,
+    )
+    path.write_text(json.dumps({
+        "latest": data,
+        "history": [data],
+        "averages": {"response_ms": 1000, "total_response_ms": 4000},
+    }), encoding="utf-8")
+
+    dialog = PerformanceDialog(path, dashboard)
+    try:
+        assert "completed" in dialog.title_label.text()
+        assert "Total response: 5.68 s" in dialog.totals_label.text()
+        assert dialog.components_table.rowCount() == 10
+        assert dialog.history_table.rowCount() == 1
+    finally:
+        dialog.close()
+
+
+def test_dashboard_core_is_responsive_and_visible(dashboard):
+    dashboard.show()
+    QApplication.processEvents()
+    dashboard.resize(1000, 900)
+    QApplication.processEvents()
+    base_size = dashboard.core.size()
+    assert base_size.width() >= 400
+    assert dashboard.rect().contains(dashboard.core.geometry())
+
+    dashboard.resize(1400, 1000)
+    QApplication.processEvents()
+    larger = dashboard.core.size()
+    assert larger.width() > base_size.width()
+    assert larger.height() > base_size.height()
+    assert dashboard.rect().contains(dashboard.core.geometry())
+
+    dashboard.resize(900, 820)
+    QApplication.processEvents()
+    smaller = dashboard.core.size()
+    assert smaller.width() >= 400
+    assert dashboard.rect().contains(dashboard.core.geometry())
+
+
+def test_dashboard_shows_ptt_ready_when_daemon_online(dashboard, monkeypatch):
+    dashboard._daemon_running = True
+    dashboard._ptt_mode = "push_to_talk"
+    _state(monkeypatch, JarvisState.ASLEEP)
+    dashboard._poll_state()
+    assert dashboard.state_label.text() == "IDLE"
+    assert dashboard.status_label.text() == "● PTT READY"
+    assert dashboard.status_msg.text() == "PTT READY"
+
+
+def test_dashboard_shows_offline_without_daemon(dashboard, monkeypatch):
+    dashboard._daemon_running = False
+    _state(monkeypatch, JarvisState.ASLEEP)
+    dashboard._poll_state()
+    assert dashboard.status_label.text() == "● OFFLINE"
+
+
+def test_dashboard_ptt_states_in_push_to_talk_mode(dashboard):
+    dashboard._ptt_mode = "push_to_talk"
+    expected = {
+        "IDLE": "PTT: READY",
+        "ACTIVATION_SOUND": "PTT: READY",
+        "RECORDING": "PTT: LISTENING",
+        "TRANSCRIBING": "PTT: TRANSCRIBING",
+        "PROCESSING": "PTT: THINKING",
+        "SPEAKING": "PTT: SPEAKING",
+        "ERROR": "PTT: ERROR",
+    }
+    for state, label in expected.items():
+        dashboard.set_ptt_state(state)
+        assert dashboard.ptt_label.text() == label
+
+
+def test_core_selection_previews_exist_for_every_theme():
     for name in CORE_THEMES:
-        assert os.path.exists(preview_path(name))
-
-
-def test_dashboard_shows_ptt_ready_when_daemon_online(qapp, monkeypatch):
-    from types import SimpleNamespace
-    from jarvis.activity import JarvisState, get_jarvis_state
-    from desktop_app.dashboard_window import DashboardWindow
-
-    dashboard = DashboardWindow(core_theme="classic_amber")
-    try:
-        dashboard._daemon_running = True
-        dashboard._ptt_mode = "push_to_talk"
-        monkeypatch.setattr(
-            "jarvis.activity.get_jarvis_state",
-            lambda: SimpleNamespace(state=JarvisState.ASLEEP),
-        )
-        dashboard._poll_state()
-        assert dashboard.state_label.text() == "IDLE"
-        assert dashboard.status_label.text() == "● PTT READY"
-        assert dashboard.status_msg.text() == "PTT READY"
-    finally:
-        dashboard.close()
-
-
-def test_dashboard_shows_offline_without_daemon(qapp, monkeypatch):
-    from types import SimpleNamespace
-    from jarvis.activity import JarvisState
-    from desktop_app.dashboard_window import DashboardWindow
-
-    dashboard = DashboardWindow(core_theme="classic_amber")
-    try:
-        dashboard._daemon_running = False
-        monkeypatch.setattr(
-            "jarvis.activity.get_jarvis_state",
-            lambda: SimpleNamespace(state=JarvisState.ASLEEP),
-        )
-        dashboard._poll_state()
-        assert dashboard.status_label.text() == "● OFFLINE"
-    finally:
-        dashboard.close()
-
-
-def test_dashboard_ptt_states_in_push_to_talk_mode(qapp):
-    from desktop_app.dashboard_window import DashboardWindow
-
-    dashboard = DashboardWindow(core_theme="classic_amber")
-    try:
-        dashboard._ptt_mode = "push_to_talk"
-        expected = {
-            "IDLE": "PTT: READY",
-            "ACTIVATION_SOUND": "PTT: READY",
-            "RECORDING": "PTT: LISTENING",
-            "TRANSCRIBING": "PTT: TRANSCRIBING",
-            "PROCESSING": "PTT: THINKING",
-            "SPEAKING": "PTT: SPEAKING",
-            "ERROR": "PTT: ERROR",
-        }
-        for state, label in expected.items():
-            dashboard.set_ptt_state(state)
-            assert dashboard.ptt_label.text() == label
-    finally:
-        dashboard.close()
-
-
-def test_dashboard_shows_vosk_disconnection_error(qapp):
-    from desktop_app.dashboard_window import DashboardWindow
-
-    dashboard = DashboardWindow(core_theme="classic_amber")
-    try:
-        dashboard.set_stt_status(
-            False, False, "vosk", "IDLE", "connection refused"
-        )
-        text = dashboard.system_cards["stt"]._value.text()
-        assert "vosk" in text.lower()
-        assert "Disconnected" in text
-        assert "connection refused" in text
-    finally:
-        dashboard.close()
+        assert preview_path(name)

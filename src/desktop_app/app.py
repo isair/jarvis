@@ -1873,7 +1873,6 @@ class JarvisSystemTray:
             play_sound=self._sound_player.play,
         )
         self._ptt_controller.state_changed.connect(self._on_ptt_state_changed)
-        self._ptt_controller.transcript_ready.connect(self._on_ptt_transcript)
         self._ptt_controller.error.connect(self._on_ptt_error)
         try:
             self.log_signals.ptt_status.connect(self._on_ptt_daemon_status)
@@ -2556,28 +2555,18 @@ class JarvisSystemTray:
                 # The daemon owns Vosk pause/resume around capture so the
                 # GUI cannot resume the listener while PTT is still recording.
                 self.dashboard_window.set_ptt_state(state)
-            if state == "RECORDING":
-                self.dashboard_window.append_activity("Push-to-Takt: recording")
-            elif state == "TRANSCRIBING":
-                self.dashboard_window.append_activity("Push-to-Talk: transcribing")
-            elif state == "ERROR":
-                self.dashboard_window.append_activity("Push-to-Talk: error")
-        except Exception:
-            pass
-
-    def _on_ptt_transcript(self, text: str) -> None:
-        try:
-            if hasattr(self, "dashboard_window"):
-                self.dashboard_window.append_activity(f"PTT transcript: {text[:120]}")
         except Exception:
             pass
 
     def _on_ptt_error(self, message: str) -> None:
-        try:
-            if hasattr(self, "dashboard_window"):
-                self.dashboard_window.append_activity(f"PTT error: {message}")
-        except Exception:
-            pass
+        # Surface the PTT error state without exposing internal messages in
+        # the HUD; details stay in logs.
+        dashboard = getattr(self, "dashboard_window", None)
+        if dashboard is not None:
+            try:
+                dashboard.set_ptt_state("ERROR")
+            except Exception:
+                pass
 
     def _poll_ptt_engine(self) -> None:
         try:
@@ -2663,8 +2652,6 @@ class JarvisSystemTray:
             payload = json.loads(line[len(PTT_STATUS_IPC_PREFIX):])
             state = str(payload.get("state", "IDLE"))
             self._ptt_controller.apply_status(state)
-            if getattr(self, "dashboard_window", None) is not None:
-                self.dashboard_window.append_activity(f"PTT: {state}")
 
             # Sounds are played by the desktop; acknowledge completion so the
             # daemon does not start recording/transcribing early.
@@ -2680,8 +2667,6 @@ class JarvisSystemTray:
                     message = (f"Activation sound could not be played: "
                                f"{self._sound_player.last_error}")
                     print(f"❌ [PTT] {message}", flush=True)
-                    if getattr(self, "dashboard_window", None) is not None:
-                        self.dashboard_window.append_activity(f"PTT error: {message}")
                     QMessageBox.warning(None, "Push-to-Talk", message)
                     # Recording must never start without a completed cue.
                     self._send_ptt_command("release", uuid.uuid4().hex)
@@ -2697,8 +2682,6 @@ class JarvisSystemTray:
                     message = (f"Deactivation sound could not be played: "
                                f"{self._sound_player.last_error}")
                     print(f"⚠️ [PTT] {message}; transcribing anyway", flush=True)
-                    if getattr(self, "dashboard_window", None) is not None:
-                        self.dashboard_window.append_activity(f"PTT warning: {message}")
                     QMessageBox.warning(None, "Push-to-Talk", message)
                     # Capture is already stopped; transcription may proceed.
                     self._send_ptt_command("confirm_deactivation", uuid.uuid4().hex)
@@ -2727,8 +2710,6 @@ class JarvisSystemTray:
             payload = json.loads(line[len(PTT_TRANSCRIPT_IPC_PREFIX):])
             text = str(payload.get("text", ""))
             self._ptt_controller.apply_transcript(text)
-            if hasattr(self, "dashboard_window"):
-                self.dashboard_window.append_activity(f"PTT transcript: {text[:120]}")
         except Exception as exc:
             debug_log(f"PTT transcript parse failed: {exc}", "voice")
 
@@ -2739,6 +2720,12 @@ class JarvisSystemTray:
             payload = json.loads(line[len(PTT_ERROR_IPC_PREFIX):])
             message = str(payload.get("message", "PTT error"))
             self._ptt_controller.apply_error(message)
+            dashboard = getattr(self, "dashboard_window", None)
+            if dashboard is not None:
+                try:
+                    dashboard.set_ptt_state("ERROR")
+                except Exception:
+                    pass
         except Exception:
             pass
 

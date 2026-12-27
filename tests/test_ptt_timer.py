@@ -70,8 +70,12 @@ def test_ptt_activation_status_confirms_after_sound(qapp):
     tray._sound_player = Sound()
     tray._ptt_controller = Controller()
     class Dash:
+        def __init__(self):
+            self.activity = []
+
         def append_activity(self, text):
-            pass
+            self.activity.append(text)
+
     tray.dashboard_window = Dash()
     commands = []
     tray._send_ptt_command = commands.append
@@ -148,7 +152,8 @@ def test_activation_sound_failure_aborts_before_recording(qapp, monkeypatch):
     assert commands[0][0] == "release"
     assert all("confirm" not in cmd[0] for cmd in commands)
     assert warnings
-    assert any("Activation sound" in item for item in tray.dashboard_window.activity)
+    # Removed feature: the HUD no longer keeps an activity timeline.
+    assert tray.dashboard_window.activity == []
 
 
 def test_ptt_sound_duration_uses_bundled_file(qapp):
