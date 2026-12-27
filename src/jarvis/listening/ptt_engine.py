@@ -49,7 +49,8 @@ class PushToTalkEngine:
         self._hold_timer: Optional[threading.Timer] = None
         self._confirm_timer: Optional[threading.Timer] = None
         self._worker = None
-        self.mode = str(getattr(cfg, "voice_control_mode", "wake_word") or "wake_word")
+        configured_mode = str(getattr(cfg, "voice_control_mode", "wake_word") or "wake_word").lower()
+        self.mode = "push_to_talk" if configured_mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
         self.hold_seconds = max(0.1, float(hold_seconds))
         self.activation_s = float(getattr(cfg, "ptt_activation_sound_s", 0.16) or 0.16)
         self.deactivation_s = float(getattr(cfg, "ptt_deactivation_sound_s", 0.14) or 0.14)
@@ -84,11 +85,18 @@ class PushToTalkEngine:
         self._pause_vosk("ptt", paused)
 
     def set_mode(self, mode: str) -> None:
-        mode = "push_to_talk" if mode == "push_to_talk" else "wake_word"
+        mode = str(mode or "wake_word").lower()
+        mode = "push_to_talk" if mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
         with self._lock:
             self.mode = mode
         if mode == "push_to_talk":
             # Stop any active capture and keep Vosk permanently quiet.
+            voice = self.voice_thread
+            if voice is not None and hasattr(voice, "set_speech_mode"):
+                try:
+                    voice.set_speech_mode("push_to_talk")
+                except Exception:
+                    pass
             self._held.set()
             if self._hold_timer is not None:
                 self._hold_timer.cancel()
@@ -97,6 +105,12 @@ class PushToTalkEngine:
             self._pause_all_vosk(True)
             self._set_state(PTTState.IDLE)
         else:
+            voice = self.voice_thread
+            if voice is not None and hasattr(voice, "set_speech_mode"):
+                try:
+                    voice.set_speech_mode("wake_word")
+                except Exception:
+                    pass
             self._pause_all_vosk(False)
             self._set_state(PTTState.IDLE)
 

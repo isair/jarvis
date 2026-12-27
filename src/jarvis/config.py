@@ -908,8 +908,10 @@ def load_settings() -> Settings:
     tts_max_utterance_ms = int(merged.get("tts_max_utterance_ms", 3000))
     sample_rate = int(merged.get("sample_rate", 16000))
     tune_enabled = bool(merged.get("tune_enabled", True))
-    voice_control_mode = str(merged.get("voice_control_mode", "wake_word"))
-    if voice_control_mode not in ("wake_word", "push_to_talk"):
+    voice_control_mode = str(merged.get("voice_control_mode", "wake_word")).strip().lower()
+    if voice_control_mode in ("ptt", "push_to_talk", "push-to-talk", "pushtotealk"):
+        voice_control_mode = "push_to_talk"
+    elif voice_control_mode not in ("wake_word", "wakeword", "wake-word"):
         voice_control_mode = "wake_word"
     push_to_talk_key = str(merged.get("push_to_talk_key", "Key.ctrl"))
     push_to_talk_enabled = bool(merged.get("push_to_talk_enabled", False))

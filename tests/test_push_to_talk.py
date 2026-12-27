@@ -368,3 +368,62 @@ def test_settings_key_capture_accepts_qt_key_and_escape(qapp):
     tray._key_capture_active = True
     tray.eventFilter(None, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier, ""))
     assert finished[-1] == "cancel"
+
+
+def test_config_accepts_ptt_alias(tmp_path, monkeypatch):
+    from jarvis.config import load_settings
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"voice_control_mode": "ptt"}), encoding="utf-8")
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(cfg_path))
+    cfg = load_settings()
+    assert cfg.voice_control_mode == "push_to_talk"
+
+
+def test_ptt_engine_accepts_ptt_alias_and_pauses_vosk(qapp):
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    paused = []
+    calls = []
+
+    class Voice:
+        def set_capture_paused(self, reason, value):
+            paused.append((reason, value))
+
+        def set_speech_mode(self, mode):
+            calls.append(mode)
+
+    engine = PushToTalkEngine(
+        SimpleNamespace(voice_control_mode="ptt", sample_rate=16000),
+        SimpleNamespace(),
+        voice_thread=Voice(),
+        emit=lambda kind, data: None,
+        hold_seconds=0.05,
+    )
+    assert engine.mode == "push_to_talk"
+    engine.set_mode("ptt")
+    assert engine.mode == "push_to_talk"
+    assert calls == ["push_to_talk"]
+    assert ("mode_ptt", True) in paused
+    assert ("ptt", True) in paused
+
+
+def test_listener_set_speech_mode_toggles_pause_and_wake_event(qapp):
+    from jarvis.listening.listener import VoiceListener
+
+    listener = VoiceListener.__new__(VoiceListener)
+    paused = []
+    listener._capture_pause_reasons = frozenset()
+    listener._speech_mode = "wake_word"
+    listener._wake_mode_event = __import__("threading").Event()
+    listener._wake_mode_event.set()
+    listener.set_capture_paused = lambda reason, value: paused.append((reason, value))
+
+    listener.set_speech_mode("ptt")
+    assert listener._speech_mode == "push_to_talk"
+    assert ("mode_ptt", True) in paused
+    assert listener._wake_mode_event.is_set() is False
+
+    listener.set_speech_mode("wake_word")
+    assert listener._speech_mode == "wake_word"
+    assert ("mode_ptt", False) in paused
+    assert listener._wake_mode_event.is_set() is True

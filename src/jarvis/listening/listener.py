@@ -528,6 +528,11 @@ class VoiceListener(threading.Thread):
         self.on_low_confidence = on_low_confidence
         self._should_stop = False
         self._capture_pause_reasons = frozenset()
+        configured_mode = str(getattr(cfg, "voice_control_mode", "wake_word") or "wake_word").lower()
+        self._speech_mode = "push_to_talk" if configured_mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
+        self._wake_mode_event = threading.Event()
+        if self._speech_mode != "push_to_talk":
+            self._wake_mode_event.set()
         self._capture_pause_reset_pending = False
         self._capture_generation = 0
         self._first_utterance = True  # Suppress turn separator before the very first transcription
@@ -2367,6 +2372,18 @@ class VoiceListener(threading.Thread):
         except Exception:
             pass
 
+        # In exclusive PTT mode do not open the microphone or print the
+        # wake-word prompt at all. The daemon can switch back to Wake Word
+        # later, which releases the wait below.
+        if self._speech_mode == "push_to_talk":
+            print("  🎙️ PTT mode: wake word disabled, microphone stays closed", flush=True)
+            debug_log("VoiceListener: PTT mode, waiting before opening mic", "voice")
+            while not self._wake_mode_event.is_set() and not self._should_stop:
+                time.sleep(0.1)
+            if self._should_stop:
+                return
+            self._speech_mode = "wake_word"
+
         self._stream_samplerate = self._samplerate
         open_error = None
         try:
@@ -2492,6 +2509,18 @@ class VoiceListener(threading.Thread):
                     self._handle_transcription_result(result)
                 if not self._should_stop and not self.capture_paused:
                     self._check_query_timeout()
+
+    def set_speech_mode(self, mode: str) -> None:
+        """Switch runtime mode and release the startup wait when needed."""
+        mode = str(mode or "wake_word").lower()
+        mode = "push_to_talk" if mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
+        self._speech_mode = mode
+        if mode == "push_to_talk":
+            self._wake_mode_event.clear()
+            self.set_capture_paused("mode_ptt", True)
+        else:
+            self.set_capture_paused("mode_ptt", False)
+            self._wake_mode_event.set()
 
     def _start_audio_worker(self, frame_ms: int) -> None:
         if self._should_stop or self._audio_worker_thread is not None:
