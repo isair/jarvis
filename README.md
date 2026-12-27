@@ -250,6 +250,8 @@ bash scripts/run_linux.sh
 
 Running from source also enables Chatterbox TTS. Piper works in both packaged and source installations.
 
+Home Assistant Pico TTS synthesizes audio on the Raspberry Pi/Home Assistant and downloads the MP3 for local playback. Playback uses `mpg123`; install it if needed (`sudo apt install mpg123` on Debian/Ubuntu). The token file and TTS entity are configured under Settings → Text-to-Speech.
+
 </details>
 
 <details>
