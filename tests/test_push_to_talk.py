@@ -503,6 +503,69 @@ def test_ptt_duplicate_release_is_ignored(qapp):
     assert len(commands) == count
 
 
+def test_ptt_duplicate_release_is_ignored(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=_sender(commands))
+    controller.configure("Key.ctrl")
+    controller._on_press(FakeKey("ctrl"))
+    controller._on_release(FakeKey("ctrl"))
+    count = len(commands)
+    controller._on_release(FakeKey("ctrl"))
+    assert len(commands) == count
+
+
+def test_ptt_release_after_press_ack_timeout_recovers(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=_sender(commands))
+    controller.configure("Key.ctrl")
+    controller._on_press(FakeKey("ctrl"))
+    request_id = controller._awaiting[1]
+    controller._ack_timeout("press", request_id)
+    assert controller.state == PTTState.ERROR
+    assert controller._press_sent is True
+
+    controller._on_release(FakeKey("ctrl"))
+    assert commands[-1] == "release"
+    assert controller.state == PTTState.IDLE
+
+
+def test_ptt_press_while_active_is_ignored(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=_sender(commands))
+    controller.configure("Key.ctrl")
+    controller._on_press(FakeKey("ctrl"))
+    assert commands == ["press"]
+    controller.apply_status("RECORDING")
+    controller._on_press(FakeKey("ctrl"))
+    assert commands == ["press"]
+    assert controller.state == PTTState.RECORDING
+
+
+def test_configured_numeric_qt_key_normalizes_ctrl(qapp):
+    from desktop_app.key_names import normalize_configured_key
+
+    assert normalize_configured_key("Key.16777249") == "Key.ctrl"
+    assert normalize_configured_key("Key_Control") == "Key.ctrl"
+    # Unknown numeric values are preserved instead of being guessed as Ctrl.
+    assert normalize_configured_key("Key.16781571") == "Key.16781571"
+
+    commands = []
+    controller = PushToTalkController(send_command=_sender(commands))
+    controller.configure("Key.16777249")
+    controller._on_press(FakeKey("ctrl"))
+    assert commands == ["press"]
+
+
+def test_wayland_global_capture_falls_back_to_focus(qapp, monkeypatch):
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    controller = PushToTalkController(global_capture=True)
+    assert controller._global_capture_available() is False
+    controller.start()
+    assert controller._focus_filter_installed is True
+    assert controller._listener is None
+
+
 def test_daemon_creates_and_reuses_single_ptt_engine(qapp, monkeypatch):
     import jarvis.daemon as daemon_module
 

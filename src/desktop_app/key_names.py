@@ -34,6 +34,54 @@ def pynput_key_to_canonical(key) -> str:
     return str(key)
 
 
+def qt_key_value_to_canonical(value: int) -> str:
+    """Map a Qt key value to the canonical form used by the PTT controller."""
+    from PyQt6.QtCore import Qt
+
+    mapping = {
+        int(Qt.Key.Key_Control): "Key.ctrl",
+        int(Qt.Key.Key_Shift): "Key.shift",
+        int(Qt.Key.Key_Alt): "Key.alt",
+        int(Qt.Key.Key_Meta): "Key.meta",
+        int(Qt.Key.Key_Escape): "Key.escape",
+        int(Qt.Key.Key_Space): "char: ",
+        int(Qt.Key.Key_Return): "char:\r",
+        int(Qt.Key.Key_Enter): "char:\r",
+        int(Qt.Key.Key_Tab): "char:\t",
+        int(Qt.Key.Key_Backspace): "char:\b",
+    }
+    for offset, char in enumerate("abcdefghijklmnopqrstuvwxyz"):
+        mapping[int(Qt.Key.Key_A) + offset] = f"char:{char}"
+    for offset, digit in enumerate("0123456789"):
+        mapping[int(Qt.Key.Key_0) + offset] = f"char:{digit}"
+    for offset in range(1, 25):
+        mapping[int(Qt.Key.Key_F1) + offset - 1] = f"Key.f{offset}"
+    return mapping.get(int(value), f"Key.{int(value)}")
+
+
+def normalize_configured_key(key: str) -> str:
+    """Normalize configured key names, including old numeric Qt key values.
+
+    Numeric values from older Qt-based captures are mapped when they match a
+    known Qt key.  Unknown numeric values are preserved rather than guessed,
+    so the focused fallback can still handle them if the toolkit reports them.
+    """
+    text = str(key).strip()
+    if text.startswith("char:"):
+        return text
+    if text.startswith("Key."):
+        name = text[4:]
+        if name.isdigit():
+            return qt_key_value_to_canonical(int(name))
+        return f"Key.{normalize_key_name(name)}"
+    if text.startswith("Key_"):
+        name = text[4:]
+        if name.isdigit():
+            return qt_key_value_to_canonical(int(name))
+        return f"Key.{normalize_key_name(name)}"
+    return text
+
+
 def qt_key_to_canonical(key, text: str | None = None) -> str:
     """Map a Qt key event to the canonical form.
 
@@ -41,6 +89,9 @@ def qt_key_to_canonical(key, text: str | None = None) -> str:
     punctuation that do not have dedicated Qt enum names.
     """
     from PyQt6.QtCore import Qt
+
+    if isinstance(key, int) and not isinstance(key, Qt.Key):
+        return qt_key_value_to_canonical(key)
 
     if text and len(text) == 1 and text.isprintable():
         # Do not treat modifier-only events as characters.

@@ -17,6 +17,7 @@ from PyQt6.QtCore import QObject, QEvent, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from jarvis.debug import debug_log
+from desktop_app.key_names import normalize_configured_key
 
 
 class PTTState(str, Enum):
@@ -59,6 +60,7 @@ class PushToTalkController(QObject):
         self._last_press: dict[str, float] = {}
         self._ack_timer: Optional[threading.Timer] = None
         self._awaiting: Optional[tuple[str, str]] = None
+        self._press_sent = False
         self._shutdown = threading.Event()
 
     @property
@@ -68,7 +70,7 @@ class PushToTalkController(QObject):
 
     def configure(self, key: str, cue_duration_s: float = 0.18,
                   global_capture: bool | None = None) -> None:
-        self.key = key or "Key.ctrl"
+        self.key = normalize_configured_key(key or "Key.ctrl")
         self.cue_duration_s = max(0.02, float(cue_duration_s))
         if global_capture is not None:
             self.global_capture = bool(global_capture)
@@ -142,6 +144,7 @@ class PushToTalkController(QObject):
             self._listener = None
         with self._lock:
             self._state = PTTState.IDLE
+            self._press_sent = False
 
     def set_send_command(self, send_command: Callable[..., bool]) -> None:
         self.send_command = send_command
@@ -158,6 +161,8 @@ class PushToTalkController(QObject):
             return
         with self._lock:
             self._state = value
+            if value == PTTState.IDLE:
+                self._press_sent = False
             if self._awaiting is not None:
                 action, _request_id = self._awaiting
                 if action == "press" and value != PTTState.IDLE:
@@ -176,6 +181,8 @@ class PushToTalkController(QObject):
         with self._lock:
             if self._awaiting == (action, request_id):
                 self._awaiting = None
+                if action == "release":
+                    self._press_sent = False
                 if self._ack_timer is not None:
                     self._ack_timer.cancel()
                     self._ack_timer = None
@@ -198,7 +205,9 @@ class PushToTalkController(QObject):
         return str(key)
 
     def _key_matches(self, canonical: str) -> bool:
-        configured = self.key
+        configured = normalize_configured_key(self.key)
+        if configured.startswith("char:"):
+            return canonical == configured
         if configured.startswith("Key."):
             raw = configured[4:]
         elif configured.startswith("Key_"):
@@ -231,6 +240,7 @@ class PushToTalkController(QObject):
                 return
             self._state = PTTState.KEY_HOLD_PENDING
             self._awaiting = ("press", request_id)
+            self._press_sent = True
         self.state_changed.emit(PTTState.KEY_HOLD_PENDING.value)
         debug_log(f"[PTT-KEY] key pressed: {name}; request id={request_id}", "ptt")
         sent = self.send_command("press", request_id)
@@ -238,6 +248,7 @@ class PushToTalkController(QObject):
             with self._lock:
                 self._awaiting = None
                 self._state = PTTState.ERROR
+                self._press_sent = False
             self.state_changed.emit(PTTState.ERROR.value)
             self.error.emit(f"Push-to-Talk daemon unavailable (press id={request_id})")
             return
@@ -257,9 +268,10 @@ class PushToTalkController(QObject):
                 return
         request_id = uuid.uuid4().hex
         with self._lock:
-            if self._state in (PTTState.KEY_HOLD_PENDING, PTTState.ACTIVATION_SOUND,
+            if (self._state in (PTTState.KEY_HOLD_PENDING, PTTState.ACTIVATION_SOUND,
                                PTTState.RECORDING, PTTState.TRANSCRIBING,
-                               PTTState.PROCESSING, PTTState.SPEAKING):
+                               PTTState.PROCESSING, PTTState.SPEAKING)
+                    or (self._state == PTTState.ERROR and self._press_sent)):
                 self._state = PTTState.IDLE
                 self._awaiting = ("release", request_id)
         self.state_changed.emit(PTTState.IDLE.value)
@@ -269,6 +281,7 @@ class PushToTalkController(QObject):
             with self._lock:
                 self._awaiting = None
                 self._state = PTTState.ERROR
+                self._press_sent = True
             self.state_changed.emit(PTTState.ERROR.value)
             self.error.emit(f"Push-to-Talk daemon unavailable (release id={request_id})")
             return
@@ -282,6 +295,9 @@ class PushToTalkController(QObject):
                 return
             self._awaiting = None
             self._state = PTTState.ERROR
+            # A missing ack does not prove the daemon stopped listening; keep
+            # the press sent so a release can still recover the recorder.
+            self._press_sent = True
         self.state_changed.emit(PTTState.ERROR.value)
         self.error.emit(f"Push-to-Talk daemon did not acknowledge {action} id={request_id}")
 

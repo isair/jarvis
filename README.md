@@ -131,6 +131,7 @@ Jarvis is developed primarily on macOS. Windows and Linux behaviour may differ. 
 
 - **Accuracy and speed depend on your models and hardware.** Smaller models can miss parts of complex requests, and slow speech recognition can drop utterances.
 - **Dictation is unavailable on macOS 26+** ([#172](https://github.com/isair/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
+- **Global push-to-talk keys depend on the session.** Global capture works on X11 and on Wayland sessions that expose a global keyboard API. Where it is unavailable, Jarvis uses the focused-window fallback; the global key will not trigger recording while Jarvis is unfocused or minimized in that mode.
 - **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/isair/jarvis/issues/24)).
 - **No mobile app** is available ([#17](https://github.com/isair/jarvis/issues/17)).
 
