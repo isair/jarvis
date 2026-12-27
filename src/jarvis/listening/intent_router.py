@@ -203,6 +203,34 @@ def _identity_reply(text: str) -> Optional[str]:
     return "Ich bin Jarvis."
 
 
+_FILLER_WORDS = frozenset({"äh", "ähm", "hm", "hmm", "oh", "bah", "pff", "mhm"})
+
+
+def transcript_is_unreliable(text: str) -> bool:
+    """Conservative heuristic for empty, filler-only or noise-like transcripts.
+
+    Vosk does not expose a calibrated confidence for every backend, so this
+    deliberately flags only unambiguous unusable input.  It never invents a
+    percentage and never replaces the transcript.
+    """
+    normalised = _normalise(text)
+    if not normalised:
+        return True
+    words = normalised.split()
+    if not words:
+        return True
+    if all(word in _FILLER_WORDS for word in words):
+        return True
+    if len(words) >= 3 and len(set(words)) == 1:
+        return True
+    alphanumeric = sum(character.isalnum() for character in normalised)
+    if alphanumeric == 0:
+        return True
+    if (len(normalised) - alphanumeric) / len(normalised) > 0.65:
+        return True
+    return False
+
+
 def clarification_reply(text: str) -> str:
     """Short clarification for incomplete or ambiguous input."""
     if _looks_english(text):
@@ -346,9 +374,119 @@ def _format_arithmetic(value: float) -> str:
     return f"{value:.12g}"
 
 
+_GERMAN_SIMPLE_NUMBERS = {
+    "null": 0, "eins": 1, "ein": 1, "eine": 1, "zwei": 2, "drei": 3,
+    "vier": 4, "fünf": 5, "fuenf": 5, "sechs": 6, "sieben": 7,
+    "acht": 8, "neun": 9, "zehn": 10, "elf": 11, "zwölf": 12,
+    "zwoelf": 12, "dreizehn": 13, "vierzehn": 14, "fünfzehn": 15,
+    "fuenfzehn": 15, "sechzehn": 16, "siebzehn": 17, "achtzehn": 18,
+    "neunzehn": 19,
+}
+_GERMAN_TENS = {
+    "zwanzig": 20, "dreißig": 30, "dreissig": 30, "vierzig": 40,
+    "fünfzig": 50, "fuenfzig": 50, "sechzig": 60, "siebzig": 70,
+    "achtzig": 80, "neunzig": 90,
+}
+_GERMAN_OPERATOR_WORDS = {
+    "plus": "+", "minus": "-", "mal": "*", "geteilt": "/", "durch": "/",
+}
+_GERMAN_MATH_PREFIX_RE = re.compile(
+    r"^(?:was ist|wie viel ist|rechne(?: mich)?|berechne(?: mich)?|calculate|calc)\s+",
+    re.IGNORECASE,
+)
+
+
+def _german_number_to_int(token: str) -> Optional[int]:
+    token = token.casefold()
+    if token in _GERMAN_SIMPLE_NUMBERS:
+        return _GERMAN_SIMPLE_NUMBERS[token]
+    if token in _GERMAN_TENS:
+        return _GERMAN_TENS[token]
+    if token == "hundert":
+        return 100
+    if token == "tausend":
+        return 1000
+    if token.endswith("hundert") and len(token) > len("hundert"):
+        prefix = token[: -len("hundert")]
+        if prefix in _GERMAN_SIMPLE_NUMBERS and _GERMAN_SIMPLE_NUMBERS[prefix] <= 9:
+            return _GERMAN_SIMPLE_NUMBERS[prefix] * 100
+    if token.endswith("tausend") and len(token) > len("tausend"):
+        prefix = token[: -len("tausend")]
+        if prefix in _GERMAN_SIMPLE_NUMBERS and _GERMAN_SIMPLE_NUMBERS[prefix] <= 9:
+            return _GERMAN_SIMPLE_NUMBERS[prefix] * 1000
+    if "und" in token:
+        lower, _, upper = token.partition("und")
+        lower_value = _GERMAN_SIMPLE_NUMBERS.get(lower)
+        upper_value = _GERMAN_TENS.get(upper)
+        if lower_value is not None and upper_value is not None:
+            return upper_value + lower_value
+    return None
+
+
+def _extract_german_arithmetic_expression(text: str) -> Optional[str]:
+    """Extract a German number-word arithmetic expression, if it is complete."""
+    candidate = (text or "").strip()
+    if candidate.endswith("?"):
+        candidate = candidate[:-1].rstrip()
+    prefix = _GERMAN_MATH_PREFIX_RE.match(candidate)
+    if prefix:
+        candidate = candidate[prefix.end():].strip()
+    if not candidate or len(candidate) > _MAX_ARITHMETIC_LENGTH:
+        return None
+    # "geteilt durch" is a two-token operator; normalize it before splitting.
+    candidate = re.sub(r"\bgeteilt\s+durch\b", " / ", candidate, flags=re.IGNORECASE)
+    tokens = candidate.casefold().split()
+    if not tokens:
+        return None
+    output: list[str] = []
+    for token in tokens:
+        if token in _GERMAN_OPERATOR_WORDS:
+            output.append(_GERMAN_OPERATOR_WORDS[token])
+            continue
+        value = _german_number_to_int(token)
+        if value is None:
+            return None
+        output.append(str(value))
+    expression = " ".join(output)
+    if not _ARITHMETIC_ALLOWED_RE.fullmatch(expression):
+        return None
+    if not re.search(r"[+\-*/%]", expression):
+        return None
+    return expression
+
+
+def arithmetic_clarification(text: str) -> Optional[str]:
+    """Ask for a complete calculation when math-like text is ambiguous."""
+    if arithmetic_reply(text) is not None:
+        return None
+    normalised = _normalise(text)
+    if not re.search(r"\b(?:mal|plus|minus|geteilt|durch)\b", normalised):
+        return None
+    if not re.search(
+        r"\d|\b(?:eins|zwei|drei|vier|fünf|fuenf|sechs|sieben|acht|neun|zehn|"
+        r"elf|zwölf|zwoelf)\b",
+        normalised,
+        re.IGNORECASE,
+    ):
+        return None
+    if re.search(
+        r"\b(?:apfel|apfels|haus|auto|kauf|kaufen|zeichnen|malen|laufen|gehen|"
+        r"schlafen|essen|trinken|arbeiten|lernen|spielen|singen|lesen|schreiben|"
+        r"fahren|fliegen|schwimmen|kochen|putzen|waschen|verkaufen)\b",
+        normalised,
+        re.IGNORECASE,
+    ):
+        return None
+    if len(normalised.split()) > 8:
+        return None
+    return ("Meinst du eine Rechnung? Sag mir die Zahlen und das Zeichen, "
+            "zum Beispiel zwei mal drei.")
+
+
 def arithmetic_reply(text: str) -> Optional[str]:
     """Return a deterministic answer for simple arithmetic expressions."""
-    expression = _extract_arithmetic_expression(text)
+    expression = (_extract_arithmetic_expression(text)
+                  or _extract_german_arithmetic_expression(text))
     if expression is None:
         return None
     value = _evaluate_arithmetic(expression)
