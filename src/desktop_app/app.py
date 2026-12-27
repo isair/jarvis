@@ -1884,6 +1884,12 @@ class JarvisSystemTray:
             )
         except Exception:
             self._ptt_controller.configure("Key_Control")
+        # In bundled mode the daemon runs in-process; poll its PTT state so
+        # the dashboard does not depend on stdout IPC framing.
+        self._ptt_poll_timer = QTimer(self)
+        self._ptt_poll_timer.setInterval(200)
+        self._ptt_poll_timer.timeout.connect(self._poll_ptt_engine)
+        self._ptt_poll_timer.start()
         self._refresh_ptt_mode()
 
         # Create dictation history window (hidden by default)
@@ -2526,6 +2532,20 @@ class JarvisSystemTray:
         try:
             if hasattr(self, "dashboard_window"):
                 self.dashboard_window.append_activity(f"PTT error: {message}")
+        except Exception:
+            pass
+
+    def _poll_ptt_engine(self) -> None:
+        try:
+            if not self.is_bundled:
+                return
+            from jarvis.daemon import _global_ptt_engine
+            engine = _global_ptt_engine
+            if engine is None:
+                return
+            state = str(getattr(engine, "state", "IDLE"))
+            if str(self._ptt_controller.state) != state:
+                self._ptt_controller.apply_status(state)
         except Exception:
             pass
 
