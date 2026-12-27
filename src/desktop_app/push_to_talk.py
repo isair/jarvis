@@ -46,13 +46,14 @@ class PTTConfig:
 def _normalize_key_name(name: str) -> str:
     """Collapse modifier side variants so Qt and pynput agree."""
     raw = str(name)
-    if raw.startswith("ctrl"):
+    lower = raw.lower()
+    if lower.startswith(("ctrl", "control")):
         return "ctrl"
-    if raw.startswith("alt"):
+    if lower.startswith("alt"):
         return "alt"
-    if raw.startswith("shift"):
+    if lower.startswith("shift"):
         return "shift"
-    if raw.startswith("meta"):
+    if lower.startswith("meta"):
         return "meta"
     return raw
 
@@ -221,7 +222,12 @@ class PushToTalkController(QObject):
     def _key_matches_config(self, canonical_name: str) -> bool:
         configured = self._config.key
         if configured.startswith("Key."):
-            configured = "Key." + _normalize_key_name(configured[4:])
+            raw = configured[4:]
+        elif configured.startswith("Key_"):
+            raw = configured[4:]
+        else:
+            raw = configured
+        configured = "Key." + _normalize_key_name(raw)
         return canonical_name == configured
 
     def _on_press(self, key) -> None:

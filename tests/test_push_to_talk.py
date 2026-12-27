@@ -182,3 +182,18 @@ def test_config_voice_mode_defaults(tmp_path, monkeypatch):
     assert cfg.voice_control_mode == "wake_word"
     assert cfg.push_to_talk_key == "Key_Control"
     assert cfg.push_to_talk_enabled is False
+
+
+def test_qt_key_fallback_mapping():
+    from PyQt6.QtCore import Qt
+    from desktop_app.push_to_talk import PushToTalkController
+    assert PushToTalkController._qt_key_to_canonical(Qt.Key.Key_Space) == "char: "
+    assert PushToTalkController._qt_key_to_canonical(Qt.Key.Key_Control) == "Key.ctrl"
+    assert PushToTalkController._qt_key_to_canonical(Qt.Key.Key_A) == "char:a"
+
+
+def test_key_normalization_accepts_ctrl_variants():
+    from desktop_app.push_to_talk import PushToTalkController
+    controller = PushToTalkController(config=PTTConfig(key="Key_Control"))
+    assert controller._key_matches_config("Key.ctrl")
+    assert not controller._key_matches_config("Key.space")
