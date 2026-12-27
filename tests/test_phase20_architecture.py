@@ -53,7 +53,7 @@ def test_single_chat_model_and_lm_studio_defaults(tmp_path, monkeypatch):
     assert settings.llm_provider == "openai_compatible"
     assert settings.llm_base_url == "http://127.0.0.1:1234/v1"
     assert settings.llm_chat_model == DEFAULT_CHAT_MODEL
-    assert settings.llm_chat_model == "qwen2.5-coder-0.5b-instruct"
+    assert settings.llm_chat_model == "gemma-3-270m-it"
     # No fast/intent/router model: every tier resolves to the one chat model.
     assert settings.fast_model == settings.llm_chat_model
     assert resolve_model(settings, Tier.FAST) == settings.llm_chat_model

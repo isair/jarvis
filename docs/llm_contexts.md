@@ -40,7 +40,7 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
 
 **Configuration source.** Runtime settings and desktop configuration share [`get_config_path()`](../src/jarvis/config.py). An explicit `JARVIS_CONFIG_PATH` applies to settings and wizard writes as well as runtime loading. Model tiers, prompts, deadlines and context gates resolve from that selected configuration.
 
-> **Phase 20: one chat LLM and deterministic routing.** LM Studio is the only chat backend and `qwen2.5-coder-0.5b-instruct` is the only chat model. There is no fast/intent/router model and no model fallback: `resolve_model(cfg, Tier.FAST)` and `Tier.CHAT` both return `cfg.llm_chat_model`. Common commands are routed by [`intent_router.py`](../src/jarvis/listening/intent_router.py) before the planner/model, so system stats, time, weather, app launch, volume and Home Assistant lights never call LM Studio. The previous LLM intent judge and LLM tool router are retired; `intent_judge.py` is compatibility-only and the listener uses `DeterministicIntentJudge`. Embeddings are optional and off by default; when disabled, memory search uses full-text/keyword retrieval. TTS defaults to Home Assistant Pico (synthesis on the Pi, MP3 download and local playback on the PC). Startup warmup is disabled: the single model loads on the first chat request and failures are surfaced then.
+> **Phase 20: one chat LLM and deterministic routing.** LM Studio is the only chat backend and `gemma-3-270m-it` is the only chat model. There is no fast/intent/router model and no model fallback: `resolve_model(cfg, Tier.FAST)` and `Tier.CHAT` both return `cfg.llm_chat_model`. Common commands are routed by [`intent_router.py`](../src/jarvis/listening/intent_router.py) before the planner/model, so system stats, time, weather, app launch, volume and Home Assistant lights never call LM Studio. The previous LLM intent judge and LLM tool router are retired; `intent_judge.py` is compatibility-only and the listener uses `DeterministicIntentJudge`. Embeddings are optional and off by default; when disabled, memory search uses full-text/keyword retrieval. TTS defaults to Home Assistant Pico (synthesis on the Pi, MP3 download and local playback on the PC). Startup warmup is disabled: the single model loads on the first chat request and failures are surfaced then.
 
 **Phase 21 targeted fixes:** identity questions use a fixed Jarvis answer and never read memory/context, even if the wake word was customized. Incomplete or ambiguous fragments get a short clarification before any router/planner/memory call; reply-only explanation/chat requests skip tool execution, while greetings/identity/system commands bypass the planner. Small-model text mode sends no native tools array and no JSON schema (the prompt defines the text protocol); the LLM backend caches unsupported structured-output/native-tools capability per server/model, filters non-OpenAI/unknown options, includes a sanitized 400 message by default, and returns `None` for empty/HTTP-error completions instead of inventing text. Disk statistics come from `psutil.disk_partitions()` plus `psutil.disk_usage(mountpoint)` with duplicate/pseudo mounts skipped.
 
@@ -102,7 +102,7 @@ requests do not supply this event.
 
 - **File**: [src/jarvis/reply/engine.py](../src/jarvis/reply/engine.py) — `reply()` and the loop at ~lines 1370-1650; native tool-call path in `chat_with_messages()` (~1424, 1455).
 - **Trigger**: every user message. Runs within `agentic_max_turns` (default 8) reply slots. Native tool batches execute serially, with one slot per request and matching identifiers on every request/outcome. A batch exceeding the remaining slots receives explicit failed outcomes without execution. The allow-list is fixed for each batch; discovery exposes tools for subsequent model turns. Cancellation and stop prevent later queued actions; a valid stop still dismisses an oversized batch.
-- **Model / gating**: `cfg.llm_chat_model` via `get_llm_backend(cfg)`, which must be LM Studio (`openai_compatible`, default `http://127.0.0.1:1234/v1`) running `qwen2.5-coder-0.5b-instruct`. There is no fast model and no fallback model. Simple commands are intercepted before this loop by the deterministic router and never reach it. Not optional for chat turns; a clear connection/model error is shown instead of a fake success. No size branching on the loop itself — size branching affects the digests around it.
+- **Model / gating**: `cfg.llm_chat_model` via `get_llm_backend(cfg)`, which must be LM Studio (`openai_compatible`, default `http://127.0.0.1:1234/v1`) running `gemma-3-270m-it`. There is no fast model and no fallback model. Simple commands are intercepted before this loop by the deterministic router and never reach it. Not optional for chat turns; a clear connection/model error is shown instead of a fake success. No size branching on the loop itself — size branching affects the digests around it.
 - **Inputs**:
   - Redacted user query. Shared structural scrubbing masks URI user information credentials while retaining the endpoint host, port and path.
   - Recent dialogue (last 5 minutes), including in-loop tool-call + tool-role messages from prior replies within the active conversation (tool carryover, `DialogueMemory.record_tool_turn` / `get_recent_turns_with_tools` in [src/jarvis/memory/conversation.py](../src/jarvis/memory/conversation.py); per-prompt cap via `cfg.tool_carryover_max_turns` / `tool_carryover_per_entry_chars`; storage cap `_tool_turns_max_storage = 16`; cleared on `stop` signal AND on new-conversation entry; UNTRUSTED WEB EXTRACT fence markers preserved on truncation; both `content` and `tool_calls[*].function.arguments` scrubbed on write). Recognised textual tool requests carry canonical assistant call metadata alongside their outcomes, preserving request arguments and the matching `tool_call_id` on native-role and tagged text outcomes in follow-up history. Rejected and capped outcomes retain failure metadata; repeated-call feedback retains the original outcome without executing again. Feedback does not advance executed-task progress or supply evidence of a new action.
@@ -180,7 +180,7 @@ limits.
 - **Trigger**: once per reply, **only when the pre-flight planner (#12) emitted a `searchMemory` directive or returned an empty plan (fail-open)**. Pure reply-only plans skip this entirely — saves one LLM call per greeting / small-talk turn.
 - **Diary availability gate**: diary-only enrichment first checks for any saved summary with a bounded local query. A confirmed empty diary skips extraction and retrieval; availability is read again on each reply. Read failures preserve recall. Graph and combined-source enrichment retain their preparation gates.
 - **Model / gating**: the single chat model via `get_llm_backend(cfg)`
-  (`qwen2.5-coder-0.5b-instruct` on LM Studio). Memory extraction is an LLM
+  (`gemma-3-270m-it` on LM Studio). Memory extraction is an LLM
   call and is skipped for deterministic commands because the router returns
   before the planner. Silent empty-dict on failure (early-return when no chat
   model is configured — no wasted LLM round-trip).
@@ -229,7 +229,7 @@ limits.
 - **File**: [src/jarvis/reply/enrichment.py](../src/jarvis/reply/enrichment.py) — `digest_loop_for_max_turns()` (~line 847).
 - **Trigger**: when the loop exhausts `agentic_max_turns` without producing a natural-language reply (e.g. pure tool-call loop). Natural-language content terminates the loop immediately.
 - **Model / gating**: the single chat model via `get_llm_backend(cfg)`
-  (`qwen2.5-coder-0.5b-instruct` on LM Studio). No FAST tier exists.
+  (`gemma-3-270m-it` on LM Studio). No FAST tier exists.
 - **Inputs**: original user query + separate redacted transcript reference + loop activity (tool calls, results summaries, any prose).
 - **System prompt**: `_LOOP_DIGEST_SYSTEM_PROMPT` — caveat-prefixed, user-language, concise.
 - **Output**: caveat-prefixed final reply. Fails open to the last raw candidate or generic error.
@@ -479,7 +479,7 @@ Driven by `detect_model_size(model_name) → SMALL (≤7.5B) | LARGE (>7.5B)` �
 ## Config keys
 
 - Models: `llm_chat_model` only; it is the sole chat model
-  (`qwen2.5-coder-0.5b-instruct` by default on LM Studio). `resolve_model`
+  (`gemma-3-270m-it` by default on LM Studio). `resolve_model`
   returns it for both tiers. `fast_model` is retained only as a compatibility
   field and is forced equal to the chat model; retired judge/router keys are
   removed by migration, never promoted to a second model. Embeddings are
