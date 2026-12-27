@@ -23,6 +23,8 @@ def _completed_data(**overrides):
     record.mark_stt_end()
     record.mark_text_ready("Das ist ein Test.")
     record.add_phase("routing", 12)
+    record.add_phase("stt", 80)
+    record.add_phase("llm_generation", 900)
     record.add_phase("tts_synthesis", 30)
     record.add_phase("audio_download", 5)
     record.mark_playback_start()
@@ -40,6 +42,11 @@ def dashboard(qapp, tmp_path):
     window._timer.stop()
     window._status_timer.stop()
     window._performance_timer.stop()
+    window._lm_connected = True
+    window._lm_checked = True
+    window._mic_available = True
+    window._tts_available = True
+    window._update_status_cards()
     yield window
     window.close()
 
@@ -135,6 +142,94 @@ def test_dashboard_has_four_status_cards_and_no_activity_log(dashboard):
     assert "LAST RESPONSE" not in upper
 
 
+def test_read_system_metrics_returns_compact_values(monkeypatch):
+    import socket
+
+    import psutil
+    from desktop_app import dashboard_window
+    from jarvis.tools.builtin import system_info
+
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval=None: 42.0)
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(
+            percent=51.0, total=16 * 1024 ** 3, available=7 * 1024 ** 3
+        ),
+    )
+    monkeypatch.setattr(
+        psutil,
+        "disk_usage",
+        lambda path: SimpleNamespace(
+            percent=76.0, total=500 * 1024 ** 3, free=100 * 1024 ** 3
+        ),
+    )
+    monkeypatch.setattr(
+        psutil,
+        "net_if_addrs",
+        lambda: {
+            "lo": [SimpleNamespace(family=socket.AF_INET, address="127.0.0.1")],
+            "eth0": [SimpleNamespace(family=socket.AF_INET, address="192.168.1.5")],
+        },
+    )
+    monkeypatch.setattr(
+        system_info,
+        "_gpu_info",
+        lambda: {"available": True, "gpus": [{"name": "Test GPU [0000:01:00.0]"}]},
+    )
+
+    metrics = dashboard_window._read_system_metrics()
+    assert metrics["cpu"] == 42.0
+    assert metrics["ram"]["percent"] == 51.0
+    assert metrics["gpu"] == "Test GPU"
+    assert metrics["disk"]["percent"] == 76.0
+    assert metrics["network"] == "192.168.1.5"
+    assert metrics["details"]["network_interface"] == "eth0"
+
+
+def test_dashboard_system_panel_shows_values_and_missing(dashboard):
+    panel = dashboard.system_panel
+    panel.set_metrics({
+        "cpu": 42.6,
+        "ram": {"percent": 51.2, "total": 16 * 1024 ** 3, "available": 7 * 1024 ** 3},
+        "gpu": "Test GPU",
+        "disk": {"percent": 76.4, "total": 500 * 1024 ** 3, "free": 100 * 1024 ** 3},
+        "network": "192.168.1.5",
+        "details": {"gpu_name": "Test GPU", "network_interface": "eth0"},
+    })
+    assert panel.cpu_value.text() == "43%"
+    assert panel.ram_value.text() == "51%"
+    assert panel.gpu_value.text() == "Test GPU"
+    assert panel.disk_value.text() == "76%"
+    assert panel.network_value.text() == "192.168.1.5"
+    assert "Test GPU" in panel.toolTip()
+
+    panel.set_metrics({})
+    assert panel.cpu_value.text() == "-"
+    assert panel.ram_value.text() == "-"
+    assert panel.gpu_value.text() == "-"
+    assert panel.disk_value.text() == "-"
+    assert panel.network_value.text() == "-"
+    assert "unavailable" in panel.toolTip().lower()
+
+
+def test_dashboard_core_error_state(dashboard):
+    dashboard._lm_connected = False
+    dashboard._lm_checked = True
+    dashboard._ha_state = "error"
+    dashboard._mic_available = True
+    dashboard._tts_available = True
+    dashboard._ptt_error = False
+    dashboard._update_status_cards()
+    assert dashboard.core._forced_error is True
+    assert dashboard.state_label.text() == "ERROR"
+    assert dashboard.status_msg.text() == "SYSTEM ERROR"
+
+    dashboard._lm_connected = True
+    dashboard._update_status_cards()
+    assert dashboard.core._forced_error is False
+
+
 def test_dashboard_status_cards_reflect_live_states(dashboard, monkeypatch):
     _state(monkeypatch, JarvisState.ASLEEP)
     _mark_ready(dashboard)
@@ -217,6 +312,10 @@ def test_dashboard_performance_panel_shows_dashes_then_updates(dashboard):
     assert panel.first_word_value.text() == "2.35 s"
     assert panel.total_response_value.text() == "5.68 s"
     assert panel.total_request_value.text() == "6.79 s"
+    assert panel.stt_value.text() == "80 ms"
+    assert panel.llm_value.text() == "900 ms"
+    assert panel.tts_value.text() == "30 ms"
+    assert panel.playback_value.text() == "40 ms"
     assert "Avg last 20" in panel.avg_label.text()
     assert "1.00 s" in panel.avg_label.text()
     assert "4.00 s" in panel.avg_label.text()

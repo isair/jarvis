@@ -58,6 +58,22 @@ QFrame#performancePanel {
     border: 1px solid #22262e;
     border-radius: 16px;
 }
+QFrame#systemPanel {
+    background: #0d1017;
+    border: 1px solid #22262e;
+    border-radius: 16px;
+}
+QFrame#systemTile {
+    background: #11151d;
+    border: 1px solid #22262e;
+    border-radius: 10px;
+}
+QLabel#systemLabel {
+    color: #71717a; font-size: 9px; font-weight: 700; letter-spacing: 1px;
+}
+QLabel#systemValue {
+    color: #f4f4f5; font-size: 14px; font-weight: 700;
+}
 QFrame#perfStat {
     background: #11151d;
     border: 1px solid #22262e;
@@ -182,7 +198,7 @@ class PerformancePanel(QFrame):
             if performance_path
             else _default_store_path()
         )
-        self.setMinimumHeight(132)
+        self.setMinimumHeight(176)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(6)
@@ -209,6 +225,10 @@ class PerformancePanel(QFrame):
         self.first_word_value = self._make_stat(stats, 0, 1, "FIRST WORD")
         self.total_response_value = self._make_stat(stats, 0, 2, "TOTAL RESPONSE")
         self.total_request_value = self._make_stat(stats, 0, 3, "TOTAL REQUEST")
+        self.stt_value = self._make_stat(stats, 1, 0, "STT")
+        self.llm_value = self._make_stat(stats, 1, 1, "LLM")
+        self.tts_value = self._make_stat(stats, 1, 2, "TTS")
+        self.playback_value = self._make_stat(stats, 1, 3, "PLAYBACK")
         layout.addLayout(stats, 1)
 
         self.avg_label = QLabel("Avg last 20: —")
@@ -253,6 +273,14 @@ class PerformancePanel(QFrame):
             self.first_word_value.setText(_format_ms(data.get("first_speech_ms")))
             self.total_response_value.setText(_format_ms(data.get("total_response_ms")))
             self.total_request_value.setText(_format_ms(data.get("total_request_ms")))
+            self.stt_value.setText(_format_ms(_component_ms(data, "stt")))
+            self.llm_value.setText(_format_ms(_component_ms(data, "llm_generation")))
+            self.tts_value.setText(_format_ms(
+                _component_ms(data, "tts_synthesis", "tts_synthesis_ms")
+            ))
+            self.playback_value.setText(_format_ms(
+                _component_ms(data, "playback", "playback_ms")
+            ))
             self.note_label.setText("Last request completed")
             self.note_label.setStyleSheet("color: #4ade80; font-size: 10px;")
         else:
@@ -476,6 +504,202 @@ class PerformanceDialog(QDialog):
         QApplication.clipboard().setText(str(self._path))
 
 
+def _component_ms(data: dict[str, Any], name: str,
+                  flat_key: Optional[str] = None) -> Optional[float]:
+    components = data.get("components") or {}
+    entry = components.get(name) or {}
+    value = entry.get("ms")
+    if value is None and flat_key:
+        value = data.get(flat_key)
+    return value
+
+
+def _short_gpu_name(name: str) -> str:
+    cleaned = str(name).split("[")[0].split(",")[0].strip()
+    return cleaned[:24] + "..." if len(cleaned) > 24 else cleaned
+
+
+def _read_system_metrics() -> dict[str, Any]:
+    """Read compact system values off the GUI thread.
+
+    The dashboard calls this from a worker thread.  Failures stay as None so
+    the panel can show an em dash instead of a fabricated value.
+    """
+    import psutil
+
+    metrics: dict[str, Any] = {
+        "cpu": None,
+        "ram": None,
+        "gpu": None,
+        "disk": None,
+        "network": None,
+        "details": {},
+    }
+    try:
+        metrics["cpu"] = psutil.cpu_percent(interval=0.1)
+    except Exception:
+        pass
+    try:
+        memory = psutil.virtual_memory()
+        metrics["ram"] = {
+            "percent": memory.percent,
+            "total": memory.total,
+            "available": memory.available,
+        }
+    except Exception:
+        pass
+    try:
+        usage = psutil.disk_usage("/")
+        metrics["disk"] = {
+            "percent": usage.percent,
+            "total": usage.total,
+            "free": usage.free,
+        }
+    except Exception:
+        pass
+    try:
+        import socket
+
+        addresses = psutil.net_if_addrs()
+        for name, entries in addresses.items():
+            if name == "lo":
+                continue
+            for entry in entries:
+                if entry.family == socket.AF_INET:
+                    metrics["network"] = entry.address
+                    metrics["details"]["network_interface"] = name
+                    break
+            if metrics["network"]:
+                break
+    except Exception:
+        pass
+    try:
+        from jarvis.tools.builtin.system_info import _gpu_info
+
+        gpu = _gpu_info()
+        if gpu.get("available") and gpu.get("gpus"):
+            first = gpu["gpus"][0]
+            metrics["gpu"] = _short_gpu_name(first.get("name") or "GPU")
+            metrics["details"]["gpu_name"] = first.get("name")
+    except Exception:
+        pass
+    return metrics
+
+
+class SystemPanel(QFrame):
+    """Compact CPU/RAM/GPU/disk/network strip."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("systemPanel")
+        self.setMinimumHeight(82)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 8, 14, 10)
+        layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        title = QLabel("SYSTEM")
+        title.setStyleSheet(
+            "color: #94a3b8; font-size: 10px; font-weight: 700; letter-spacing: 1.4px;"
+        )
+        header.addWidget(title)
+        header.addStretch(1)
+        live = QLabel("LIVE")
+        live.setStyleSheet("color: #475569; font-size: 9px; font-weight: 700;")
+        header.addWidget(live)
+        layout.addLayout(header)
+
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        self.cpu_value = self._make_metric(grid, 0, 0, "CPU")
+        self.ram_value = self._make_metric(grid, 0, 1, "RAM")
+        self.gpu_value = self._make_metric(grid, 0, 2, "GPU")
+        self.disk_value = self._make_metric(grid, 0, 3, "DISK")
+        self.network_value = self._make_metric(grid, 0, 4, "NETWORK")
+        layout.addLayout(grid, 1)
+
+    def _make_metric(self, grid: QGridLayout, row: int, col: int, label: str) -> QLabel:
+        box = QFrame()
+        box.setObjectName("systemTile")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(8, 6, 8, 6)
+        box_layout.setSpacing(1)
+        caption = QLabel(label)
+        caption.setObjectName("systemLabel")
+        caption.setStyleSheet(
+            "font-size: 9px; font-weight: 700; letter-spacing: 1px; color: #71717a;"
+        )
+        value = QLabel("-")
+        value.setObjectName("systemValue")
+        value.setStyleSheet("font-size: 14px; font-weight: 700; color: #f4f4f5;")
+        box_layout.addWidget(caption)
+        box_layout.addWidget(value)
+        grid.addWidget(box, row, col)
+        return value
+
+    def set_metrics(self, metrics: dict[str, Any]) -> None:
+        cpu = metrics.get("cpu")
+        self.cpu_value.setText(f"{float(cpu):.0f}%" if cpu is not None else "-")
+
+        ram = metrics.get("ram") or {}
+        ram_percent = ram.get("percent")
+        self.ram_value.setText(
+            f"{float(ram_percent):.0f}%" if ram_percent is not None else "-"
+        )
+
+        gpu = metrics.get("gpu")
+        self.gpu_value.setText(str(gpu) if gpu else "-")
+
+        disk = metrics.get("disk") or {}
+        disk_percent = disk.get("percent")
+        self.disk_value.setText(
+            f"{float(disk_percent):.0f}%" if disk_percent is not None else "-"
+        )
+
+        network = metrics.get("network")
+        self.network_value.setText(str(network) if network else "-")
+
+        details = metrics.get("details") or {}
+        ram_total = ram.get("total")
+        ram_free = ram.get("available")
+        disk_total = disk.get("total")
+        disk_free = disk.get("free")
+        tooltip = (
+            f"CPU: {float(cpu):.1f}% load\n"
+            if cpu is not None else "CPU: unavailable\n"
+        )
+        if ram_total is not None and ram_free is not None:
+            tooltip += (
+                f"RAM: {_human_bytes(int(ram_total))} total, "
+                f"{_human_bytes(int(ram_free))} available\n"
+            )
+        if disk_total is not None and disk_free is not None:
+            tooltip += (
+                f"Disk: {_human_bytes(int(disk_total))} total, "
+                f"{_human_bytes(int(disk_free))} free\n"
+            )
+        if details.get("gpu_name"):
+            tooltip += f"GPU: {details['gpu_name']}\n"
+        if network and details.get("network_interface"):
+            tooltip += f"Network: {network} on {details['network_interface']}\n"
+        elif network:
+            tooltip += f"Network: {network}\n"
+        if not tooltip.endswith("\n"):
+            tooltip += "\n"
+        tooltip += "Values unavailable are shown as -."
+        self.setToolTip(tooltip)
+
+
+def _human_bytes(num_bytes: int) -> str:
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(value) < 1024.0 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024.0
+    return f"{value:.1f} TB"
+
+
 class DashboardWindow(QWidget):
     """Responsive Jarvis HUD with a large central AI core and four status cards."""
 
@@ -508,8 +732,11 @@ class DashboardWindow(QWidget):
         self._stt_ok = True
         self._tts_available = self._read_tts_available()
         self._lm_connected = False
+        self._lm_checked = False
         self._ha_state = "unreachable"
         self._ptt_listening = False
+        self._ptt_error = False
+        self._system_metrics_tick = 0
         self._last_performance_id: Optional[str] = None
         self._last_live_check = 0.0
         self._performance_path = (
@@ -608,6 +835,11 @@ class DashboardWindow(QWidget):
             status_row.addWidget(card, 1)
         root.addLayout(status_row)
 
+        # Compact hardware strip. It is separate from the status cards so
+        # errors and live activity remain visually distinct.
+        self.system_panel = SystemPanel()
+        root.addWidget(self.system_panel)
+
         # Central AI core: it gets all remaining space and is never overlaid.
         middle = QVBoxLayout()
         middle.setSpacing(6)
@@ -681,6 +913,19 @@ class DashboardWindow(QWidget):
             ha_card.set_status("Getrennt", "idle")
         else:
             ha_card.set_status("Fehler", "error")
+        self._sync_core_error()
+
+    def _sync_core_error(self) -> None:
+        error = (
+            (self._lm_checked and not self._lm_connected)
+            or not self._stt_ok
+            or not self._tts_available
+            or self._ptt_error
+        )
+        self.core.set_error(error)
+        if error:
+            self.state_label.setText("ERROR")
+            self.status_msg.setText("SYSTEM ERROR")
 
     def _poll_state(self) -> None:
         try:
@@ -763,8 +1008,38 @@ class DashboardWindow(QWidget):
                 self._last_live_check = time.monotonic()
                 threading.Thread(target=self._live_status_worker, daemon=True).start()
             self._update_status_cards()
+            self._system_metrics_tick += 1
+            if self._system_metrics_tick >= 3:
+                self._system_metrics_tick = 0
+                self._refresh_system_metrics()
         except Exception:
             pass
+
+    def _refresh_system_metrics(self) -> None:
+        if getattr(self, "_system_metrics_refresh_active", False):
+            return
+        if not hasattr(self, "system_panel"):
+            return
+        self._system_metrics_refresh_active = True
+
+        def worker() -> None:
+            try:
+                metrics = _read_system_metrics()
+            except Exception:
+                metrics = {}
+
+            def apply() -> None:
+                self._system_metrics_refresh_active = False
+                try:
+                    self.system_panel.set_metrics(metrics)
+                except Exception:
+                    pass
+
+            QTimer.singleShot(0, apply)
+
+        import threading
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _live_status_worker(self) -> None:
         try:
@@ -807,6 +1082,7 @@ class DashboardWindow(QWidget):
 
     def _apply_live_status(self, lm_ok: bool, ha_state: str) -> None:
         self._lm_connected = bool(lm_ok)
+        self._lm_checked = True
         self._ha_state = str(ha_state)
         self._update_status_cards()
 
@@ -824,6 +1100,7 @@ class DashboardWindow(QWidget):
     def set_ptt_state(self, state: str) -> None:
         ptt_mode = getattr(self, "_ptt_mode", "wake_word") == "push_to_talk"
         self._ptt_listening = state in ("RECORDING", "TRANSCRIBING")
+        self._ptt_error = state == "ERROR"
         if state == "IDLE":
             text = "PTT: READY" if ptt_mode else "VOICE: WAKE WORD"
         elif state in ("KEY_HOLD_PENDING", "ACTIVATION_SOUND"):

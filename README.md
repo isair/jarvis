@@ -103,7 +103,7 @@ Choose the runtime that fits your machine. Setup walks through local models, spe
 
 The Logs window keeps ordinary events readable. Downloads have a separate card with transferred bytes, percentage, speed and remaining time when the downloader provides them. Loading and warmup are distinct stages.
 
-The desktop HUD keeps the AI core central with four compact status cards and a performance strip for the latest completed request: answer time, first spoken word, total response and total request, plus last-20 averages. **Details** opens component timings, recent requests and the JSONL log; the HUD does not render transcripts or an activity timeline.
+The desktop HUD keeps the AI core central with four compact status cards, a live CPU/RAM/GPU/disk/network strip and a performance strip for the latest completed request. It shows answer time, first spoken word, total response, total request and the STT, LLM, TTS and playback stages, plus last-20 averages. A missing or failed component turns the core and its status label to ERROR instead of showing a stale or invented value. **Details** opens component timings, recent requests and the JSONL log; the HUD does not render transcripts or an activity timeline.
 
 <p align="center">
   <img src="docs/img/logs.png" alt="Jarvis Logs showing a speech model download at 48 percent, transferred bytes, speed, remaining time and a yellow optional-location warning" width="900">

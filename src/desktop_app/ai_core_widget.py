@@ -190,6 +190,7 @@ class AICoreWidget(QWidget):
         )
         self._apply_core_palette()
         self._state = JarvisState.ASLEEP
+        self._forced_error = False
         self._elapsed = 0.0
         self._last_frame = 0.0
         self._time_mod = time
@@ -286,6 +287,19 @@ class AICoreWidget(QWidget):
     def set_mic_level(self, level: float):
         self._target_mic = max(0.0, min(1.0, level))
 
+    def set_error(self, active: bool) -> None:
+        """Force the ERROR visual state without inventing a health reason."""
+        active = bool(active)
+        if self._forced_error == active:
+            return
+        self._forced_error = active
+        if active:
+            self._target_activation = 0.35
+            self._target_mic = 0.0
+        else:
+            self._target_activation = 0.5 if self._state == JarvisState.IDLE else 0.15
+        self.update()
+
     def apply_theme(self, theme: str, accent: str | None = None, core_theme: str | None = None,
                     core_style: str | None = None, energy_core: str | None = None,
                     reactor: str | None = None, core: str | None = None, style: str | None = None,
@@ -324,7 +338,9 @@ class AICoreWidget(QWidget):
         try:
             st = get_jarvis_state().state
             self._state = st
-            if st in (JarvisState.LISTENING, JarvisState.THINKING, JarvisState.SPEAKING,
+            if self._forced_error:
+                self._target_activation = 0.35
+            elif st in (JarvisState.LISTENING, JarvisState.THINKING, JarvisState.SPEAKING,
                       JarvisState.DICTATING, JarvisState.DICTATION_PROCESSING):
                 self._target_activation = 1.0
             elif st == JarvisState.IDLE:
@@ -338,7 +354,10 @@ class AICoreWidget(QWidget):
         is_thinking = self._state == JarvisState.THINKING
         is_speaking = self._state == JarvisState.SPEAKING
 
-        if is_listening:
+        if self._forced_error:
+            self._target_mic = 0.0
+            self._mic_level_live = False
+        elif is_listening:
             # The daemon publishes the real microphone RMS; fall back to a
             # synthetic breath only when no fresh level is available (for
             # standalone use or when the publisher is not running).
@@ -458,6 +477,7 @@ class AICoreWidget(QWidget):
         is_thinking = self._state == JarvisState.THINKING
         is_speaking = self._state == JarvisState.SPEAKING
         is_asleep = self._state == JarvisState.ASLEEP
+        is_error = self._forced_error
 
         # --- Deep background glow ---
         bg = QRadialGradient(cx, cy, r * 1.5)
@@ -523,6 +543,13 @@ class AICoreWidget(QWidget):
             painter.setOpacity(0.18 + 0.15 * activation)
             painter.drawEllipse(QPointF(cx, cy), rr, rr)
         painter.setOpacity(1.0)
+
+        if is_error:
+            painter.setPen(QPen(QColor("#ef4444"), 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setOpacity(0.9)
+            painter.drawEllipse(QPointF(cx, cy), r * 1.03, r * 1.03)
+            painter.setOpacity(1.0)
 
         # --- Holographic tick marks ---
         painter.setPen(QPen(secondary, 0.9))
@@ -746,6 +773,8 @@ class AICoreWidget(QWidget):
         indicator_color = secondary
         if is_asleep:
             indicator_color = QColor("#6b7280")
+        elif is_error:
+            indicator_color = QColor("#ef4444")
         painter.setBrush(indicator_color)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setOpacity(0.9)
