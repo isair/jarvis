@@ -15,6 +15,8 @@ from typing import Callable, Optional
 from PyQt6.QtCore import QObject, QEvent, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
+from jarvis.debug import debug_log
+
 
 class PTTState(str, Enum):
     IDLE = "IDLE"
@@ -72,16 +74,23 @@ class PushToTalkController(QObject):
     def start(self) -> None:
         if self._listener is not None or self._focus_filter_installed:
             return
+        debug_log(f"[PTT-KEY] start requested (global_capture={self.global_capture})", "ptt")
         if self.global_capture and self._global_capture_available():
             try:
                 from pynput import keyboard
                 self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
                 self._listener.start()
+                debug_log("[PTT-KEY] listener started (global hook)", "ptt")
+                debug_log("[PTT-KEY] global hook available", "ptt")
                 return
             except Exception as exc:
+                debug_log(f"[PTT-KEY] global hook failed: {exc}", "ptt")
                 self.error.emit(f"Global key monitoring unavailable: {exc}")
+        else:
+            debug_log("[PTT-KEY] global hook unavailable; using Qt focused fallback", "ptt")
         # Focused fallback (required on Wayland and when global hooks fail).
         self._install_focus_filter()
+        debug_log("[PTT-KEY] Qt fallback installed", "ptt")
 
     def _global_capture_available(self) -> bool:
         try:
@@ -109,11 +118,15 @@ class PushToTalkController(QObject):
             if getattr(event, "isAutoRepeat", lambda: False)():
                 return False
             from desktop_app.key_names import qt_key_to_canonical
-            self._handle_press_canonical(qt_key_to_canonical(event.key(), event.text()))
+            canonical = qt_key_to_canonical(event.key(), event.text())
+            debug_log(f"[PTT-KEY] Qt fallback received key: {canonical}", "ptt")
+            self._handle_press_canonical(canonical)
             return False
         if event.type() == QEvent.Type.KeyRelease:
             from desktop_app.key_names import qt_key_to_canonical
-            self._handle_release_canonical(qt_key_to_canonical(event.key(), event.text()))
+            canonical = qt_key_to_canonical(event.key(), event.text())
+            debug_log(f"[PTT-KEY] Qt fallback released key: {canonical}", "ptt")
+            self._handle_release_canonical(canonical)
             return False
         return False
 
@@ -185,6 +198,7 @@ class PushToTalkController(QObject):
 
     def _handle_press_canonical(self, name: str) -> None:
         if not self._key_matches(name):
+            debug_log(f"[PTT-KEY] ignored key (expected {self.key}): {name}", "ptt")
             return
         now = time.monotonic()
         last = self._last_press.get(name)
@@ -193,9 +207,11 @@ class PushToTalkController(QObject):
         self._last_press[name] = now
         with self._lock:
             if self._state not in (PTTState.IDLE, PTTState.ERROR):
+                debug_log(f"[PTT-KEY] press ignored while state={self._state.value}", "ptt")
                 return
             self._state = PTTState.KEY_HOLD_PENDING
         self.state_changed.emit(PTTState.KEY_HOLD_PENDING.value)
+        debug_log(f"[PTT-KEY] key pressed: {name}; event forwarded", "ptt")
         self.send_command("press")
         # The daemon owns the 1s hold and activation sound. Watchdog only
         # protects against a dead IPC path.
@@ -205,7 +221,9 @@ class PushToTalkController(QObject):
 
     def _handle_release_canonical(self, name: str) -> None:
         if not self._key_matches(name):
+            debug_log(f"[PTT-KEY] ignored release (expected {self.key}): {name}", "ptt")
             return
+        debug_log(f"[PTT-KEY] key released: {name}; event forwarded", "ptt")
         with self._lock:
             if self._state in (PTTState.KEY_HOLD_PENDING, PTTState.ACTIVATION_SOUND,
                                PTTState.RECORDING, PTTState.TRANSCRIBING,

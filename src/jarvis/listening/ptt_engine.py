@@ -117,7 +117,9 @@ class PushToTalkEngine:
     def press(self) -> None:
         with self._lock:
             if self._state not in (PTTState.IDLE, PTTState.ERROR):
+                debug_log(f"[PTT-ENGINE] press ignored in state {self._state.value}", "ptt")
                 return
+            debug_log("[PTT-ENGINE] press accepted; starting hold timer", "ptt")
             self._held.set()
             self._chunks = []
             self._recording_started = False

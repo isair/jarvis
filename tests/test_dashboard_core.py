@@ -23,3 +23,42 @@ def test_dashboard_loads_with_seven_system_cards(qapp):
 def test_core_selection_previews_exist_for_every_theme(qapp):
     for name in CORE_THEMES:
         assert os.path.exists(preview_path(name))
+
+
+def test_dashboard_shows_ptt_ready_when_daemon_online(qapp, monkeypatch):
+    from types import SimpleNamespace
+    from jarvis.activity import JarvisState, get_jarvis_state
+    from desktop_app.dashboard_window import DashboardWindow
+
+    dashboard = DashboardWindow(core_theme="classic_amber")
+    try:
+        dashboard._daemon_running = True
+        dashboard._ptt_mode = "push_to_talk"
+        monkeypatch.setattr(
+            "jarvis.activity.get_jarvis_state",
+            lambda: SimpleNamespace(state=JarvisState.ASLEEP),
+        )
+        dashboard._poll_state()
+        assert dashboard.state_label.text() == "IDLE"
+        assert dashboard.status_label.text() == "● PTT READY"
+        assert dashboard.status_msg.text() == "PTT READY"
+    finally:
+        dashboard.close()
+
+
+def test_dashboard_shows_offline_without_daemon(qapp, monkeypatch):
+    from types import SimpleNamespace
+    from jarvis.activity import JarvisState
+    from desktop_app.dashboard_window import DashboardWindow
+
+    dashboard = DashboardWindow(core_theme="classic_amber")
+    try:
+        dashboard._daemon_running = False
+        monkeypatch.setattr(
+            "jarvis.activity.get_jarvis_state",
+            lambda: SimpleNamespace(state=JarvisState.ASLEEP),
+        )
+        dashboard._poll_state()
+        assert dashboard.status_label.text() == "● OFFLINE"
+    finally:
+        dashboard.close()

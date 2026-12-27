@@ -2590,6 +2590,7 @@ class JarvisSystemTray:
 
     def _send_ptt_command(self, command: str) -> None:
         """Forward a PTT key/sound/mode event to the daemon."""
+        debug_log(f"[PTT-IPC] sending {command}", "ptt")
         try:
             from jarvis.daemon import (
                 PTT_PRESS_IPC_PREFIX, PTT_RELEASE_IPC_PREFIX,
@@ -2609,7 +2610,10 @@ class JarvisSystemTray:
                     elif command.startswith("mode:"):
                         engine.set_mode(command.split(":", 1)[1])
                     return
+                debug_log("[PTT-IPC] no in-process PTT engine", "ptt")
+                return
             if self.daemon_process is None or self.daemon_process.stdin is None:
+                debug_log("[PTT-IPC] daemon process/stdin not available", "ptt")
                 return
             if command == "press":
                 prefix, payload = PTT_PRESS_IPC_PREFIX, ""
@@ -2625,8 +2629,9 @@ class JarvisSystemTray:
                 return
             self.daemon_process.stdin.write(f"{prefix}{payload}\n")
             self.daemon_process.stdin.flush()
+            debug_log(f"[PTT-IPC] forwarded {command} to daemon", "ptt")
         except Exception as exc:
-            debug_log(f"PTT command failed: {exc}", "voice")
+            debug_log(f"[PTT-IPC] send failed for {command}: {exc}", "ptt")
 
     def _apply_speech_mode(self, mode: str) -> None:
         """Apply the saved speech mode to the running daemon immediately."""
@@ -2730,6 +2735,9 @@ class JarvisSystemTray:
             global_capture = bool(getattr(load_settings(), "push_to_talk_global_capture", True))
         except Exception:
             global_capture = True
+        if hasattr(self, "dashboard_window"):
+            self.dashboard_window._ptt_mode = mode
+        debug_log(f"[PTT-KEY] mode={mode} key={key} global_capture={global_capture}", "ptt")
         if mode == "push_to_talk":
             self._ptt_controller.configure(key, global_capture=global_capture)
             self._ptt_controller.start()
@@ -2745,6 +2753,10 @@ class JarvisSystemTray:
             pass
         try:
             self._refresh_stt_status()
+        except Exception:
+            pass
+        try:
+            self.dashboard_window._poll_state()
         except Exception:
             pass
         try:

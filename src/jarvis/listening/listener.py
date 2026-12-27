@@ -2378,6 +2378,11 @@ class VoiceListener(threading.Thread):
         if self._speech_mode == "push_to_talk":
             print("  🎙️ PTT mode: wake word disabled, microphone stays closed", flush=True)
             debug_log("VoiceListener: PTT mode, waiting before opening mic", "voice")
+            try:
+                from jarvis.activity import JarvisState, get_jarvis_state
+                get_jarvis_state().set_state(JarvisState.IDLE)
+            except Exception:
+                pass
             while not self._wake_mode_event.is_set() and not self._should_stop:
                 time.sleep(0.1)
             if self._should_stop:

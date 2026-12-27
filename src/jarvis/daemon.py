@@ -113,6 +113,8 @@ VOICE_PAUSE_IPC_PREFIX = "__VOICE_PAUSE__:"
 VOICE_STATUS_IPC_PREFIX = "__VOICE_STATUS__:"
 PTT_PRESS_IPC_PREFIX = "__PTT_PRESS__:"
 PTT_RELEASE_IPC_PREFIX = "__PTT_RELEASE__:"
+PTT_CONFIRM_IPC_PREFIX = "__PTT_CONFIRM__:"
+PTT_MODE_IPC_PREFIX = "__PTT_MODE__:"
 PTT_STATUS_IPC_PREFIX = "__PTT_STATUS__:"
 PTT_TRANSCRIPT_IPC_PREFIX = "__PTT_TRANSCRIPT__:"
 PTT_ERROR_IPC_PREFIX = "__PTT_ERROR__:"
@@ -516,18 +518,58 @@ def submit_text_query(
 def handle_ptt_press_stdin_line(line: str) -> bool:
     if not line.startswith(PTT_PRESS_IPC_PREFIX):
         return False
+    debug_log("[PTT-IPC] received press", "ptt")
     engine = _global_ptt_engine
     if engine is not None:
         engine.press()
+        debug_log("[PTT-ENGINE] press accepted", "ptt")
+    else:
+        debug_log("[PTT-IPC] press ignored: no PTT engine", "ptt")
     return True
 
 
 def handle_ptt_release_stdin_line(line: str) -> bool:
     if not line.startswith(PTT_RELEASE_IPC_PREFIX):
         return False
+    debug_log("[PTT-IPC] received release", "ptt")
     engine = _global_ptt_engine
     if engine is not None:
         engine.release()
+        debug_log("[PTT-ENGINE] release accepted", "ptt")
+    else:
+        debug_log("[PTT-IPC] release ignored: no PTT engine", "ptt")
+    return True
+
+
+def handle_ptt_confirm_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_CONFIRM_IPC_PREFIX):
+        return False
+    debug_log("[PTT-IPC] received sound confirmation", "ptt")
+    import json
+    try:
+        payload = json.loads(line[len(PTT_CONFIRM_IPC_PREFIX):] or "{}")
+        phase = str(payload.get("phase", ""))
+    except Exception:
+        phase = ""
+    engine = _global_ptt_engine
+    if engine is not None and phase:
+        engine.confirm(phase)
+    return True
+
+
+def handle_ptt_mode_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_MODE_IPC_PREFIX):
+        return False
+    debug_log("[PTT-IPC] received mode switch", "ptt")
+    import json
+    try:
+        payload = json.loads(line[len(PTT_MODE_IPC_PREFIX):] or "{}")
+        mode = str(payload.get("mode", "wake_word"))
+    except Exception:
+        mode = "wake_word"
+    engine = _global_ptt_engine
+    if engine is not None:
+        engine.set_mode(mode)
     return True
 
 
@@ -1160,9 +1202,12 @@ def _run_daemon(smoke_test: bool = False) -> None:
     _global_voice_listener = voice_thread
     _create_ptt_engine(voice_thread)
 
-    # Initialize dictation engine (hold-to-dictate)
+    # Initialize dictation engine (hold-to-dictate). In exclusive PTT mode
+    # dictation must not open a competing microphone stream or hotkey.
     dictation = None
-    if bool(getattr(cfg, "dictation_enabled", True)):
+    _ptt_mode = str(getattr(cfg, "voice_control_mode", "wake_word") or "wake_word").lower()
+    _ptt_mode = "push_to_talk" if _ptt_mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
+    if bool(getattr(cfg, "dictation_enabled", True)) and _ptt_mode != "push_to_talk":
         try:
             from .dictation.dictation_engine import DictationEngine as _DE  # noqa: F811
 
@@ -1218,6 +1263,8 @@ def _run_daemon(smoke_test: bool = False) -> None:
         except Exception as e:
             debug_log(f"dictation engine init failed: {e}", "dictation")
             print(f"  ⚠ Dictation not available: {e}", flush=True)
+    elif _ptt_mode == "push_to_talk":
+        print("🎙️ Dictation disabled in exclusive PTT mode", flush=True)
     else:
         print("🎙️ Dictation disabled", flush=True)
 
@@ -1313,6 +1360,10 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 if handle_ptt_press_stdin_line(stripped):
                     continue
                 if handle_ptt_release_stdin_line(stripped):
+                    continue
+                if handle_ptt_confirm_stdin_line(stripped):
+                    continue
+                if handle_ptt_mode_stdin_line(stripped):
                     continue
                 if handle_chat_cancel_stdin_line(stripped):
                     continue

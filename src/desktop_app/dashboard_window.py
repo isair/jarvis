@@ -63,6 +63,12 @@ class DashboardWindow(QWidget):
         self._core_theme = (core_theme or core_style or energy_core or ui_core_theme
                             or kwargs.get('ui_core') or kwargs.get('style'))
         self._daemon_running = False
+        self._ptt_mode = "wake_word"
+        try:
+            from jarvis.config import load_settings
+            self._ptt_mode = str(getattr(load_settings(), "voice_control_mode", "wake_word") or "wake_word")
+        except Exception:
+            pass
         self._stt_status_override = False
         self._last_input = "—"
         self._last_response = "—"
@@ -297,10 +303,18 @@ class DashboardWindow(QWidget):
                 "dictation_processing": "PROCESSING...",
             }
             self.status_msg.setText(msgs.get(st.value, "SYSTEM READY"))
-            # Update status label color
+            # Update status label color. A running daemon in PTT mode is
+            # online even though no wake-word activity is happening.
+            daemon_online = bool(getattr(self, "_daemon_running", False))
+            ptt_mode = getattr(self, "_ptt_mode", "wake_word") == "push_to_talk"
             if st.value in ("listening", "thinking", "speaking"):
                 self.status_label.setText("● ACTIVE")
                 self.status_label.setStyleSheet("font-size: 12px; font-weight: 600; color: #22d3ee;")
+            elif st.value == "asleep" and daemon_online:
+                self.state_label.setText("IDLE")
+                self.status_label.setText("● ONLINE" if not ptt_mode else "● PTT READY")
+                self.status_label.setStyleSheet("font-size: 12px; font-weight: 600; color: #22c55e;")
+                self.status_msg.setText("PTT READY" if ptt_mode else "SYSTEM READY")
             elif st.value == "asleep":
                 self.status_label.setText("● OFFLINE")
                 self.status_label.setStyleSheet("font-size: 12px; font-weight: 600; color: #6b7280;")
