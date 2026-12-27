@@ -45,6 +45,35 @@ _MIN_SELECTED = 3
 # clear winner and the rest are noise, we want 3–5 tools, not 29.
 _MAX_SELECTED = 8
 
+# Keyword fallback must not turn an unmatched/vague query into the whole
+# catalogue (the old behaviour selected 18+ tools and blew the context).
+_MAX_KEYWORD_TOOLS = 8
+
+# Small synonym set for the keyword fallback so a clear request such as
+# "what did I eat" still reaches meal tools without exposing the catalogue.
+_QUERY_SYNONYMS = {
+    "eat": {"meal", "meals", "food"},
+    "eating": {"meal", "meals", "food"},
+    "food": {"meal", "meals", "eat"},
+    "meals": {"meal", "eat"},
+    "recipe": {"cook", "cooking", "meal"},
+    "cook": {"recipe", "recipes", "meal"},
+    "search": {"search"},
+    "find": {"search"},
+    "google": {"search"},
+    "weather": {"forecast"},
+    "forecast": {"weather"},
+    "time": {"uhrzeit", "date"},
+    "date": {"time", "uhrzeit"},
+    "light": {"licht", "lights"},
+    "lights": {"light", "licht"},
+    "volume": {"lautstärke", "lautstaerke"},
+    "lautstärke": {"volume", "lautstaerke"},
+    "lautstaerke": {"volume", "lautstärke"},
+    "firefox": {"browser"},
+    "browser": {"firefox"},
+}
+
 # Relative similarity threshold for embedding strategy.
 # A tool is kept when its cosine similarity >= top_score * _RELATIVE_THRESHOLD.
 # This adapts to the actual score distribution rather than using a fixed cutoff
@@ -140,29 +169,42 @@ def _select_keyword(
     """Score tools by keyword overlap; return those with score > 0."""
     query_tokens = set(_tokenise(query))
     if not query_tokens:
-        return _all_tool_names(builtin_tools, mcp_tools)
+        # Empty/tokenless input: no tool evidence, so do not expose the
+        # catalogue. The reply/planner path handles the turn.
+        return []
+    expanded_tokens = set(query_tokens)
+    for token in query_tokens:
+        expanded_tokens.update(_QUERY_SYNONYMS.get(token, ()))
 
     scored: List[tuple] = []
 
     for name, tool in builtin_tools.items():
         kw = _build_tool_keywords(name, tool.description)
-        score = len(query_tokens & kw)
+        score = len(expanded_tokens & kw)
         scored.append((name, score))
 
     for name, spec in mcp_tools.items():
         kw = _build_tool_keywords(name, spec.description)
-        score = len(query_tokens & kw)
+        score = len(expanded_tokens & kw)
         scored.append((name, score))
 
-    matched = [name for name, score in scored if score > 0]
-    matched = _ensure_always_included(matched, builtin_tools, mcp_tools)
+    matched = [(name, score) for name, score in scored if score > 0]
+    if not matched:
+        debug_log("Keyword tool selection: no matches; no tools selected", "planning")
+        return []
 
-    if len(matched) <= len(_ALWAYS_INCLUDED):
-        debug_log("Keyword tool selection found no matches, falling back to all tools", "planning")
-        return _all_tool_names(builtin_tools, mcp_tools)
+    # Rank by score and keep a bounded shortlist. Ties are stable by name so
+    # repeated calls do not shuffle the allow-list.
+    matched.sort(key=lambda item: (-item[1], item[0]))
+    selected = [name for name, _score in matched[:_MAX_KEYWORD_TOOLS]]
+    selected = _ensure_always_included(selected, builtin_tools, mcp_tools)
 
-    debug_log(f"Keyword tool selection: {len(matched)}/{len(builtin_tools) + len(mcp_tools)} tools selected", "planning")
-    return matched
+    debug_log(
+        f"Keyword tool selection: {len(selected)}/{len(builtin_tools) + len(mcp_tools)} "
+        f"tools selected (bounded keyword fallback)",
+        "planning",
+    )
+    return selected
 
 
 # ---------------------------------------------------------------------------

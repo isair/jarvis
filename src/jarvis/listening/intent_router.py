@@ -263,6 +263,95 @@ def looks_reply_only(text: str) -> bool:
     return False
 
 
+_SYSTEM_METRIC_QUESTION_RE = re.compile(
+    r"\b(?:wie viel|wie hoch|wie voll|wie groß|wie lang|viel speicher|"
+    r"systemstatus|system status|status)\b",
+    re.IGNORECASE,
+)
+_DISK_TERMS = (
+    "speicherplatz", "platz", "festplatte", "laufwerk", "disk",
+    "diskspace", "storage", "laufwerke",
+)
+_RAM_TERMS = ("ram", "arbeitsspeicher", "working memory", "working set", "memory")
+_CPU_TERMS = ("cpu", "prozessor", "auslastung", "belastung")
+_AVAILABILITY_TERMS = (
+    "frei", "verfügbar", "verfuegbar", "noch", "da", "zur verfügung",
+    "zur verfuegung", "verfügbar",
+)
+_USAGE_TERMS = ("belegt", "verbraucht", "auslastung", "belastung", "usage", "used")
+
+
+def _classify_system_stat(text: str) -> Optional[DeterministicRoute]:
+    """Classify local system-stat questions without brittle full-sentence rules.
+
+    Bare "Speicher" is ambiguous between RAM and storage. It is treated as
+    disk only when the wording asks about availability/remaining space or
+    names a volume/platte; RAM/Arbeitsspeicher always wins when present.
+    """
+    normalised = _normalise(text).replace("-", " ")
+    if not _SYSTEM_METRIC_QUESTION_RE.search(normalised):
+        return None
+
+    ram = any(term in normalised for term in _RAM_TERMS)
+    disk = any(term in normalised for term in _DISK_TERMS)
+    cpu = any(term in normalised for term in _CPU_TERMS)
+
+    if "speicher" in normalised and not ram:
+        if disk or any(term in normalised for term in _AVAILABILITY_TERMS):
+            disk = True
+    if "memory" in normalised and not disk and not cpu:
+        ram = True
+
+    if "systemstatus" in normalised or "system status" in normalised:
+        return DeterministicRoute(tool="getSystemStats", args={"metric": "all"})
+    if ram and disk:
+        # Combined RAM + storage question: the aggregate tool reports both.
+        return DeterministicRoute(tool="getSystemStats", args={"metric": "all"})
+    if disk and not ram:
+        return DeterministicRoute(tool="getSystemStats", args={"metric": "disk"})
+    if ram and not disk:
+        return DeterministicRoute(tool="getSystemStats", args={"metric": "ram"})
+    if cpu:
+        return DeterministicRoute(tool="getSystemStats", args={"metric": "cpu"})
+    return None
+
+
+_KNOWLEDGE_QUESTION_RE = re.compile(
+    r"^(?:was|wer|wann|wo|warum|wie)\b"
+    r"|(?:\bwas ist (?:die|der|das|eine|ein)\b|\bwer (?:hat|schrieb|machte|ist)\b"
+    r"|\bwann (?:war|ist)\b|\bwo (?:liegt|ist)\b"
+    r"|\bwie funktioniert\b|\bwarum ist\b)",
+    re.IGNORECASE,
+)
+_KNOWLEDGE_EXCLUDE_RE = re.compile(
+    r"\b(?:suche|such|google|online|im internet|preis|angebot|news|"
+    r"aktuelle|öffne|starte|installiere|zeige|finde|look up|runterladen|"
+    r"beste|wahrscheinlich|empfehl|rat|tipp|wetter|weather|forecast|"
+    r"uhrzeit|datum|kalender)\b",
+    re.IGNORECASE,
+)
+_KNOWLEDGE_IMPERATIVE_RE = re.compile(
+    r"^(?:öffne|starte|start|launch|open|schalte|mach|setze|stelle|"
+    r"erhöhe|verringere|lehre|programmiere|führ|führe)\b",
+    re.IGNORECASE,
+)
+
+
+def looks_knowledge_chat(text: str) -> bool:
+    """True for a direct factual question that needs the chat model, not tools.
+
+    The deterministic router runs first, so system stats/time/weather still
+    win. Explicit search/action/price/news phrasing is excluded so a
+    knowledge fast path never suppresses a legitimate web or command lookup.
+    """
+    normalised = _normalise(text)
+    if not normalised or _KNOWLEDGE_EXCLUDE_RE.search(normalised):
+        return False
+    if _KNOWLEDGE_IMPERATIVE_RE.match(normalised):
+        return False
+    return bool(_KNOWLEDGE_QUESTION_RE.search(normalised))
+
+
 def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRoute]:
     """Return a deterministic route for *text*, or ``None``.
 
@@ -287,6 +376,13 @@ def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRou
         return DeterministicRoute(
             tool=None, args={}, reply=reply[1] if _looks_english(text) else reply[0]
         )
+
+    # System-stat questions are classified before the phrase rules so natural
+    # variations ("wie viel speicher ist noch da", "wie hoch ist meine
+    # cpu-auslastung") cannot fall through to memory/tool selection.
+    system_stat = _classify_system_stat(text)
+    if system_stat is not None:
+        return system_stat
 
     for pattern, tool, args in _RULES:
         match = re.search(pattern, normalised)
@@ -330,7 +426,12 @@ def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRou
         return DeterministicRoute(tool="getSystemStats", args={"metric": metric})
 
     # Weather is not in the main rule tuple (it needs the extracted location).
-    if re.search(r"\bwetter\b|weather", normalised):
+    # Include forecast/„wie wird es“ variants so they do not fall into the
+    # general knowledge/chat path and skip the weather tool.
+    if re.search(
+        r"\bwetter\b|weather|\bwird es\b|\bwas wird es\b|forecast",
+        normalised,
+    ):
         return DeterministicRoute(tool="getWeather", args={"location": _extract_place(text)})
 
     return None

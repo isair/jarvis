@@ -110,7 +110,7 @@ def test_failed_planned_tool_does_not_allow_hallucinated_answer(
 ):
     fabricated = "Es ist 15:40 Uhr."
     reply, _, tool_calls = _run(
-        "Wie wird es morgen?",
+        "Prepare the London details for tomorrow",
         iter([{"message": {"content": fabricated}}] * 6),
         plan=["getWeather"],
         tools=["getWeather", "stop"],
@@ -132,7 +132,7 @@ def test_repeated_planned_tool_is_blocked_before_second_execution(
     mock_config, db, dialogue_memory
 ):
     reply, _, tool_calls = _run(
-        "Wie wird es morgen?",
+        "Prepare the London details for tomorrow",
         [
             {"message": {"content": "", "tool_calls": [_tool_call("getWeather")]}},
             {"message": {"content": "Es ist 15:40 Uhr."}},
@@ -152,7 +152,7 @@ def test_tool_query_gets_second_turn_with_configured_max_turns_one(
     mock_config, db, dialogue_memory
 ):
     reply, _, tool_calls = _run(
-        "Wie wird es morgen?",
+        "Prepare the London details for tomorrow",
         [{"message": {"content": "Es ist 15:40 Uhr."}}],
         plan=["getWeather"],
         tools=["getWeather", "stop"],

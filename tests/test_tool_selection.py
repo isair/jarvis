@@ -187,9 +187,20 @@ class TestKeywordStrategy:
         assert "stop" in result
 
     @pytest.mark.unit
-    def test_vague_query_falls_back_to_all(self):
+    def test_vague_query_selects_no_tools(self):
         result = select_tools("hmm", _builtin(), {}, strategy=ToolSelectionStrategy.KEYWORD)
-        assert len(result) == len(_builtin())
+        assert result == []
+
+    def test_keyword_selection_is_bounded(self):
+        from types import SimpleNamespace
+
+        builtin = {
+            f"tool{index}": SimpleNamespace(description=f"alpha alpha tool {index}")
+            for index in range(30)
+        }
+        result = select_tools("alpha", builtin, {}, strategy=ToolSelectionStrategy.KEYWORD)
+        assert len(result) <= 9  # 8 ranked tools + always-included stop
+        assert "tool0" in result
 
     @pytest.mark.unit
     def test_mcp_tools_included(self):
