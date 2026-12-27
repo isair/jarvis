@@ -68,7 +68,11 @@ def test_only_failed_previous_tools_widen_the_allowlist(reply_harness, native, f
 
 
 def test_cold_start_keeps_the_router_allowlist(reply_harness):
-    assert reply(reply_harness, 'Hello.', ['webSearch']) == {'webSearch', 'stop', 'toolSearchTool'}
+    # A greeting would take the early small-talk path and never reach the
+    # router; use a non-greeting request for this cold-start assertion.
+    assert reply(reply_harness, 'Tell me a fact.', ['webSearch']) == {
+        'webSearch', 'stop', 'toolSearchTool',
+    }
 
 
 @pytest.mark.parametrize('native', [True, False])
