@@ -8,6 +8,7 @@ Supports Windows, Ubuntu (Linux), and macOS.
 from __future__ import annotations
 import sys
 import os
+import json
 import time
 
 # Fix OpenBLAS threading crash in bundled apps
@@ -1860,8 +1861,8 @@ class JarvisSystemTray:
         except Exception:
             _core_theme = None
         self.dashboard_window = DashboardWindow(core_theme=_core_theme)
-        # Push-to-Talk controller: global key capture, audio capture and
-        # Whisper transcription run off the GUI thread.
+        # Push-to-Talk key client: global/focused key capture runs here;
+        # audio, Whisper and reply submission run in the daemon.
         self._sound_player = SoundPlayer()
         self._ptt_controller = PushToTalkController(
             send_command=self._send_ptt_command,
@@ -1883,7 +1884,7 @@ class JarvisSystemTray:
                 str(getattr(_cfg, "push_to_talk_key", "Key_Control") or "Key_Control")
             )
         except Exception:
-            self._ptt_controller.configure("Key_Control")
+            self._ptt_controller.configure("Key.ctrl")
         # In bundled mode the daemon runs in-process; poll its PTT state so
         # the dashboard does not depend on stdout IPC framing.
         # JarvisSystemTray is intentionally a plain class, not a QObject, so
@@ -2224,6 +2225,14 @@ class JarvisSystemTray:
 
         if result == QDialog.DialogCode.Accepted:
             self._refresh_task_interface()
+            try:
+                from jarvis.config import load_settings
+                self._refresh_ptt_mode()
+                self._apply_speech_mode(
+                    str(getattr(load_settings(), "voice_control_mode", "wake_word"))
+                )
+            except Exception as exc:
+                debug_log(f"could not apply voice mode: {exc}", "voice")
 
         # If settings were saved and daemon is running, offer to restart
         if result == QDialog.DialogCode.Accepted and self.is_listening:
@@ -2580,24 +2589,51 @@ class JarvisSystemTray:
             pass
 
     def _send_ptt_command(self, command: str) -> None:
-        """Forward a PTT key event to the daemon (or in-process engine)."""
+        """Forward a PTT key/sound/mode event to the daemon."""
         try:
-            from jarvis.daemon import PTT_PRESS_IPC_PREFIX, PTT_RELEASE_IPC_PREFIX
+            from jarvis.daemon import (
+                PTT_PRESS_IPC_PREFIX, PTT_RELEASE_IPC_PREFIX,
+                PTT_CONFIRM_IPC_PREFIX, PTT_MODE_IPC_PREFIX, _global_ptt_engine,
+            )
             if self.is_bundled:
-                from jarvis.daemon import _global_ptt_engine
                 engine = _global_ptt_engine
                 if engine is not None:
                     if command == "press":
                         engine.press()
-                    else:
+                    elif command == "release":
                         engine.release()
+                    elif command == "confirm_activation":
+                        engine.confirm("activation")
+                    elif command == "confirm_deactivation":
+                        engine.confirm("deactivation")
+                    elif command.startswith("mode:"):
+                        engine.set_mode(command.split(":", 1)[1])
                     return
-            if self.daemon_process is not None and self.daemon_process.stdin is not None:
-                prefix = PTT_PRESS_IPC_PREFIX if command == "press" else PTT_RELEASE_IPC_PREFIX
-                self.daemon_process.stdin.write(prefix + "\n")
-                self.daemon_process.stdin.flush()
+            if self.daemon_process is None or self.daemon_process.stdin is None:
+                return
+            if command == "press":
+                prefix, payload = PTT_PRESS_IPC_PREFIX, ""
+            elif command == "release":
+                prefix, payload = PTT_RELEASE_IPC_PREFIX, ""
+            elif command == "confirm_activation":
+                prefix, payload = PTT_CONFIRM_IPC_PREFIX, '{"phase":"activation"}'
+            elif command == "confirm_deactivation":
+                prefix, payload = PTT_CONFIRM_IPC_PREFIX, '{"phase":"deactivation"}'
+            elif command.startswith("mode:"):
+                prefix, payload = PTT_MODE_IPC_PREFIX, json.dumps({"mode": command.split(":", 1)[1]})
+            else:
+                return
+            self.daemon_process.stdin.write(f"{prefix}{payload}\n")
+            self.daemon_process.stdin.flush()
         except Exception as exc:
             debug_log(f"PTT command failed: {exc}", "voice")
+
+    def _apply_speech_mode(self, mode: str) -> None:
+        """Apply the saved speech mode to the running daemon immediately."""
+        try:
+            self._send_ptt_command(f"mode:{mode}")
+        except Exception as exc:
+            debug_log(f"could not apply speech mode: {exc}", "voice")
 
     def _on_ptt_daemon_status(self, line: str) -> None:
         try:
@@ -2606,10 +2642,33 @@ class JarvisSystemTray:
             payload = json.loads(line[len(PTT_STATUS_IPC_PREFIX):])
             state = str(payload.get("state", "IDLE"))
             self._ptt_controller.apply_status(state)
-            if hasattr(self, "dashboard_window"):
+            if getattr(self, "dashboard_window", None) is not None:
                 self.dashboard_window.append_activity(f"PTT: {state}")
+
+            # Sounds are played by the desktop; acknowledge completion so the
+            # daemon does not start recording/transcribing early.
+            if state == "ACTIVATION_SOUND":
+                if self._sound_player.play("ptt_activate"):
+                    QTimer.singleShot(int((self._ptt_sound_duration("ptt_activate") + 0.05) * 1000),
+                                     lambda: self._send_ptt_command("confirm_activation"))
+                else:
+                    QMessageBox.warning(None, "Push-to-Talk",
+                                        f"Activation sound could not be played: {self._sound_player.last_error}")
+                    self._send_ptt_command("confirm_activation")
+            elif state == "DEACTIVATION_SOUND":
+                if self._sound_player.play("ptt_deactivate"):
+                    QTimer.singleShot(int((self._ptt_sound_duration("ptt_deactivate") + 0.05) * 1000),
+                                     lambda: self._send_ptt_command("confirm_deactivation"))
+                else:
+                    QMessageBox.warning(None, "Push-to-Talk",
+                                        f"Deactivation sound could not be played: {self._sound_player.last_error}")
+                    self._send_ptt_command("confirm_deactivation")
         except Exception as exc:
             debug_log(f"PTT status parse failed: {exc}", "voice")
+
+    def _ptt_sound_duration(self, name: str) -> float:
+        # Bundled cue lengths; kept small and local.
+        return 0.16 if name == "ptt_activate" else 0.14
 
     def _on_ptt_daemon_transcript(self, line: str) -> None:
         try:
@@ -2658,9 +2717,14 @@ class JarvisSystemTray:
             mode = str(getattr(cfg, "voice_control_mode", "wake_word"))
             key = str(getattr(cfg, "push_to_talk_key", "Key.ctrl_r") or "Key.ctrl_r")
         except Exception:
-            mode, key = "wake_word", "Key.ctrl_r"
+            mode, key = "wake_word", "Key.ctrl"
+        try:
+            from jarvis.config import load_settings
+            global_capture = bool(getattr(load_settings(), "push_to_talk_global_capture", True))
+        except Exception:
+            global_capture = True
         if mode == "push_to_talk":
-            self._ptt_controller.configure(key)
+            self._ptt_controller.configure(key, global_capture=global_capture)
             self._ptt_controller.start()
         else:
             self._ptt_controller.shutdown()

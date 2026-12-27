@@ -226,7 +226,7 @@ class Settings:
     style: str  # alias for ui_core_theme
     tune_enabled: bool
     voice_control_mode: str  # "wake_word" or "push_to_talk"
-    push_to_talk_key: str  # Qt key name, e.g. "Key_Control" (right ctrl)
+    push_to_talk_key: str  # Canonical key name, e.g. "Key.ctrl" (left/right control)
     push_to_talk_enabled: bool
     push_to_talk_global_capture: bool  # False uses app-focused Qt fallback
     hot_window_enabled: bool
@@ -653,7 +653,7 @@ def get_default_config() -> Dict[str, Any]:
         # UI/UX Features
         "tune_enabled": True,
         "voice_control_mode": "wake_word",
-        "push_to_talk_key": "Key_Control",
+        "push_to_talk_key": "Key.ctrl",
         "push_to_talk_enabled": False,
         "push_to_talk_global_capture": True,
         "ui_theme": "dark_amber",
@@ -911,7 +911,7 @@ def load_settings() -> Settings:
     voice_control_mode = str(merged.get("voice_control_mode", "wake_word"))
     if voice_control_mode not in ("wake_word", "push_to_talk"):
         voice_control_mode = "wake_word"
-    push_to_talk_key = str(merged.get("push_to_talk_key", "Key_Control"))
+    push_to_talk_key = str(merged.get("push_to_talk_key", "Key.ctrl"))
     push_to_talk_enabled = bool(merged.get("push_to_talk_enabled", False))
     push_to_talk_global_capture = bool(merged.get("push_to_talk_global_capture", True))
     hot_window_enabled = bool(merged.get("hot_window_enabled", True))

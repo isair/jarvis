@@ -12,13 +12,17 @@ import time
 from enum import Enum
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QEvent, pyqtSignal
+from PyQt6.QtWidgets import QApplication
 
 
 class PTTState(str, Enum):
     IDLE = "IDLE"
+    KEY_HOLD_PENDING = "KEY_HOLD_PENDING"
+    ACTIVATION_SOUND = "ACTIVATION_SOUND"
     CUE = "CUE"
     RECORDING = "RECORDING"
+    DEACTIVATION_SOUND = "DEACTIVATION_SOUND"
     TRANSCRIBING = "TRANSCRIBING"
     PROCESSING = "PROCESSING"
     SPEAKING = "SPEAKING"
@@ -36,15 +40,19 @@ class PushToTalkController(QObject):
     error = pyqtSignal(str)
 
     def __init__(self, config=None, send_command: Optional[Callable[[str], None]] = None,
-                 play_sound: Optional[Callable[[str], None]] = None, parent=None):
+                 play_sound: Optional[Callable[[str], None]] = None, parent=None,
+                 global_capture: bool = True):
         super().__init__(parent)
         self.send_command = send_command or (lambda _cmd: None)
         self.play_sound = play_sound or (lambda _name: None)
-        self.key = "Key_Control"
+        self.key = "Key.ctrl"
         self.cue_duration_s = 0.18
+        self.global_capture = bool(global_capture)
         self._state = PTTState.IDLE
         self._lock = threading.Lock()
         self._listener = None
+        self._app = None
+        self._focus_filter_installed = False
         self._last_press: dict[str, float] = {}
         self._release_timer: Optional[threading.Timer] = None
         self._shutdown = threading.Event()
@@ -54,20 +62,60 @@ class PushToTalkController(QObject):
         with self._lock:
             return self._state
 
-    def configure(self, key: str, cue_duration_s: float = 0.18) -> None:
-        self.key = key or "Key_Control"
+    def configure(self, key: str, cue_duration_s: float = 0.18,
+                  global_capture: bool | None = None) -> None:
+        self.key = key or "Key.ctrl"
         self.cue_duration_s = max(0.02, float(cue_duration_s))
+        if global_capture is not None:
+            self.global_capture = bool(global_capture)
 
     def start(self) -> None:
-        if self._listener is not None:
+        if self._listener is not None or self._focus_filter_installed:
             return
+        if self.global_capture and self._global_capture_available():
+            try:
+                from pynput import keyboard
+                self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
+                self._listener.start()
+                return
+            except Exception as exc:
+                self.error.emit(f"Global key monitoring unavailable: {exc}")
+        # Focused fallback (required on Wayland and when global hooks fail).
+        self._install_focus_filter()
+
+    def _global_capture_available(self) -> bool:
         try:
-            from pynput import keyboard
-        except Exception as exc:
-            self.error.emit(f"Global key monitoring unavailable: {exc}")
+            from PyQt6.QtGui import QGuiApplication
+            platform = QGuiApplication.platformName().lower()
+            if "wayland" in platform:
+                return False
+        except Exception:
+            pass
+        import os
+        if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
+            return False
+        return True
+
+    def _install_focus_filter(self) -> None:
+        app = QApplication.instance()
+        if app is None or self._focus_filter_installed:
             return
-        self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
-        self._listener.start()
+        self._app = app
+        app.installEventFilter(self)
+        self._focus_filter_installed = True
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.KeyPress:
+            if getattr(event, "isAutoRepeat", lambda: False)():
+                return False
+            from desktop_app.key_names import qt_key_to_canonical
+            self._handle_press_canonical(qt_key_to_canonical(event.key(), event.text()))
+            return False
+        if event.type() == QEvent.Type.KeyRelease:
+            from desktop_app.key_names import qt_key_to_canonical
+            self._handle_release_canonical(qt_key_to_canonical(event.key(), event.text()))
+            return False
+        return False
 
     def shutdown(self) -> None:
         self._shutdown.set()
@@ -128,7 +176,14 @@ class PushToTalkController(QObject):
         return canonical == f"Key.{_normalize_key_name(raw)}"
 
     def _on_press(self, key) -> None:
-        name = self._canonical(key)
+        from desktop_app.key_names import pynput_key_to_canonical
+        self._handle_press_canonical(pynput_key_to_canonical(key))
+
+    def _on_release(self, key) -> None:
+        from desktop_app.key_names import pynput_key_to_canonical
+        self._handle_release_canonical(pynput_key_to_canonical(key))
+
+    def _handle_press_canonical(self, name: str) -> None:
         if not self._key_matches(name):
             return
         now = time.monotonic()
@@ -139,25 +194,24 @@ class PushToTalkController(QObject):
         with self._lock:
             if self._state not in (PTTState.IDLE, PTTState.ERROR):
                 return
-            self._state = PTTState.CUE
-        self.state_changed.emit(PTTState.CUE.value)
-        self.play_sound("ptt_activate")
+            self._state = PTTState.KEY_HOLD_PENDING
+        self.state_changed.emit(PTTState.KEY_HOLD_PENDING.value)
         self.send_command("press")
-        # Fallback if the daemon never acknowledges the release/state.
-        self._release_timer = threading.Timer(5.0, self._watchdog)
+        # The daemon owns the 1s hold and activation sound. Watchdog only
+        # protects against a dead IPC path.
+        self._release_timer = threading.Timer(8.0, self._watchdog)
         self._release_timer.daemon = True
         self._release_timer.start()
 
-    def _on_release(self, key) -> None:
-        name = self._canonical(key)
+    def _handle_release_canonical(self, name: str) -> None:
         if not self._key_matches(name):
             return
         with self._lock:
-            if self._state in (PTTState.CUE, PTTState.RECORDING, PTTState.TRANSCRIBING,
+            if self._state in (PTTState.KEY_HOLD_PENDING, PTTState.ACTIVATION_SOUND,
+                               PTTState.RECORDING, PTTState.TRANSCRIBING,
                                PTTState.PROCESSING, PTTState.SPEAKING):
                 self._state = PTTState.IDLE
         self.state_changed.emit(PTTState.IDLE.value)
-        self.play_sound("ptt_deactivate")
         self.send_command("release")
 
     def _watchdog(self) -> None:

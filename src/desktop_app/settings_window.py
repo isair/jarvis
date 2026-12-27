@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QSplitter, QInputDialog, QFrame,
 )
 from PyQt6.QtCore import Qt, QSize, QTimer
+from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QFont
 
 from jarvis.config import (
@@ -892,7 +893,7 @@ class SettingsWindow(QDialog):
         self._voice_widgets["reset_key_button"].setVisible(ptt_mode)
 
     def _refresh_voice_key(self) -> None:
-        key = str(self._merged.get("push_to_talk_key", "Key.ctrl_r"))
+        key = str(self._merged.get("push_to_talk_key", "Key.ctrl"))
         try:
             from desktop_app.push_to_talk import format_pynput_key
             self._voice_widgets["key_label"].setText(format_pynput_key(key))
@@ -900,56 +901,83 @@ class SettingsWindow(QDialog):
             self._voice_widgets["key_label"].setText(key)
 
     def _capture_push_to_talk_key(self) -> None:
-        from pynput import keyboard
-        from desktop_app.push_to_talk import PushToTalkController
+        """Capture the next key using Qt focus events.
+
+        This works on Wayland where global pynput hooks are unavailable and
+        does not depend on a background listener thread. Escape cancels.
+        """
+        if getattr(self, "_key_capture_active", False):
+            return
+        from desktop_app.key_names import qt_key_to_canonical, format_key
+
         button = self._voice_widgets["key_button"]
         old_text = button.text()
-        button.setText("Press the key...")
-        captured: dict[str, str] = {}
-        listener_ref: dict[str, keyboard.Listener] = {}
+        self._key_capture_active = True
+        self._key_capture_button = button
+        self._key_capture_old_text = old_text
+        button.setText("Press any key... (Esc cancel)")
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
 
-        def on_press(key):
-            if "key" in captured:
+        def finish(canonical: str | None = None, cancelled: bool = False) -> None:
+            if not getattr(self, "_key_capture_active", False):
                 return
-            captured["key"] = PushToTalkController._canonical(None, key)
-            listener_ref["listener"].stop()
-
-        listener = keyboard.Listener(on_press=on_press, on_release=lambda _k: None)
-        listener_ref["listener"] = listener
-        listener.start()
-
-        def timeout():
-            if "key" not in captured:
+            self._key_capture_active = False
+            if app is not None:
                 try:
-                    listener.stop()
+                    app.removeEventFilter(self)
                 except Exception:
                     pass
-                button.setText(old_text)
+            button.setText(old_text)
+            if cancelled:
                 QMessageBox.information(
                     self, "Push-to-Talk Key",
-                    "No key was pressed. The previous key was kept.",
+                    "Key selection cancelled. The previous key was kept.",
                 )
-
-        # Non-blocking timeout: the GUI thread stays responsive.
-        QTimer.singleShot(15000, timeout)
-        # Persist the captured key from the listener thread safely.
-        def persist():
-            if "key" in captured:
-                self._merged["push_to_talk_key"] = captured["key"]
+                return
+            if canonical:
+                self._merged["push_to_talk_key"] = canonical
                 self._refresh_voice_key()
-                button.setText(old_text)
-        threading.Timer(0.2, persist).start()
+                self._voice_widgets["key_label"].setText(format_key(canonical))
+
+        self._key_capture_finish = finish
+        QTimer.singleShot(15000, lambda: finish(None, cancelled=True))
+
+    def eventFilter(self, obj, event) -> bool:
+        if getattr(self, "_key_capture_active", False):
+            from PyQt6.QtCore import QEvent
+            from desktop_app.key_names import qt_key_to_canonical, format_key
+            if event.type() == QEvent.Type.KeyPress:
+                if getattr(event, "isAutoRepeat", lambda: False)():
+                    return True
+                if event.key() == Qt.Key.Key_Escape:
+                    if getattr(self, "_key_capture_finish", None):
+                        self._key_capture_finish(cancelled=True)
+                    return True
+                canonical = qt_key_to_canonical(event.key(), event.text())
+                if canonical:
+                    if getattr(self, "_key_capture_finish", None):
+                        self._key_capture_finish(canonical)
+                    return True
+            return True
+        return super().eventFilter(obj, event)
 
     def _reset_push_to_talk_key(self) -> None:
         from desktop_app.push_to_talk import format_pynput_key
-        self._merged["push_to_talk_key"] = "Key.ctrl_r"
+        self._merged["push_to_talk_key"] = "Key.ctrl"
         self._refresh_voice_key()
-        self._voice_widgets["key_label"].setText("Key.ctrl_r (right Ctrl)")
+        self._voice_widgets["key_label"].setText("Ctrl")
 
     def _test_ptt_sound(self, name: str) -> None:
         try:
             from desktop_app.sounds import SoundPlayer
-            SoundPlayer().play(name)
+            player = SoundPlayer()
+            if not player.play(name):
+                QMessageBox.warning(
+                    self, "Sound",
+                    f"Could not play {name}: {player.last_error or 'unknown audio error'}",
+                )
         except Exception as exc:
             QMessageBox.warning(self, "Sound", f"Could not play sound: {exc}")
 
@@ -985,7 +1013,7 @@ class SettingsWindow(QDialog):
     def _get_voice_values(self) -> Dict[str, Any]:
         return {
             "voice_control_mode": self._voice_widgets["mode"].currentData(),
-            "push_to_talk_key": str(self._merged.get("push_to_talk_key", "Key.ctrl_r")),
+            "push_to_talk_key": str(self._merged.get("push_to_talk_key", "Key.ctrl")),
             "push_to_talk_global_capture": bool(
                 self._voice_widgets["global_capture"].isChecked()
             ),

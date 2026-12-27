@@ -41,7 +41,7 @@ def test_ptt_key_client_sends_press_and_release(qapp):
     controller = PushToTalkController(send_command=commands.append)
     controller.configure("Key_Control")
     controller._on_press(FakeKey("ctrl_r"))
-    assert controller.state == PTTState.CUE
+    assert controller.state == PTTState.KEY_HOLD_PENDING
     assert commands == ["press"]
     controller._on_release(FakeKey("ctrl_r"))
     assert commands == ["press", "release"]
@@ -98,7 +98,7 @@ def test_config_voice_mode_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_CONFIG_PATH", str(cfg_path))
     cfg = load_settings()
     assert cfg.voice_control_mode == "wake_word"
-    assert cfg.push_to_talk_key == "Key_Control"
+    assert cfg.push_to_talk_key == "Key.ctrl"
     assert cfg.push_to_talk_enabled is False
 
 
@@ -161,24 +161,59 @@ def test_manager_rejects_second_whisper_instance():
     STTManager.reset()
 
 
-def test_ptt_engine_release_during_cue_aborts(qapp):
+def test_ptt_engine_release_before_1s_aborts(qapp):
     from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
 
     events = []
     engine = PushToTalkEngine(
-        SimpleNamespace(stt_engine="vosk", push_to_talk_cue_s=0.05, sample_rate=16000),
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000),
         SimpleNamespace(),
         voice_thread=None,
         emit=lambda kind, data: events.append((kind, data)),
+        hold_seconds=5.0,
     )
     engine.press()
-    assert engine.state == PTTState.CUE
+    assert engine.state == PTTState.KEY_HOLD_PENDING
     engine.release()
+    assert engine.state == PTTState.IDLE
+    assert not any(data.get("state") == "ACTIVATION_SOUND" for kind, data in events if kind == "status")
+
+
+def test_ptt_engine_hold_then_activation_and_deactivation(qapp, monkeypatch):
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    engine = PushToTalkEngine(
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000),
+        SimpleNamespace(transcribe_ptt=lambda audio, cfg=None: "hello"),
+        voice_thread=None,
+        emit=lambda kind, data: None,
+        hold_seconds=0.05,
+    )
+    started = {}
+    engine._start_recording = lambda: (
+        started.setdefault("called", True),
+        engine._set_state(PTTState.RECORDING),
+    )[1]
+    engine.press()
     deadline = time.monotonic() + 1.0
+    while engine.state != PTTState.ACTIVATION_SOUND and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert engine.state == PTTState.ACTIVATION_SOUND
+    assert started.get("called") is None
+    engine.confirm("activation")
+    assert engine.state == PTTState.RECORDING
+    engine.release()
+    assert engine.state == PTTState.DEACTIVATION_SOUND
+    import numpy as np
+    engine._chunks = [np.zeros(2000, dtype=np.float32)]
+    import jarvis.daemon as daemon_module
+    monkeypatch.setattr(daemon_module, "submit_text_query",
+                        lambda text, **kwargs: kwargs.get("on_complete") and kwargs["on_complete"]("reply"))
+    engine.confirm("deactivation")
+    deadline = time.monotonic() + 2.0
     while engine.state != PTTState.IDLE and time.monotonic() < deadline:
         time.sleep(0.01)
     assert engine.state == PTTState.IDLE
-    assert any(kind == "status" for kind, _data in events)
 
 
 def test_manager_loads_whisper_only_once(monkeypatch):
@@ -237,14 +272,23 @@ def test_ptt_engine_transcribes_with_central_manager_and_submits(qapp, monkeypat
     monkeypatch.setattr(daemon_module, "submit_text_query", fake_submit)
 
     engine = PushToTalkEngine(
-        SimpleNamespace(stt_engine="vosk", sample_rate=16000, push_to_talk_cue_s=0.01),
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000),
         FakeManager(),
         voice_thread=FakeVoice(),
+        hold_seconds=0.05,
         emit=lambda kind, data: None,
     )
-    engine._pause_vosk(True)
+    engine._start_recording = lambda: engine._set_state(PTTState.RECORDING)
+    engine.press()
+    deadline = time.monotonic() + 1.0
+    while engine.state != PTTState.ACTIVATION_SOUND and time.monotonic() < deadline:
+        time.sleep(0.01)
+    engine.confirm("activation")
+    assert engine.state == PTTState.RECORDING
     engine._chunks = [np.zeros(2000, dtype=np.float32)]
-    engine.release_and_transcribe()
+    engine.release()
+    assert engine.state == PTTState.DEACTIVATION_SOUND
+    engine.confirm("deactivation")
     deadline = time.monotonic() + 2.0
     while engine.state not in (PTTState.IDLE, PTTState.ERROR) and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -252,3 +296,75 @@ def test_ptt_engine_transcribes_with_central_manager_and_submits(qapp, monkeypat
     assert engine.state == PTTState.IDLE
     assert ("ptt", True) in paused
     assert ("ptt", False) in paused
+
+
+def test_key_normalization_qt_and_pynput_agree():
+    from PyQt6.QtCore import Qt
+    from desktop_app.key_names import qt_key_to_canonical, pynput_key_to_canonical, format_key
+
+    assert qt_key_to_canonical(Qt.Key.Key_Space, " ") == "char: "
+    assert qt_key_to_canonical(Qt.Key.Key_A, "a") == "char:a"
+    assert qt_key_to_canonical(Qt.Key.Key_A, "A") == "char:A"
+    assert qt_key_to_canonical(Qt.Key.Key_Escape) == "Key.escape"
+    assert qt_key_to_canonical(Qt.Key.Key_Control) == "Key.ctrl"
+    assert pynput_key_to_canonical(FakeKey("ctrl_r")) == "Key.ctrl"
+    assert pynput_key_to_canonical(FakeCharKey(" ")) == "char: "
+    assert format_key("char: ") == "Space"
+    assert format_key("Key.ctrl") == "Ctrl"
+
+
+def test_sound_player_missing_file_reports_error(monkeypatch):
+    from desktop_app.sounds import SoundPlayer
+    import desktop_app.sounds as sounds
+    player = SoundPlayer()
+    monkeypatch.setattr(player, "_qt_multimedia_ok", False)
+    monkeypatch.setattr(player, "_play_external", lambda name, path: True)
+    assert player.play("ptt_activate") is True
+
+    monkeypatch.setattr(sounds, "sound_path", lambda name: "/nonexistent/ptt_missing.wav")
+    assert player.play("missing") is False
+    assert player.last_error and "not found" in player.last_error
+
+
+def test_ptt_engine_mode_pauses_and_resumes_vosk(qapp):
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    paused = []
+
+    class Voice:
+        def set_capture_paused(self, reason, value):
+            paused.append((reason, value))
+
+    engine = PushToTalkEngine(
+        SimpleNamespace(voice_control_mode="wake_word", sample_rate=16000),
+        SimpleNamespace(),
+        voice_thread=Voice(),
+        emit=lambda kind, data: None,
+        hold_seconds=0.05,
+    )
+    engine.set_mode("push_to_talk")
+    assert engine.state == PTTState.IDLE
+    assert ("mode_ptt", True) in paused
+    assert ("ptt", True) in paused
+    engine.set_mode("wake_word")
+    assert ("mode_ptt", False) in paused
+    assert ("ptt", False) in paused
+
+
+def test_settings_key_capture_accepts_qt_key_and_escape(qapp):
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    from desktop_app.settings_window import SettingsWindow
+
+    tray = SettingsWindow.__new__(SettingsWindow)
+    tray._key_capture_active = True
+    finished = []
+    tray._key_capture_finish = lambda canonical=None, cancelled=False: finished.append(
+        cancelled and "cancel" or canonical
+    )
+    tray.eventFilter(None, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier, "a"))
+    assert finished == ["char:a"]
+
+    tray._key_capture_active = True
+    tray.eventFilter(None, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier, ""))
+    assert finished[-1] == "cancel"
