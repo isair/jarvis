@@ -59,15 +59,73 @@ def _cpu_reply(context: ToolContext, percent: float) -> str:
     return f"CPU-Auslastung: {_num(percent)}% auf {os.cpu_count() or 1} logischen Kernen."
 
 
-def _disk_reply(context: ToolContext, usage: Any) -> str:
+_PSEUDO_FILESYSTEMS = frozenset({
+    "autofs", "binfmt_misc", "cgroup", "cgroup2", "configfs", "debugfs",
+    "devpts", "devtmpfs", "fusectl", "hugetlbfs", "mqueue", "overlay",
+    "proc", "pstore", "ramfs", "rpc_pipefs", "securityfs", "squashfs",
+    "sysfs", "tmpfs", "tracefs",
+})
+
+
+def _disk_reply(context: ToolContext, usage: Any, mountpoint: str) -> str:
     lang = _language(context)
     if lang == "en":
-        return (f"Disk: {_num(usage.percent)}% used on "
-                f"{usage.mount_point} ({usage.free / (1024 ** 3):.1f} GB free of "
-                f"{usage.total / (1024 ** 3):.1f} GB).")
-    return (f"Platten: {_num(usage.percent)}% belegt auf "
-            f"{usage.mount_point} ({usage.free / (1024 ** 3):.1f} von "
-            f"{usage.total / (1024 ** 3):.1f} GB frei).")
+        return (f"Disk on {mountpoint}: {_num(usage.percent)}% used "
+                f"({_num(usage.used / (1024 ** 3))} of "
+                f"{_num(usage.total / (1024 ** 3))} GB used, "
+                f"{_num(usage.free / (1024 ** 3))} GB free).")
+    return (f"Platten auf {mountpoint}: {_num(usage.percent)}% belegt "
+            f"({_num(usage.used / (1024 ** 3))} von "
+            f"{_num(usage.total / (1024 ** 3))} GB belegt, "
+            f"{_num(usage.free / (1024 ** 3))} GB frei).")
+
+
+def _disk_text(context: ToolContext) -> tuple[Optional[str], Optional[str]]:
+    """Return (reply, error) for the real local disk filesystem.
+
+    Uses ``psutil.disk_partitions()`` to discover mount points and
+    ``psutil.disk_usage(mount)`` for each one. It never reads
+    ``mount_point`` from a ``disk_usage`` result (that object has no such
+    attribute) and skips pseudo/duplicate mounts.
+    """
+    try:
+        partitions = psutil.disk_partitions(all=False)
+    except (PermissionError, OSError) as exc:
+        message = (f"Disk partitions unavailable: {exc}" if _language(context) == "en"
+                   else f"Platteninformationen nicht verfügbar: {exc}")
+        return None, message
+
+    seen_mounts: set[str] = set()
+    candidates: list[tuple[str, str, str]] = []
+    for part in partitions:
+        mount = getattr(part, "mountpoint", None)
+        device = getattr(part, "device", None) or ""
+        fstype = (getattr(part, "fstype", None) or "").lower()
+        if not mount or mount in seen_mounts:
+            continue
+        if fstype in _PSEUDO_FILESYSTEMS:
+            continue
+        if device.startswith("/dev/") and ("loop" in device or "zram" in device):
+            continue
+        seen_mounts.add(mount)
+        candidates.append((device, mount, fstype))
+
+    if not candidates:
+        candidates = [("", "/", "")]
+
+    preferred = next((item for item in candidates if item[1] == "/"), None) or candidates[0]
+    errors: list[str] = []
+    for _device, mount, _fstype in ([preferred, *([c for c in candidates if c is not preferred])]):
+        try:
+            usage = psutil.disk_usage(mount)
+        except (PermissionError, OSError, FileNotFoundError) as exc:
+            errors.append(f"{mount}: {exc}")
+            continue
+        return _disk_reply(context, usage, mount), None
+    message = (f"Disk usage unavailable ({'; '.join(errors)})"
+               if _language(context) == "en"
+               else f"Plattenbelegung nicht verfügbar ({'; '.join(errors)})")
+    return None, message
 
 
 def _temperature_reply(context: ToolContext, readings: Dict[str, list]) -> str:
@@ -155,10 +213,9 @@ class SystemStatsTool(Tool):
                 ram_text = ""
 
             if metric in ("disk", "all"):
-                usage = psutil.disk_usage("/")
-                disk_text = _disk_reply(context, usage)
+                disk_text, disk_error = _disk_text(context)
             else:
-                disk_text = ""
+                disk_text, disk_error = "", None
 
             if metric in ("temperature", "all"):
                 try:
@@ -185,7 +242,16 @@ class SystemStatsTool(Tool):
             else:
                 process_text = ""
 
+            if disk_error and metric == "disk":
+                return ToolExecutionResult(
+                    success=False,
+                    reply_text=None,
+                    error_message=disk_error or "Disk usage unavailable",
+                )
             parts = [part for part in (cpu_text, ram_text, disk_text, temp_text, process_text) if part]
+            if disk_error:
+                parts.append(f"Disk note: {disk_error}" if _language(context) == "en"
+                             else f"Plattenhinweis: {disk_error}")
             reply = " ".join(parts)
             return ToolExecutionResult(success=True, reply_text=reply)
         except Exception as exc:
