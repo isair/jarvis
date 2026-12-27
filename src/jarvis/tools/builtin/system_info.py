@@ -170,7 +170,7 @@ def _gpu_info() -> dict[str, Any]:
     nvidia_smi = shutil.which("nvidia-smi")
     if nvidia_smi:
         result = _run_command(
-            [nvidia_smi, "--query-gpu=name,memory.total,driver_version",
+            [nvidia_smi, "--query-gpu=name,memory.total,driver_version,utilization.gpu",
              "--format=csv,noheader,nounits"],
             timeout_sec=2.0,
         )
@@ -183,11 +183,18 @@ def _gpu_info() -> dict[str, Any]:
                     vram_mb = int(float(parts[1]))
                 except ValueError:
                     vram_mb = None
+                load_percent = None
+                if len(parts) > 3:
+                    try:
+                        load_percent = int(float(parts[3]))
+                    except ValueError:
+                        load_percent = None
                 gpus.append({
                     "name": parts[0],
                     "vram_mb": vram_mb,
                     "driver": parts[2] if len(parts) > 2 else None,
                     "source": "nvidia-smi",
+                    "load_percent": load_percent,
                 })
 
     if not gpus:
@@ -199,7 +206,7 @@ def _gpu_info() -> dict[str, Any]:
                     if not re.search(r"\b(vga|3d|display)\b", line, re.IGNORECASE):
                         continue
                     name = line.split(": ", 1)[1] if ": " in line else line
-                    gpus.append({"name": name, "vram_mb": None, "driver": None, "source": "lspci"})
+                    gpus.append({"name": name, "vram_mb": None, "driver": None, "source": "lspci", "load_percent": None})
 
     if not gpus:
         for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
@@ -219,6 +226,7 @@ def _gpu_info() -> dict[str, Any]:
                     "driver": _read_text(device / "driver").strip() or None,
                     "vendor_id": vendor_id,
                     "source": "sysfs",
+                    "load_percent": None,
                 })
 
     if not gpus:
@@ -226,9 +234,32 @@ def _gpu_info() -> dict[str, Any]:
             "available": False,
             "reason": "Keine Grafikkarte oder keine GPU-Daten verfügbar.",
         }
+    # Read GPU utilisation from sysfs where the kernel exposes it (AMD/Intel).
+    # nvidia-smi would need a separate --query; keep the sysfs fallback simple.
     for gpu in gpus:
         vendor_id = str(gpu.get("vendor_id") or "")
         gpu["vendor"] = _VENDOR_NAMES.get(vendor_id.lower())
+        if "load_percent" not in gpu:
+            gpu["load_percent"] = None
+    # Try to match sysfs gpu_busy_percent to detected GPUs.
+    try:
+        for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
+            if not re.fullmatch(r"card\d+", card.name):
+                continue
+            busy_file = card / "device" / "gpu_busy_percent"
+            if not busy_file.is_file():
+                continue
+            try:
+                value = int(_read_text(busy_file).strip())
+            except (ValueError, OSError):
+                continue
+            # Assign to the first GPU without a load value.
+            for gpu in gpus:
+                if gpu.get("load_percent") is None:
+                    gpu["load_percent"] = value
+                    break
+    except Exception:
+        pass
     return {"available": True, "gpus": gpus[:4]}
 
 
@@ -562,6 +593,10 @@ def _format_gpu(data: dict[str, Any], lang: str) -> str:
             detail += f" ({gpu['vendor']})"
         if gpu.get("driver"):
             detail += f", Treiber {gpu['driver']}"
+        if gpu.get("load_percent") is not None:
+            detail += f", Auslastung {gpu['load_percent']}%"
+        else:
+            detail += ", Auslastung nicht verfügbar"
         parts.append(detail + ".")
     return " ".join(parts)
 
