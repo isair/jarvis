@@ -42,6 +42,7 @@ def create_intent_judge(cfg):
     """
     return DeterministicIntentJudge(cfg)
 from ..debug import debug_log
+from ..performance import finish_performance_request, start_performance_request
 from ..llm import get_embedding_backend
 from ..utils.location import is_location_available
 
@@ -120,6 +121,7 @@ class _TranscriptionResult:
     capture_generation: int
     captured_during_tts: bool
     captured_tts_start_time: float
+    performance: Optional[Any] = None
 
 # Audio processing imports (optional)
 try:
@@ -540,6 +542,7 @@ class VoiceListener(threading.Thread):
         self._capture_pause_reset_pending = False
         self._capture_generation = 0
         self._first_utterance = True  # Suppress turn separator before the very first transcription
+        self._last_transcript_performance = None
 
         # Audio processing components
         self._whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
@@ -753,7 +756,12 @@ class VoiceListener(threading.Thread):
             if self.state_manager.check_collection_timeout():
                 query = self.state_manager.clear_collection()
                 if query.text.strip():
-                    self._dispatch_query(query.text, language=query.language, generation=generation)
+                    performance = self._last_transcript_performance
+                    self._last_transcript_performance = None
+                    self._dispatch_query(
+                        query.text, language=query.language, generation=generation,
+                        performance=performance,
+                    )
 
             # Check hot window expiry
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
@@ -1154,16 +1162,52 @@ class VoiceListener(threading.Thread):
         else:
             debug_log(f"input ignored (no wake word{intent_info}): {text_lower}", "voice")
 
-    def _dispatch_query(self, query: str, *, language: Optional[str], generation: int) -> None:
+    def _dispatch_query(self, query: str, *, language: Optional[str],
+                       generation: int, performance: Optional[Any] = None) -> None:
         """
         Dispatch a complete query to the reply engine.
 
         Args:
             query: Complete user query to process
             language: Detected language captured with this accepted query
+            performance: Optional request-scoped timing record. When omitted,
+                a persisted record is created here.
         """
+        from ..performance import finish_performance_request, start_performance_request
+
         if not self._transcription_is_current(generation):
+            if performance is not None:
+                finish_performance_request(performance, "cancelled")
             return
+        if performance is not None and performance.is_finished:
+            # A previous dispatch already finalized this record; start a
+            # fresh one so timings never mix requests.
+            performance = start_performance_request()
+        elif performance is None:
+            performance = start_performance_request()
+        performance.mark_stt_end()
+
+        finalized = False
+        status = "cancelled"
+        error_type = None
+
+        def _finish_perf(status_value: str, error_value: Optional[str] = None) -> None:
+            nonlocal finalized
+            if finalized:
+                return
+            finish_performance_request(performance, status_value, error_value)
+            finalized = True
+
+        def _status_from_outcome() -> str:
+            outcome = performance.speech_outcome
+            if outcome in ("completed", "disabled"):
+                return "completed"
+            if outcome == "partial":
+                return "partial"
+            if outcome in ("cancelled", "interrupted"):
+                return "cancelled"
+            return "failed"
+
         debug_log(f"dispatching query (language: {language}): '{query}'", "voice")
         from .speech_context import SpeechContext
         speech_context = SpeechContext.capture(
@@ -1186,7 +1230,6 @@ class VoiceListener(threading.Thread):
             JarvisState.THINKING, restore_state=JarvisState.IDLE,
             protected_states={JarvisState.DICTATING, JarvisState.DICTATION_PROCESSING},
         )
-        transferred = False
 
         def release_query(outcome=None):
             if owner is not None:
@@ -1217,30 +1260,45 @@ class VoiceListener(threading.Thread):
                 with query_lock():
                     if not self._transcription_is_current(generation):
                         debug_log('Discarded voice dispatch after query-lock wait', 'voice')
+                        status = "cancelled"
+                        _finish_perf(status)
                         return
                     reply = run_reply_engine(
                         self.db, self.cfg, self.tts, query, self.dialogue_memory,
                         language=language, speech_context=speech_context,
                         spoken_output=bool(self.tts and self.tts.enabled),
                         on_speech_finished=_finish_speech,
+                        performance=performance,
                     )
             except Exception as exc:
                 print(f"\n  ❌ Reply engine error: {exc}", flush=True)
                 debug_log(f'Reply engine exception: {exc}', 'voice')
+                status = "failed"
+                error_type = type(exc).__name__
                 reply = 'Sorry, I encountered an error processing your request.'
                 if self.tts is not None and self.tts.enabled:
                     from ..output.tts import speak_full_reply
                     speak_full_reply(
-                        self.tts, reply, on_speech_finished=_finish_speech,
+                        self.tts, reply,
+                        on_speech_finished=_finish_speech,
+                        performance=performance,
                     )
+                _finish_perf(status, error_type)
+                return
 
             self._stop_thinking_tune()
             if not self._transcription_is_current(generation):
                 debug_log('Discarded voice reply after generation invalidation', 'voice')
+                status = _status_from_outcome() if reply is not None else "cancelled"
+                _finish_perf(status)
                 return
             # The engine owns speech now: it played the complete reply and
             # invoked _finish_speech (or returned without speech when disabled).
+            status = _status_from_outcome() if reply is not None else "cancelled"
+            _finish_perf(status)
         finally:
+            if not finalized:
+                _finish_perf(status, error_type)
             self._stop_thinking_tune()
             if not speech_finished:
                 release_query()
@@ -1452,7 +1510,12 @@ class VoiceListener(threading.Thread):
         if self.state_manager.check_collection_timeout():
             query = self.state_manager.clear_collection()
             if query.text.strip():
-                self._dispatch_query(query.text, language=query.language, generation=generation)
+                performance = self._last_transcript_performance
+                self._last_transcript_performance = None
+                self._dispatch_query(
+                    query.text, language=query.language, generation=generation,
+                    performance=performance,
+                )
 
         # Also check hot window expiry - this ensures the timeout is enforced
         # even when there's no audio being processed
@@ -1541,23 +1604,39 @@ class VoiceListener(threading.Thread):
             if not self._transcription_is_current(job.capture_generation):
                 continue
             decode_started = time.monotonic()
+            record = start_performance_request()
+            record.start_phase("stt")
             try:
                 text, language, low_confidence_events = self._transcribe_audio(job.audio)
             except Exception as exc:
+                record.stop_phase("stt", "failed")
                 debug_log(f"transcription worker error: {exc}", "voice")
                 text, language, low_confidence_events = "", None, ()
+            else:
+                record.stop_phase("stt", "completed")
             if not self._transcription_is_current(job.capture_generation):
+                if not record.is_finished:
+                    record.persist = False
+                    finish_performance_request(record, "cancelled")
                 continue
             if text or low_confidence_events:
                 self._report_transcription_performance(
                     len(job.audio) / self._samplerate, time.monotonic() - decode_started,
                 )
+            if text and text.strip():
+                record.mark_stt_end()
+                result_performance = record
+            else:
+                record.persist = False
+                finish_performance_request(record, "cancelled")
+                result_performance = None
             result = _TranscriptionResult(
                 text=text, language=language, low_confidence_events=low_confidence_events,
                 start_time=job.start_time, end_time=job.end_time, energy=job.energy,
                 capture_generation=job.capture_generation,
                 captured_during_tts=job.captured_during_tts,
                 captured_tts_start_time=job.captured_tts_start_time,
+                performance=result_performance,
             )
             while self._transcription_is_current(job.capture_generation):
                 try:
@@ -1625,17 +1704,25 @@ class VoiceListener(threading.Thread):
             debug_log("finished queued Whisper transcription work", "voice")
 
     def _handle_transcription_result(self, result: _TranscriptionResult) -> None:
+        def _finish_result(status: str) -> None:
+            if result.performance is not None and not result.performance.is_finished:
+                finish_performance_request(result.performance, status)
+
         if not self._transcription_is_current(result.capture_generation):
+            _finish_result("cancelled")
             return
         self.apply_capture_pause_reset()
         for event in result.low_confidence_events:
             if not self._transcription_is_current(result.capture_generation):
+                _finish_result("cancelled")
                 return
             self._emit_low_confidence(event)
         if not self._transcription_is_current(result.capture_generation):
+            _finish_result("cancelled")
             return
         text = result.text
         if not text or not text.strip():
+            _finish_result("cancelled")
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
             return
 
@@ -1645,6 +1732,7 @@ class VoiceListener(threading.Thread):
 
         if self._is_repetitive_hallucination(text):
             debug_log(f"rejected repetitive hallucination: '{text[:80]}...'", "voice")
+            _finish_result("cancelled")
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
             return
 
@@ -1655,6 +1743,8 @@ class VoiceListener(threading.Thread):
             energy=result.energy,
             is_during_tts=result.captured_during_tts,
         )
+        if result.performance is not None:
+            self._last_transcript_performance = result.performance
         self._process_transcript(
             text, result.energy, result.start_time, result.end_time,
             language=result.language, generation=result.capture_generation,

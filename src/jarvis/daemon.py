@@ -33,6 +33,7 @@ from .memory.conversation import DialogueMemory, update_diary_from_dialogue_memo
 from .output.tts import create_tts_engine
 from .tools.registry import initialize_mcp_tools
 from .debug import debug_log
+from .performance import finish_performance_request, start_performance_request
 from .listening.listener import VoiceListener
 from .listening.stt_manager import STTManager
 from .listening.ptt_engine import PushToTalkEngine, PTTState
@@ -410,6 +411,7 @@ def submit_text_query(
     use_ipc: bool = False,
     on_speech_started=None,
     on_speech_finished=None,
+    performance: Optional[Any] = None,
 ) -> None:
     """Submit a text query to the reply engine (fire-and-forget).
 
@@ -425,6 +427,8 @@ def submit_text_query(
     rather than displayed.
     """
     if not text or not text.strip():
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         return
 
     callbacks = {
@@ -441,23 +445,31 @@ def submit_text_query(
     if dm is None or cfg is None or db is None:
         # Daemon not initialised (e.g. tests that don't boot main()). Fail
         # open with a None complete so the UI doesn't hang.
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
         return
 
     if is_stop_requested():
         # Daemon is shutting down. Don't spawn a worker that may use db after
         # close (bundled) or write to a dead pipe (subprocess).
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
         return
 
     # One query at a time: voice and text share the lock.
     if not _chat_query_lock.acquire(blocking=False):
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("busy", None, callbacks=callbacks, use_ipc=use_ipc)
         debug_log("chat query rejected: another query is running", "chat")
         return
 
     if is_stop_requested():
         _chat_query_lock.release()
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
         debug_log("chat query rejected during shutdown admission", "chat")
         return
@@ -467,9 +479,23 @@ def submit_text_query(
     global _chat_cancel_event
     cancel_event = threading.Event()
     _chat_cancel_event = cancel_event
+    record = performance if performance is not None else start_performance_request()
+    finalized = False
+
+    def _finish(status: str, error_type: Optional[str] = None) -> None:
+        nonlocal finalized
+        if finalized:
+            return
+        finish_performance_request(record, status, error_type)
+        finalized = True
 
     def _worker() -> None:
+        status = "failed"
+        error_type = None
         try:
+            # The text is already recognized/submitted, so STT is complete.
+            # PTT supplies a record that has its own STT marker.
+            record.mark_stt_end()
             # Snapshot the redacted query for the start event. ``run_reply_engine``
             # redacts internally too; we mirror that here so the IPC stream and
             # the UI never carry raw user text even if the engine hasn't run yet.
@@ -519,25 +545,44 @@ def submit_text_query(
                 cancel_event=cancel_event,
                 on_speech_started=speech_started,
                 on_speech_finished=speech_finished,
+                performance=record,
             )
             if reply:
                 print(f"[TTS] response received ({len(reply)} chars)", flush=True)
-            if cancel_event.is_set():
-                debug_log("chat query cancelled, dropping reply", "chat")
+            if cancel_event.is_set() or reply is None:
+                status = "cancelled"
                 reply = None
+            else:
+                outcome = record.speech_outcome or (
+                    "completed" if tts_enabled else "disabled"
+                )
+                if outcome in ("completed", "disabled"):
+                    status = "completed"
+                elif outcome == "partial":
+                    status = "partial"
+                elif outcome in ("cancelled", "interrupted"):
+                    status = "cancelled"
+                else:
+                    status = "failed"
             if reply:
                 logged_reply = "\n".join(
                     "  " + line for line in scrub_secrets(reply).splitlines()
                 )
                 print(f"\n🤖 Jarvis\n{logged_reply}\n", flush=True)
+            _finish(status)
             _notify_chat("complete", reply, callbacks=callbacks, use_ipc=use_ipc)
         except Exception as exc:
+            status = "failed"
+            error_type = type(exc).__name__
             debug_log(f"chat query worker error: {exc}", "chat")
+            _finish(status, error_type)
             try:
                 _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
             except Exception:
                 pass
         finally:
+            if not finalized:
+                _finish("failed" if status == "failed" else "cancelled")
             global _chat_cancel_event
             if _chat_cancel_event is cancel_event:
                 _chat_cancel_event = None
@@ -547,6 +592,7 @@ def submit_text_query(
         threading.Thread(target=_worker, name="jarvis-chat-query", daemon=True).start()
     except Exception:
         # If thread spawning fails, release the lock so future queries work.
+        _finish("cancelled")
         _chat_cancel_event = None
         _chat_query_lock.release()
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)

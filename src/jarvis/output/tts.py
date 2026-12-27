@@ -473,10 +473,22 @@ def _speak_accepts_terminal_callback(speak: Callable) -> bool:
     ))
 
 
+def _speak_accepts_performance(speak: Callable) -> bool:
+    try:
+        parameters = inspect.signature(speak).parameters
+    except (TypeError, ValueError):
+        return False
+    return ("performance" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ))
+
+
 def _speak_chunks(tts: Any, text: str, *,
                   on_speech_started: Optional[Callable[[], None]] = None,
                   on_speech_finished: Optional[Callable[[str], None]] = None,
                   cancellation_event: Optional[threading.Event] = None,
+                  performance: Optional[Any] = None,
                   max_chunk_chars: int = 240,
                   min_chunk_chars: int = 100,
                   chunk_timeout_sec: float = 300.0) -> str:
@@ -516,7 +528,10 @@ def _speak_chunks(tts: Any, text: str, *,
             except Exception as exc:
                 debug_log(f"Speech start callback failed: {type(exc).__name__}", "tts")
         try:
-            speak(text)
+            speak_kwargs = {}
+            if _speak_accepts_performance(speak):
+                speak_kwargs["performance"] = performance
+            speak(text, **speak_kwargs)
         except Exception as exc:
             debug_log(f"Speech request failed: {type(exc).__name__}: {exc}", "tts")
             if on_speech_finished is not None:
@@ -552,8 +567,13 @@ def _speak_chunks(tts: Any, text: str, *,
                 _finished.set()
 
             try:
-                speak(chunk, terminal_callback=_terminal,
-                      cancellation_event=cancellation_event)
+                speak_kwargs = {
+                    "terminal_callback": _terminal,
+                    "cancellation_event": cancellation_event,
+                }
+                if _speak_accepts_performance(speak):
+                    speak_kwargs["performance"] = performance
+                speak(chunk, **speak_kwargs)
             except Exception as exc:
                 debug_log(
                     f"Speech chunk {index}/{total} failed (attempt {attempt + 1}): "
@@ -600,6 +620,7 @@ def speak_full_reply(tts: Any, text: str, *,
                     on_speech_started: Optional[Callable[[], None]] = None,
                     on_speech_finished: Optional[Callable[[str], None]] = None,
                     cancellation_event: Optional[threading.Event] = None,
+                    performance: Optional[Any] = None,
                     max_chunk_chars: int = 240,
                     min_chunk_chars: int = 100,
                     chunk_timeout_sec: float = 300.0) -> str:
@@ -614,6 +635,7 @@ def speak_full_reply(tts: Any, text: str, *,
         on_speech_started=on_speech_started,
         on_speech_finished=on_speech_finished,
         cancellation_event=cancellation_event,
+        performance=performance,
         max_chunk_chars=max_chunk_chars,
         min_chunk_chars=min_chunk_chars,
         chunk_timeout_sec=chunk_timeout_sec,
@@ -646,6 +668,7 @@ def speak_full_reply_async(tts: Any, text: str, *,
                           on_speech_started: Optional[Callable[[], None]] = None,
                           on_speech_finished: Optional[Callable[[str], None]] = None,
                           cancellation_event: Optional[threading.Event] = None,
+                          performance: Optional[Any] = None,
                           max_chunk_chars: int = 240,
                           min_chunk_chars: int = 100,
                           chunk_timeout_sec: float = 300.0) -> SpeechHandle:
@@ -666,6 +689,7 @@ def speak_full_reply_async(tts: Any, text: str, *,
                 on_speech_started=on_speech_started,
                 on_speech_finished=on_speech_finished,
                 cancellation_event=cancellation,
+                performance=performance,
                 max_chunk_chars=max_chunk_chars,
                 min_chunk_chars=min_chunk_chars,
                 chunk_timeout_sec=chunk_timeout_sec,
@@ -699,6 +723,7 @@ class SpeechRequest:
     terminal_callback: Optional[Callable[[str], None]] = None
     _interrupt_callback: Optional[Callable[['SpeechRequest'], None]] = None
     cancellation_event: Optional[threading.Event] = field(default=None, repr=False, kw_only=True)
+    performance: Optional[Any] = field(default=None, repr=False, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _active: bool = field(default=False, init=False)
     _cancelled: bool = field(default=False, init=False)
@@ -899,10 +924,12 @@ class _QueuedSpeech:
     def speak(self, text: str, completion_callback: Optional[Callable[[], None]] = None,
               duration_callback: Optional[Callable[[float], None]] = None, *,
               terminal_callback: Optional[Callable[[str], None]] = None,
-              cancellation_event: Optional[threading.Event] = None) -> SpeechRequest:
+              cancellation_event: Optional[threading.Event] = None,
+              performance: Optional[Any] = None) -> SpeechRequest:
         request = SpeechRequest(text, completion_callback, duration_callback,
                                 terminal_callback, self._interrupt_request,
-                                cancellation_event=cancellation_event)
+                                cancellation_event=cancellation_event,
+                                performance=performance)
         admitted = False
         outcome = 'rejected'
         try:
@@ -1510,6 +1537,9 @@ class HomeAssistantTTS(_QueuedSpeech):
 
         temp_path = None
         process = None
+        performance = getattr(request, "performance", None)
+        syn_start = syn_end = dl_start = dl_end = pb_start = None
+        success = False
 
         with self._lifecycle_lock:
             if self._stop.is_set() or request.abandoned:
@@ -1527,6 +1557,7 @@ class HomeAssistantTTS(_QueuedSpeech):
 
             headers = {"Authorization": f"Bearer {token}"}
 
+            syn_start = time.perf_counter()
             response = requests.post(
                 f"{self.base_url}/api/tts_get_url",
                 headers=headers,
@@ -1538,6 +1569,7 @@ class HomeAssistantTTS(_QueuedSpeech):
             )
             response.raise_for_status()
             result = response.json()
+            syn_end = time.perf_counter()
 
             audio_path = result.get("path")
             if (
@@ -1551,6 +1583,7 @@ class HomeAssistantTTS(_QueuedSpeech):
             if self._should_interrupt.is_set() or request.abandoned:
                 return False
 
+            dl_start = time.perf_counter()
             with requests.get(
                 f"{self.base_url}{audio_path}",
                 headers=headers,
@@ -1579,6 +1612,7 @@ class HomeAssistantTTS(_QueuedSpeech):
             if total == 0:
                 raise RuntimeError("Home Assistant lieferte eine leere Audiodatei")
 
+            dl_end = time.perf_counter()
             duration = max(1.0, len(request.text.split()) / max(1, self.rate) * 60)
 
             if request.duration_callback:
@@ -1590,6 +1624,9 @@ class HomeAssistantTTS(_QueuedSpeech):
             if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
                 return False
 
+            pb_start = time.perf_counter()
+            if performance is not None:
+                performance.mark_playback_start()
             process = subprocess.Popen(
                 [self.player, "-q", temp_path],
                 stdout=subprocess.DEVNULL,
@@ -1617,7 +1654,9 @@ class HomeAssistantTTS(_QueuedSpeech):
                     return False
                 time.sleep(0.05)
 
-            return process.returncode == 0
+            pb_end = time.perf_counter()
+            success = process.returncode == 0
+            return success
 
         finally:
             if process is not None:
@@ -1641,6 +1680,37 @@ class HomeAssistantTTS(_QueuedSpeech):
                     pass
                 except OSError:
                     debug_log("Could not remove temporary TTS audio file", "tts")
+
+            if performance is not None:
+                if syn_start is not None:
+                    if syn_end is not None:
+                        performance.add_phase(
+                            "tts_synthesis", (syn_end - syn_start) * 1000.0,
+                        )
+                    else:
+                        performance.add_phase(
+                            "tts_synthesis",
+                            (time.perf_counter() - syn_start) * 1000.0,
+                            "failed",
+                        )
+                if dl_start is not None:
+                    if dl_end is not None:
+                        performance.add_phase(
+                            "audio_download", (dl_end - dl_start) * 1000.0,
+                        )
+                    else:
+                        performance.add_phase(
+                            "audio_download",
+                            (time.perf_counter() - dl_start) * 1000.0,
+                            "failed",
+                        )
+                if pb_start is not None:
+                    performance.mark_playback_end()
+                    performance.add_phase(
+                        "playback",
+                        (time.perf_counter() - pb_start) * 1000.0,
+                        "completed" if success else "failed",
+                    )
 
     def is_speaking(self) -> bool:
         return self._is_speaking.is_set()

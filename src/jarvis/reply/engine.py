@@ -35,6 +35,7 @@ from ..llm import (
     Tier,
     ToolsNotSupportedError,
 )
+from ..performance import PerformanceRecord
 
 
 def _chat_tool_payload(use_text_tools, tools_json_schema, tool_schemas, max_turns):
@@ -1315,7 +1316,8 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                     text: str, dialogue_memory: "DialogueMemory",
                     language: Optional[str] = None,
                     speech_context: Optional["SpeechContext"] = None,
-                    *, cancel_event=None, spoken_output: bool = False) -> Optional[str]:
+                    *, cancel_event=None, spoken_output: bool = False,
+                    performance: Optional[Any] = None) -> Optional[str]:
     """
     Generate a reply and return its final text.
 
@@ -1343,6 +1345,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     Returns:
         Generated reply text or None
     """
+    if performance is None:
+        performance = PerformanceRecord(persist=False)
+
     if cancel_event is not None and cancel_event.is_set():
         return None
 
@@ -1381,7 +1386,8 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             looks_reply_only,
             route_deterministic,
         )
-        _route = route_deterministic(redacted, cfg)
+        with performance.section("routing"):
+            _route = route_deterministic(redacted, cfg)
         _router_available = True
     except Exception as _route_exc:
         debug_log(f"deterministic router unavailable: {_route_exc}", "planning")
@@ -1398,7 +1404,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             # raise NameError on non-deterministic turns).
             from ..tools.registry import run_tool_with_retries as _run_tool_with_retries
             debug_log(f"deterministic tool: {_route.tool} {redacted!r}", "planning")
-            _result = _run_tool_with_retries(
+            _result = performance.measure(
+                "tool_execution",
+                _run_tool_with_retries,
                 db=db,
                 cfg=cfg,
                 tool_name=_route.tool,
@@ -1424,21 +1432,22 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     # requests skip tool execution but still use the normal chat path.
     _reply_only_no_tools = False
     if _router_available:
-        if is_smalltalk(redacted):
-            _canned = smalltalk_reply(redacted, "Jarvis")
-            if _canned:
-                _log_routing("smalltalk")
-                return _canned
-        if is_incomplete_input(redacted):
-            _log_routing("incomplete", "clarification")
-            return clarification_reply(redacted)
-        if looks_reply_only(redacted) or looks_knowledge_chat(redacted):
-            _reply_only_no_tools = True
-            routed_tools = []
-            action_plan = ["Reply to the user."]
-            _plan_precomputed = True
-            kind = "knowledge" if looks_knowledge_chat(redacted) else "reply-only"
-            debug_log(f"routing: intent={kind} route=none memory=false planner=false tools=false llm=later", "routing")
+        with performance.section("routing"):
+            if is_smalltalk(redacted):
+                _canned = smalltalk_reply(redacted, "Jarvis")
+                if _canned:
+                    _log_routing("smalltalk")
+                    return _canned
+            if is_incomplete_input(redacted):
+                _log_routing("incomplete", "clarification")
+                return clarification_reply(redacted)
+            if looks_reply_only(redacted) or looks_knowledge_chat(redacted):
+                _reply_only_no_tools = True
+                routed_tools = []
+                action_plan = ["Reply to the user."]
+                _plan_precomputed = True
+                kind = "knowledge" if looks_knowledge_chat(redacted) else "reply-only"
+                debug_log(f"routing: intent={kind} route=none memory=false planner=false tools=false llm=later", "routing")
 
     transcript_context = speech_context.render() if speech_context else ""
     context_signature = sha256(transcript_context.encode()).hexdigest() if transcript_context else ""
@@ -1625,7 +1634,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             return None
         _routing_calls["tools"] = True
         _log_routing("planning")
-        routed_tools = select_tools(
+        routed_tools = performance.measure(
+            "routing",
+            select_tools,
             query=redacted,
             builtin_tools=builtin_tools,
             mcp_tools=mcp_tools,
@@ -1771,7 +1782,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         _routing_calls["planner"] = True
         _log_routing("planning")
         try:
-            action_plan = plan_query(
+            action_plan = performance.measure(
+                "planner",
+                plan_query,
                 cfg=cfg,
                 query=redacted,
                 dialogue_context=_planning_dialogue_ctx,
@@ -1970,7 +1983,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             else:
                 if preparation_cancelled("memory cache lookup"):
                     return None
-                search_params = extract_search_params_for_memory(
+                search_params = performance.measure(
+                    "memory",
+                    extract_search_params_for_memory,
                     _extractor_query, cfg, resolve_model(cfg, Tier.FAST),
                     timeout_sec=float(getattr(cfg, 'llm_tools_timeout_sec', 8.0)),
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
@@ -2003,7 +2018,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             debug_log(f"diary search: keywords={keywords}, from={from_time}, to={to_time}", "memory")
 
             from ..memory.conversation import search_conversation_memory_by_keywords
-            context_results = search_conversation_memory_by_keywords(
+            context_results = performance.measure(
+                "memory",
+                search_conversation_memory_by_keywords,
                 db=db,
                 keywords=keywords,
                 cfg=cfg,
@@ -2066,9 +2083,16 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                     if len(question_words) < 2:
                         debug_log(f"skipping graph search: <2 content words after stopwords ({question_words})", "memory")
                     else:
-                        graph_nodes = graph_store.search_nodes(" ".join(question_words), limit=5)
+                        graph_nodes = performance.measure(
+                            "memory",
+                            graph_store.search_nodes,
+                            " ".join(question_words),
+                            limit=5,
+                        )
                         for node in graph_nodes:
-                            ancestors = graph_store.get_ancestors(node.id)
+                            ancestors = performance.measure(
+                                "memory", graph_store.get_ancestors, node.id,
+                            )
                             path = " > ".join(a.name for a in ancestors)
                             data_preview = node.data[:300] if node.data else ""
                             if data_preview:
@@ -2118,7 +2142,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
 
     if digest_enabled and (raw_diary_entries or raw_graph_parts):
         try:
-            digest = digest_memory_for_query(
+            digest = performance.measure(
+                "memory",
+                digest_memory_for_query,
                 query=redacted,
                 diary_entries=raw_diary_entries,
                 transcript_context=transcript_context,
@@ -2489,7 +2515,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             debug_log('timer expiry speech prepared in the request language', 'planning')
         if skill_session is not None:
             kwargs = {**kwargs, "skill_session": skill_session}
-        result = run_tool_with_retries(**kwargs)
+        result = performance.measure(
+            "tool_execution", run_tool_with_retries, **kwargs
+        )
         if kwargs.get('tool_name') == 'timer' and result.success and result.result_metadata:
             created = result.result_metadata.get('created_timer')
             if isinstance(created, dict):
@@ -3103,7 +3131,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 _interpret_messages, _record_schema = record_reply_format(
                     _record_request, tools_json_schema or [], max(1, max_turns - turn + 1),
                 )
-                llm_resp = chat_with_messages(
+                llm_resp = performance.measure(
+                    "llm_generation",
+                    chat_with_messages,
                     cfg=cfg, messages=_interpret_messages,
                     timeout_sec=min(20.0, float(cfg.llm_chat_timeout_sec)), thinking=False,
                     extra_options={'response_schema': _record_schema, 'num_ctx': CHAT_CONTEXT_TOKENS,
@@ -3122,7 +3152,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                                          'tool_feedback': True})
                         continue
             else:
-                llm_resp = chat_with_messages(
+                llm_resp = performance.measure(
+                    "llm_generation",
+                    chat_with_messages,
                     cfg=cfg,
                     messages=_model_messages(messages, text_protocol=use_text_tools, mcp_tools=mcp_tools),
                     timeout_sec=float(getattr(cfg, 'llm_chat_timeout_sec', 45.0)),
@@ -3153,7 +3185,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             use_text_tools = True
             messages[0] = {"role": "system", "content": _build_initial_system_message()}
             _update_system_message_with_context(messages)
-            llm_resp = chat_with_messages(
+            llm_resp = performance.measure(
+                "llm_generation",
+                chat_with_messages,
                 cfg=cfg,
                 messages=_model_messages(messages, text_protocol=True, mcp_tools=mcp_tools),
                 timeout_sec=float(getattr(cfg, 'llm_chat_timeout_sec', 45.0)),
@@ -3197,7 +3231,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 "retrying turn without response_schema",
                 "planning",
             )
-            llm_resp = chat_with_messages(
+            llm_resp = performance.measure(
+                "llm_generation",
+                chat_with_messages,
                 cfg=cfg,
                 messages=_model_messages(messages, text_protocol=use_text_tools, mcp_tools=mcp_tools),
                 timeout_sec=float(getattr(cfg, 'llm_chat_timeout_sec', 45.0)),
@@ -3923,7 +3959,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     speech_context: Optional["SpeechContext"] = None,
                     *, cancel_event=None, spoken_output: bool = False,
                     on_speech_started: Optional[Callable[[], None]] = None,
-                    on_speech_finished: Optional[Callable[[str], None]] = None) -> Optional[str]:
+                    on_speech_finished: Optional[Callable[[str], None]] = None,
+                    performance: Optional[Any] = None) -> Optional[str]:
     """Generate a reply, print it and speak it through the central pipeline.
 
     Generation lives in ``_run_reply_engine_impl``. Every return path from
@@ -3933,43 +3970,80 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     order and only reports completion after the final chunk finishes.
 
     ``on_speech_started``/``on_speech_finished`` receive the same lifecycle
-    events as before, but ``on_speech_finished`` is now deferred until the
+    events as before, but ``on_speech_finished`` is deferred until the
     whole reply (all chunks) has been played. Callers can therefore keep PTT
     or activity state busy until audible output is complete.
-    """
-    if cancel_event is not None and cancel_event.is_set():
-        return None
 
-    reply = _run_reply_engine_impl(
-        db, cfg, tts, text, dialogue_memory,
-        language=language,
-        speech_context=speech_context,
-        cancel_event=cancel_event,
-        spoken_output=spoken_output,
-    )
-    if reply is None:
-        return None
+    ``performance`` is an optional request-scoped record. When omitted, a
+    non-persisted local record is used and finalized here. Callers that need
+    the record (daemon/listener/PTT) pass one and finalize it after the full
+    playback lifecycle.
+    """
+    owns_performance = performance is None
+    if performance is None:
+        performance = PerformanceRecord(persist=False)
     if cancel_event is not None and cancel_event.is_set():
-        # Do not speak a reply that was cancelled while it was being generated.
+        if owns_performance:
+            performance.finish("cancelled")
         return None
 
     try:
-        if not quiet and not getattr(cfg, "voice_debug", False):
-            print(f"\n🤖 Jarvis\n  {_indent_text(reply)}\n", flush=True)
-        elif not quiet:
-            print(f"\n[jarvis]\n  {_indent_text(reply)}\n", flush=True)
-    except Exception as exc:
-        debug_log(f"reply formatting failed: {exc}", "planning")
-
-    if tts is not None and getattr(tts, "enabled", False):
-        from ..output.tts import speak_full_reply
-        outcome = speak_full_reply(
-            tts, reply,
-            on_speech_started=on_speech_started,
-            on_speech_finished=on_speech_finished,
-            cancellation_event=cancel_event,
+        reply = _run_reply_engine_impl(
+            db, cfg, tts, text, dialogue_memory,
+            language=language,
+            speech_context=speech_context,
+            cancel_event=cancel_event,
+            spoken_output=spoken_output,
+            performance=performance,
         )
-        if outcome != "completed":
-            debug_log(f"Speech outcome: {outcome}", "tts")
+        if reply is None:
+            if owns_performance:
+                performance.finish("cancelled")
+            return None
+        if cancel_event is not None and cancel_event.is_set():
+            # Do not speak a reply that was cancelled while it was being generated.
+            if owns_performance:
+                performance.finish("cancelled")
+            return None
 
-    return reply
+        performance.mark_text_ready(reply)
+        try:
+            if not quiet and not getattr(cfg, "voice_debug", False):
+                print(f"\n🤖 Jarvis\n  {_indent_text(reply)}\n", flush=True)
+            elif not quiet:
+                print(f"\n[jarvis]\n  {_indent_text(reply)}\n", flush=True)
+        except Exception as exc:
+            debug_log(f"reply formatting failed: {exc}", "planning")
+
+        outcome = "disabled"
+        if tts is not None and getattr(tts, "enabled", False):
+            from ..output.tts import speak_full_reply
+            outcome = speak_full_reply(
+                tts, reply,
+                on_speech_started=on_speech_started,
+                on_speech_finished=on_speech_finished,
+                cancellation_event=cancel_event,
+                performance=performance,
+            )
+            if outcome != "completed":
+                debug_log(f"Speech outcome: {outcome}", "tts")
+        performance.speech_outcome = outcome
+
+        if owns_performance:
+            if outcome in ("cancelled", "interrupted"):
+                final_status = "cancelled"
+            elif outcome == "partial":
+                final_status = "partial"
+            elif outcome in ("failed", "empty"):
+                final_status = "failed"
+            else:
+                final_status = "completed"
+            performance.finish(final_status)
+        return reply
+    except Exception as exc:
+        if owns_performance:
+            performance.finish("failed", type(exc).__name__)
+        else:
+            performance.status = "failed"
+            performance.error_type = type(exc).__name__
+        raise

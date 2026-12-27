@@ -20,6 +20,7 @@ from enum import Enum
 from typing import Optional
 
 from ..debug import debug_log
+from ..performance import finish_performance_request, start_performance_request
 
 
 class PTTState(str, Enum):
@@ -56,6 +57,9 @@ class PushToTalkEngine:
         self._activation_timer: Optional[threading.Timer] = None
         self._speech_pending = False
         self._worker = None
+        self._performance = None
+        self._performance_finalized = True
+        self._performance_submitted = False
         configured_mode = str(getattr(cfg, "voice_control_mode", "wake_word") or "wake_word").lower()
         self.mode = "push_to_talk" if configured_mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
         self.activation_s = float(getattr(cfg, "ptt_activation_sound_s", 0.16) or 0.16)
@@ -63,6 +67,32 @@ class PushToTalkEngine:
         if self.mode == "push_to_talk":
             # PTT mode must be silent before the first key press.
             self._pause_all_vosk(True)
+
+    def _ensure_performance(self):
+        """Create/reuse the request record for the current PTT utterance."""
+        performance = getattr(self, "_performance", None)
+        finalized = getattr(self, "_performance_finalized", True)
+        if performance is not None and not finalized and not performance.is_finished:
+            return performance
+        self._performance = start_performance_request()
+        self._performance_finalized = False
+        self._performance_submitted = False
+        return self._performance
+
+    def _stop_recording_phase(self) -> None:
+        performance = getattr(self, "_performance", None)
+        finalized = getattr(self, "_performance_finalized", True)
+        if performance is not None and not finalized:
+            performance.stop_phase("ptt_recording", "completed")
+
+    def _finalize_performance(self, status: str,
+                              error_type: Optional[str] = None) -> None:
+        performance = getattr(self, "_performance", None)
+        if performance is None or getattr(self, "_performance_finalized", True):
+            return
+        self._performance_finalized = True
+        finish_performance_request(performance, status, error_type)
+        self._performance = None
 
     @property
     def state(self) -> PTTState:
@@ -244,6 +274,7 @@ class PushToTalkEngine:
             with self._lock:
                 self._recording_started = True
             self._stream.start()
+            self._ensure_performance().start_phase("ptt_recording")
             with self._lock:
                 self._state = PTTState.RECORDING
             debug_log("[PTT-ENGINE] recording started", "ptt")
@@ -258,6 +289,7 @@ class PushToTalkEngine:
             self._chunks.append(indata.copy())
 
     def _stop_stream(self) -> None:
+        self._stop_recording_phase()
         stream = self._stream
         self._stream = None
         if stream is None:
@@ -279,6 +311,8 @@ class PushToTalkEngine:
         sample_rate = int(getattr(self.cfg, "sample_rate", 16000))
         if audio is None or len(audio) < int(0.08 * sample_rate):
             debug_log("[PTT-ENGINE] audio too short; discarding", "ptt")
+            if self._performance is not None and not self._performance.is_finished:
+                self._finalize_performance("cancelled")
             self._set_state(PTTState.IDLE)
             self._resume_vosk_for_mode()
             return
@@ -313,31 +347,53 @@ class PushToTalkEngine:
         self._resume_vosk_for_mode()
         spoken = self._tts is not None and getattr(self._tts, "enabled", False)
         debug_log(f"[PTT-ENGINE] reply complete (spoken={spoken})", "ptt")
+        # The daemon worker finalizes the record before calling on_complete;
+        # release the PTT-side reference so the next press gets a new request.
+        self._performance_finalized = True
+        self._performance = None
+        self._performance_submitted = False
 
     def _transcribe_worker(self, audio) -> None:
+        record = getattr(self, "_performance", None)
+        if record is None:
+            record = self._ensure_performance()
+        record.start_phase("stt")
         try:
             text = self.stt_manager.transcribe_ptt(audio, self.cfg)
-            debug_log(f"[PTT-ENGINE] transcription finished "
-                      f"({len((text or '').strip())} chars)", "ptt")
-            if not text or not text.strip():
-                self._set_state(PTTState.IDLE)
-                self._resume_vosk_for_mode()
-                return
-            self._emit("transcript", {"text": text})
-            self._set_state(PTTState.PROCESSING)
-            from ..daemon import submit_text_query
+        except Exception as exc:
+            record.stop_phase("stt", "failed")
+            self._finalize_performance("failed", type(exc).__name__)
+            self._fail(str(exc))
+            return
+        record.stop_phase("stt", "completed")
+        record.mark_stt_end()
+        debug_log(f"[PTT-ENGINE] transcription finished "
+                  f"({len((text or '').strip())} chars)", "ptt")
+        if not text or not text.strip():
+            self._finalize_performance("cancelled")
+            self._set_state(PTTState.IDLE)
+            self._resume_vosk_for_mode()
+            return
+        self._emit("transcript", {"text": text})
+        self._set_state(PTTState.PROCESSING)
+        from ..daemon import submit_text_query
 
-            def _busy():
-                self._fail("Jarvis is busy; try again shortly.")
+        def _busy():
+            self._fail("Jarvis is busy; try again shortly.")
 
+        try:
+            self._performance_submitted = True
             submit_text_query(
                 text,
                 on_complete=self._complete,
                 on_busy=_busy,
                 on_speech_started=self._speech_started,
                 on_speech_finished=self._speech_finished,
+                performance=record,
             )
         except Exception as exc:
+            self._performance_submitted = False
+            self._finalize_performance("failed", type(exc).__name__)
             self._fail(str(exc))
 
     def _resume_vosk_for_mode(self) -> None:
@@ -350,6 +406,11 @@ class PushToTalkEngine:
             self._pause_vosk("mode_ptt", False)
 
     def _fail(self, message: str) -> None:
+        performance = getattr(self, "_performance", None)
+        submitted = getattr(self, "_performance_submitted", False)
+        if (performance is not None and not submitted
+                and not performance.is_finished):
+            self._finalize_performance("cancelled")
         self._stop_stream()
         for timer in (self._activation_timer, self._confirm_timer):
             if timer is not None:
@@ -364,6 +425,9 @@ class PushToTalkEngine:
         self._resume_vosk_for_mode()
 
     def shutdown(self) -> None:
+        performance = getattr(self, "_performance", None)
+        if performance is not None and not performance.is_finished:
+            self._finalize_performance("cancelled")
         self._held.set()
         for timer in (self._activation_timer, self._confirm_timer):
             if timer is not None:
