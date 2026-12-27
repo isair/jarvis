@@ -53,6 +53,18 @@ def _render(cfg, text, prompt, timeout, prepared):
         return text
     if not isinstance(rendered, str) or not rendered.strip():
         return text
+    # Guard against prompt leakage: small models sometimes echo fragments of
+    # the rendering instructions instead of the translated text.
+    _leak_markers = (
+        "text_to_translate",
+        "without JSON",
+        "without a preamble",
+        "Return only the complete translated",
+        "complete translated text",
+    )
+    if any(marker.lower() in rendered.lower() for marker in _leak_markers):
+        debug_log("reply rendering: prompt leak detected, using original", "planning")
+        return text
     markers = [marker for marker, _ in literals]
     positions = [rendered.find(marker) for marker in markers]
     if (any(rendered.count(marker) != 1 for marker in markers)
@@ -78,6 +90,74 @@ def render_english_speech(cfg, text: str, protect_numbers=False, deadline=None) 
     """Translate completed spoken output without execution authority."""
     timeout = float(cfg.llm_chat_timeout_sec) if deadline is None else deadline - time.monotonic()
     return _render(cfg, text, ENGLISH_SPEECH_RENDER_PROMPT, timeout, _prepare(text, protect_numbers))
+
+
+_GERMAN_WORDS = frozenset({
+    "der", "die", "das", "und", "ist", "nicht", "ein", "eine", "einen",
+    "einem", "fuer", "für", "mit", "wir", "sie", "ich", "du", "haben",
+    "kann", "bitte", "hallo", "danke", "guten", "morgen", "wie", "geht",
+    "dir", "dein", "eure", "sich", "mir", "mich", "dich", "ich", "du",
+    "sie", "wir", "alle", "kein", "keine", "erzähl", "erklär", "beschreib",
+    "zeig", "mach", "hab", "hat", "sind", "war", "waren", "können",
+    "müssen", "soll", "will", "oder", "aber", "wenn", "dass", "nach",
+    "von", "zu", "im", "den", "dem", "des", "bei", "aus", "auf", "auch",
+    "noch", "nun", "hier", "dort", "gut", "schon", "nur",
+})
+_ENGLISH_WORDS = frozenset({
+    "the", "and", "is", "not", "a", "an", "for", "with", "we", "you", "i",
+    "have", "can", "please", "hello", "hi", "thanks", "good", "morning",
+    "how", "are", "my", "your", "this", "that", "it", "to", "of", "in",
+    "on", "as", "was", "were", "be", "been", "would", "could", "should",
+})
+_SHORT_GERMAN_OPENERS = frozenset({
+    "hallo", "hi", "hey", "guten", "danke", "bitte", "ja", "nein",
+    "servus", "moin", "gruess", "grüß",
+})
+_SHORT_ENGLISH_OPENERS = frozenset({
+    "hello", "hey", "hi", "thanks", "thank", "good", "morning", "yes", "no",
+})
+
+
+def _looks_german(text: str) -> bool:
+    """Cheap heuristic to skip a redundant German translation call."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    stripped = text.strip()
+    if len(stripped) <= 32:
+        first = re.split(r"\s+", stripped, maxsplit=1)[0].lower().strip("!.,?")
+        if first in _SHORT_GERMAN_OPENERS:
+            return True
+        if first in _SHORT_ENGLISH_OPENERS:
+            return False
+    words = re.findall(r"[^\W\d_]+", stripped.lower())
+    if not words:
+        return False
+    german = sum(word in _GERMAN_WORDS for word in words)
+    english = sum(word in _ENGLISH_WORDS for word in words)
+    # A single umlaut in another language (e.g. Turkish "Türkçe") is not
+    # enough; require a German function word alongside diacritics, or a
+    # clear German stopword majority. This prevents silent translation of
+    # non-German requests that merely contain umlauts.
+    if any(char in stripped for char in "äöüß") and german >= 1:
+        return True
+    if german >= 2:
+        return True
+    return german > english and german >= 1
+
+
+def looks_german(text: str) -> bool:
+    """Public language heuristic used before silent translations."""
+    return _looks_german(text)
+
+
+def render_german_speech(cfg, text: str, protect_numbers=False, deadline=None) -> str:
+    """Translate completed spoken output into German."""
+    if _looks_german(text):
+        debug_log('reply rendering: already German, skipping translation', 'planning')
+        return text
+    timeout = float(cfg.llm_chat_timeout_sec) if deadline is None else deadline - time.monotonic()
+    prompt = REPLY_RENDER_PROMPT.format(language="German")
+    return _render(cfg, text, prompt, timeout, _prepare(text, protect_numbers))
 
 
 def render_written_reply(cfg, request: str, text: str, cancel_event=None, protect_numbers=False, deadline=None) -> str:
