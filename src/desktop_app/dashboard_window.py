@@ -1,15 +1,16 @@
 """Jarvis HUD dashboard.
 
 The AI core is the dominant, fully visible element in the centre. Around it
-there are exactly four compact status cards and a compact performance strip.
-Activity logs, last-input/last-response echoes and a reserved system-grid
-layout are intentionally absent; diagnostics stay in logs and the
-performance detail view.
+there are exactly four compact status cards, a compact CPU/RAM/GPU/disk/network
+strip and a compact performance strip. Activity logs, last-input/last-response
+echoes and unrelated cards are intentionally absent; diagnostics stay in logs
+and the performance detail view.
 """
 
 from __future__ import annotations
 
 import json
+import queue
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -701,7 +702,8 @@ def _human_bytes(num_bytes: int) -> str:
 
 
 class DashboardWindow(QWidget):
-    """Responsive Jarvis HUD with a large central AI core and four status cards."""
+    """Responsive Jarvis HUD with a central AI core, four status cards, a
+    compact system metric strip and a performance strip."""
 
     def __init__(self, parent=None, theme: str = "dark_amber", accent: str | None = None,
                  core_theme: str | None = None, core_style: str | None = None,
@@ -739,6 +741,9 @@ class DashboardWindow(QWidget):
         self._system_metrics_tick = 0
         self._last_performance_id: Optional[str] = None
         self._last_live_check = 0.0
+        self._system_metrics_queue: queue.Queue = queue.Queue()
+        self._live_status_queue: queue.Queue = queue.Queue()
+        self._live_status_seq = 0
         self._performance_path = (
             Path(performance_path).expanduser() if performance_path else _default_store_path()
         )
@@ -772,6 +777,14 @@ class DashboardWindow(QWidget):
         self._performance_timer.start()
         if not poll_performance:
             self._performance_timer.stop()
+
+        # Worker results are handed to the GUI thread through a queue; worker
+        # threads never touch widgets directly, so they stay safe if the window
+        # is closed while a read is still in flight.
+        self._worker_timer = QTimer(self)
+        self._worker_timer.setInterval(500)
+        self._worker_timer.timeout.connect(self._drain_worker_queues)
+        self._worker_timer.start()
 
     # ── construction helpers ────────────────────────────────────────────
     def _read_tts_available(self) -> bool:
@@ -1015,6 +1028,21 @@ class DashboardWindow(QWidget):
         except Exception:
             pass
 
+    def _drain_worker_queues(self) -> None:
+        while True:
+            try:
+                metrics = self._system_metrics_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._apply_system_metrics(metrics)
+        while True:
+            try:
+                seq, lm_ok, ha_state = self._live_status_queue.get_nowait()
+            except queue.Empty:
+                break
+            if seq == self._live_status_seq:
+                self._apply_live_status(lm_ok, ha_state)
+
     def _refresh_system_metrics(self) -> None:
         if getattr(self, "_system_metrics_refresh_active", False):
             return
@@ -1022,63 +1050,71 @@ class DashboardWindow(QWidget):
             return
         self._system_metrics_refresh_active = True
 
+        result_queue = self._system_metrics_queue
+
         def worker() -> None:
             try:
                 metrics = _read_system_metrics()
             except Exception:
                 metrics = {}
-
-            def apply() -> None:
-                self._system_metrics_refresh_active = False
-                try:
-                    self.system_panel.set_metrics(metrics)
-                except Exception:
-                    pass
-
-            QTimer.singleShot(0, apply)
+            result_queue.put(metrics)
 
         import threading
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _live_status_worker(self) -> None:
+    def _apply_system_metrics(self, metrics: dict) -> None:
+        self._system_metrics_refresh_active = False
         try:
-            import requests
-
-            from jarvis.config import load_settings
-            cfg = load_settings()
-
-            lm_ok = False
-            base = str(getattr(cfg, "llm_base_url", "") or "").rstrip("/")
-            if base:
-                try:
-                    resp = requests.get(f"{base}/models", timeout=1.5)
-                    lm_ok = resp.status_code == 200
-                except Exception:
-                    lm_ok = False
-
-            ha_state = "unreachable"
-            ha_base = str(getattr(cfg, "home_assistant_url", "") or "").rstrip("/")
-            token_file = str(getattr(cfg, "home_assistant_token_file", "") or "")
-            if not ha_base or not token_file or not Path(token_file).expanduser().is_file():
-                ha_state = "error"
-            else:
-                try:
-                    token = Path(token_file).expanduser().read_text().strip()
-                    resp = requests.get(
-                        f"{ha_base}/api/",
-                        headers={"Authorization": f"Bearer {token}"},
-                        timeout=1.5,
-                    )
-                    ha_state = "connected" if resp.status_code == 200 else "error"
-                except Exception:
-                    ha_state = "unreachable"
-
-            QTimer.singleShot(
-                0, lambda: self._apply_live_status(lm_ok, ha_state)
-            )
+            self.system_panel.set_metrics(metrics)
         except Exception:
             pass
+
+    def _live_status_worker(self) -> None:
+        self._live_status_seq += 1
+        seq = self._live_status_seq
+        result_queue = self._live_status_queue
+
+        def worker() -> None:
+            lm_ok = False
+            ha_state = "error"
+            try:
+                import requests
+
+                from jarvis.config import load_settings
+                cfg = load_settings()
+
+                base = str(getattr(cfg, "llm_base_url", "") or "").rstrip("/")
+                if base:
+                    try:
+                        resp = requests.get(f"{base}/models", timeout=1.5)
+                        lm_ok = resp.status_code == 200
+                    except Exception:
+                        lm_ok = False
+
+                ha_base = str(getattr(cfg, "home_assistant_url", "") or "").rstrip("/")
+                token_file = str(getattr(cfg, "home_assistant_token_file", "") or "")
+                if not ha_base or not token_file or not Path(token_file).expanduser().is_file():
+                    ha_state = "error"
+                else:
+                    try:
+                        token = Path(token_file).expanduser().read_text().strip()
+                        resp = requests.get(
+                            f"{ha_base}/api/",
+                            headers={"Authorization": f"Bearer {token}"},
+                            timeout=1.5,
+                        )
+                        ha_state = "connected" if resp.status_code == 200 else "error"
+                    except Exception:
+                        ha_state = "unreachable"
+            except Exception:
+                lm_ok, ha_state = False, "error"
+
+            result_queue.put((seq, bool(lm_ok), str(ha_state)))
+
+        import threading
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _apply_live_status(self, lm_ok: bool, ha_state: str) -> None:
         self._lm_connected = bool(lm_ok)

@@ -187,6 +187,35 @@ def test_read_system_metrics_returns_compact_values(monkeypatch):
     assert metrics["details"]["network_interface"] == "eth0"
 
 
+def test_dashboard_system_metrics_worker_updates_panel(dashboard, monkeypatch):
+    metrics = {
+        "cpu": 42.0,
+        "ram": {"percent": 51.0, "total": 16 * 1024 ** 3, "available": 7 * 1024 ** 3},
+        "gpu": "Test GPU",
+        "disk": {"percent": 76.0, "total": 500 * 1024 ** 3, "free": 100 * 1024 ** 3},
+        "network": "192.168.1.5",
+        "details": {"gpu_name": "Test GPU", "network_interface": "eth0"},
+    }
+    monkeypatch.setattr(
+        "desktop_app.dashboard_window._read_system_metrics", lambda: metrics
+    )
+
+    dashboard._refresh_system_metrics()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if dashboard.system_panel.cpu_value.text() == "42%":
+            break
+        time.sleep(0.01)
+
+    assert dashboard.system_panel.cpu_value.text() == "42%"
+    assert dashboard.system_panel.ram_value.text() == "51%"
+    assert dashboard.system_panel.gpu_value.text() == "Test GPU"
+    assert dashboard.system_panel.disk_value.text() == "76%"
+    assert dashboard.system_panel.network_value.text() == "192.168.1.5"
+    assert dashboard._system_metrics_refresh_active is False
+
+
 def test_dashboard_offscreen_renders_system_and_performance(dashboard):
     dashboard.system_panel.set_metrics({
         "cpu": 33.0,
@@ -249,6 +278,36 @@ def test_dashboard_core_error_state(dashboard):
     dashboard._lm_connected = True
     dashboard._update_status_cards()
     assert dashboard.core._forced_error is False
+
+
+def test_dashboard_live_status_worker_applies_result(dashboard, tmp_path, monkeypatch):
+    token = tmp_path / "ha_token"
+    token.write_text("test-token")
+    monkeypatch.setattr(
+        "jarvis.config.load_settings",
+        lambda: SimpleNamespace(
+            llm_base_url="http://localhost:8888/v1",
+            home_assistant_url="http://ha.local:8123",
+            home_assistant_token_file=str(token),
+        ),
+    )
+    monkeypatch.setattr(
+        "requests.get",
+        lambda *args, **kwargs: SimpleNamespace(status_code=200),
+    )
+
+    dashboard._lm_checked = False
+    dashboard._lm_connected = False
+    dashboard._ha_state = "unreachable"
+    dashboard._live_status_worker()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and not dashboard._lm_checked:
+        QApplication.processEvents()
+        time.sleep(0.01)
+
+    assert dashboard._lm_checked is True
+    assert dashboard._lm_connected is True
+    assert dashboard._ha_state == "connected"
 
 
 def test_dashboard_status_cards_reflect_live_states(dashboard, monkeypatch):
