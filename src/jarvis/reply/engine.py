@@ -37,6 +37,24 @@ from ..llm import (
 )
 
 
+def _chat_tool_payload(use_text_tools, tools_json_schema, tool_schemas, max_turns):
+    """Return the native-tools and structured-schema parts of a chat request.
+
+    Small models use the text tool protocol described in the system prompt.
+    Sending them the native tools array and a JSON schema as well causes HTTP
+    400 on backends/model cards without native tool support and adds a
+    failure mode the text protocol does not need. Large/native models keep
+    both, subject to the backend's capability handling.
+    """
+    tools_schema = None if (not tools_json_schema or use_text_tools) else tools_json_schema
+    extra_options = None
+    if not use_text_tools and tool_schemas:
+        extra_options = {
+            "response_schema": reply_output_schema(tool_schemas, max(1, max_turns)),
+        }
+    return tools_schema, extra_options
+
+
 def chat_with_messages(cfg, messages, *, timeout_sec=30.0, extra_options=None,
                        tools=None, thinking=False):
     """Local indirection: route the engine's chat call through the active
@@ -1263,11 +1281,18 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     # the planner, the tool router or the chat model. This is what keeps
     # simple requests off LM Studio and avoids the 20s intent/planner path.
     try:
-        from ..listening.intent_router import route_deterministic
+        from ..listening.intent_router import (
+            clarification_reply,
+            is_incomplete_input,
+            looks_reply_only,
+            route_deterministic,
+        )
         _route = route_deterministic(redacted, cfg)
+        _router_available = True
     except Exception as _route_exc:
         debug_log(f"deterministic router unavailable: {_route_exc}", "planning")
         _route = None
+        _router_available = False
     if _route is not None:
         if _route.reply:
             debug_log(f"deterministic reply: {redacted!r}", "planning")
@@ -1298,6 +1323,27 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                         or "Ich konnte diesen Befehl nicht ausführen.")
             debug_log(f"deterministic tool failed: {_message}", "planning")
             return _message
+
+    # Step 1c: Reply-only and incomplete input must never initialize broad
+    # tool selection, the planner or memory enrichment. Social turns use the
+    # canned reply; fragments get a short clarification; explanation/chat
+    # requests skip tool execution but still use the normal chat path.
+    _reply_only_no_tools = False
+    if _router_available:
+        if is_smalltalk(redacted):
+            _canned = smalltalk_reply(redacted, "Jarvis")
+            if _canned:
+                debug_log(f"deterministic small talk: {redacted!r}", "planning")
+                return _canned
+        if is_incomplete_input(redacted):
+            debug_log(f"incomplete input, clarification: {redacted!r}", "planning")
+            return clarification_reply(redacted)
+        if looks_reply_only(redacted):
+            _reply_only_no_tools = True
+            routed_tools = []
+            action_plan = ["Reply to the user."]
+            _plan_precomputed = True
+            debug_log(f"reply-only request, skipping tools/planner/memory: {redacted!r}", "planning")
 
     transcript_context = speech_context.render() if speech_context else ""
     context_signature = sha256(transcript_context.encode()).hexdigest() if transcript_context else ""
@@ -1440,11 +1486,15 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         )
     _is_greeting = _is_smalltalk or _is_simple_greeting(redacted)
     _plan_precomputed = False
-    _reply_only_no_tools = False
     _canned_smalltalk = None
     action_plan: list[str] = []
 
-    if _is_smalltalk:
+    if _reply_only_no_tools:
+        routed_tools = []
+        action_plan = ["Reply to the user."]
+        _plan_precomputed = True
+        debug_log("reply-only request: tool allow-list cleared", "planning")
+    elif _is_smalltalk:
         # Pure social turn: no router, planner, memory enrichment or tools.
         routed_tools = []
         action_plan = ["Reply to the user."]
@@ -2122,7 +2172,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         _delivery_guidance = ""
     debug_log(f"reply delivery: {'spoken' if _spoken_delivery else 'silent'}", "planning")
 
-    _assistant_name = str(getattr(cfg, "wake_word", "jarvis") or "jarvis").strip().capitalize()
+    # The product identity is Jarvis. The wake word is a detection trigger
+    # and may be customized, but it must not rewrite who the assistant says
+    # it is (that produced "Ich bin Hallo" from a renamed wake word).
+    _assistant_name = "Jarvis"
     _persona_prompt = build_system_prompt(_assistant_name)
     _plan_in_recovery = False
     _plan_recovery_record = ""
@@ -2872,10 +2925,20 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 has_tool_calls = " (has tool_calls)" if msg.get("tool_calls") else ""
                 debug_log(f"    [{i}] {role}: {content}{has_tool_calls}", "planning")
 
-        # Send messages to the configured chat backend — try native tool calling
-        # first, fall back to text-based if the model returns HTTP 400 (native
-        # tools API not supported).
-        _dump_tools_schema = None if not tools_json_schema else tools_json_schema
+        # Send messages to the configured chat backend. Large/native models
+        # use the native tools API; small models use the text protocol from
+        # the system prompt. The payload helper omits native tools and the
+        # JSON schema in text mode to avoid HTTP 400 on unsupported backends.
+        _tool_schemas = {
+            name: _get_tool_input_schema(name, mcp_tools) or {}
+            for name in known_tool_names
+        }
+        _dump_tools_schema, _text_extra_options = _chat_tool_payload(
+            use_text_tools,
+            tools_json_schema,
+            _tool_schemas,
+            max(1, max_turns - turn + 1),
+        )
         _chat_model = cfg.llm_chat_model
         _record_request = prepare_record_request(
             redacted, _record_action_tools(tools_json_schema), coverage_evidence, _prior_identities,
@@ -2901,15 +2964,6 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         # schema to constrain the model. Omit response_schema entirely;
         # sending an empty schema makes strict OpenAI-compatible servers
         # reject the request with HTTP 400.
-        _text_extra_options = None
-        if use_text_tools and known_tool_names:
-            _text_extra_options = {
-                'response_schema': reply_output_schema(
-                    {name: _get_tool_input_schema(name, mcp_tools) or {}
-                     for name in known_tool_names},
-                    max(1, max_turns - turn + 1),
-                )
-            }
         _schema_retried = False
         try:
             if _record_compiled_call is not None:

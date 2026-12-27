@@ -47,8 +47,9 @@ _RULES: tuple[tuple[str, str, Dict[str, Any]], ...] = (
      r"what (?:programs|processes) are running|running processes",
      "getSystemStats", {"metric": "processes"}),
     # Time
-    (r"wie spät ist es|was ist die uhrzeit|welche uhrzeit|"
-     r"what time is it|what.s the time|what is the date",
+    (r"wie spät ist es|was ist die uhrzeit|was ist die zeit|"
+     r"welche uhrzeit|wie viel uhr ist es|what time is it|"
+     r"what.s the time|what is the date",
      "getTime", {}),
     # Volume
     (r"wie laut ist (?:es|die lautstärke)|lautstärke (?:abfragen|anzeigen)|"
@@ -137,6 +138,131 @@ def _volume_percent(text: str) -> Optional[int]:
         return None
 
 
+_FUNCTION_WORDS = frozenset({
+    "und", "oder", "aber", "denk", "bitte", "mal", "also", "na", "so", "halt",
+    "weil", "dass", "ich", "du", "er", "sie", "es", "was", "wie", "wo", "wer",
+    "wann", "warum", "welcher", "welche", "welches", "der", "die", "das",
+    "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "mir",
+    "mich", "mein", "meine", "meinen", "meinem", "meiner", "habe", "hast",
+    "ist", "sind", "werde", "werden", "kann", "könne", "können", "muss",
+    "müssen", "will", "willst", "möchte", "möchten", "the", "a", "an", "is",
+    "are", "do", "does", "can", "could", "would", "should", "my", "your",
+    "i", "you", "it", "this", "that", "what", "why", "how", "where", "when",
+    "who", "which",
+})
+
+# Short, complete utterances that must not be treated as fragments just
+# because they are one or two words long. Commands are also covered by
+# route_deterministic; this set keeps conversational answers and single-word
+# system queries out of the clarification path.
+_COMPLETE_SHORT = frozenset({
+    "ja", "nein", "doch", "genau", "stimmt", "okay", "ok", "jep",
+    "danke", "danke schoen", "vielen dank", "thx", "thanks", "bitte",
+    "hallo", "hi", "hey", "hello", "guten tag", "guten morgen", "guten abend",
+    "moin", "servus", "tschuess", "bye", "goodbye", "auf wiedersehen",
+    "ram", "arbeitsspeicher", "memory", "speicher", "cpu", "prozessor",
+    "disk", "platte", "speicherplatz", "laufwerke", "temperatur", "prozesse",
+    "programme", "uhr", "zeit", "wetter", "weather", "forecast",
+    "temperature", "jarvis", "hilfe", "help",
+    "start", "stopp", "stop", "lauter", "leiser", "an", "aus", "ein",
+})
+
+_IDENTITY_RE = re.compile(
+    r"(?:wie ist (?:dein|dir|euer) name|wer bist du|wie heißt du|wie heisst du|"
+    r"wie ist dein name|bist du jarvis|are you jarvis|who (?:are|is) you|"
+    r"what(?:'s| is) your name|what is your name|were du jarvis)",
+    re.IGNORECASE,
+)
+
+
+def _looks_english(text: str) -> bool:
+    return bool(re.search(
+        r"\b(who|what|your|you|are|is|name|do|does|can|explain|about)\b",
+        text or "",
+        re.IGNORECASE,
+    )) and not re.search(
+        r"(?:ich|mir|mein|meine|dein|deine|wer|bist|heißt|heisst|kannst)",
+        text or "",
+        re.IGNORECASE,
+    )
+
+
+def _identity_reply(text: str) -> Optional[str]:
+    """Return a fixed self-identification answer, or None.
+
+    Identity questions never use memory, the planner or the chat model: old
+    greetings or stored user facts must not change who the assistant says it
+    is. Jarvis is the product name, independent of the configured wake word.
+    """
+    if not _IDENTITY_RE.search(text or ""):
+        return None
+    if _looks_english(text):
+        return "I'm Jarvis."
+    return "Ich bin Jarvis."
+
+
+def clarification_reply(text: str) -> str:
+    """Short clarification for incomplete or ambiguous input."""
+    if _looks_english(text):
+        return "I didn't quite understand that. Could you clarify what you need?"
+    return "Das habe ich nicht ganz verstanden. Kannst du die Anfrage präzisieren?"
+
+
+def is_incomplete_input(text: str) -> bool:
+    """True for fragments that cannot be turned into a complete request.
+
+    The check is deliberately conservative and runs before any LLM, tool
+    selection or planner call. It only rejects fragments (subordinate
+    clauses, dangling conjunctions/prepositions, function-word-only input
+    and very short unknown words); complete short commands and answers pass
+    through to the normal routing.
+    """
+    normalised = _normalise(text)
+    if not normalised:
+        return True
+    if _identity_reply(text) is not None:
+        return False
+    words = normalised.split()
+    if not words:
+        return True
+    if all(word in _FUNCTION_WORDS for word in words):
+        return True
+    if re.search(
+        r"\b(?:und|oder|aber|mit|für|for|von|bei|nach|zur|zum|an|in|auf|aus|"
+        r"wie|was|wo|wer|wann|warum|den|dem|des)\s*$",
+        normalised,
+    ):
+        return True
+    if len(words) == 1:
+        return normalised not in _COMPLETE_SHORT
+    if len(words) <= 3 and re.match(
+        r"^(?:wenn|weil|dass|denk|bitte|mal|also|na|so|halt)\b", normalised
+    ):
+        return True
+    return False
+
+
+def looks_reply_only(text: str) -> bool:
+    """True when a request expects a direct answer and no tool execution.
+
+    Used to skip router/planner/memory work for explanation and chat
+    requests. Deterministic commands (system stats, time, weather, app
+    launch, volume, lights) are checked by route_deterministic first, so
+    they are never misclassified here.
+    """
+    normalised = _normalise(text)
+    if not normalised:
+        return False
+    if re.search(
+        r"\b(?:erklär\w*|explain\w*|describe\w*|beschreib\w*|"
+        r"warum|wie funktioniert|why|how does|how do)\b",
+        normalised,
+        re.IGNORECASE,
+    ):
+        return True
+    return False
+
+
 def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRoute]:
     """Return a deterministic route for *text*, or ``None``.
 
@@ -148,21 +274,19 @@ def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRou
     if not normalised:
         return None
 
-    # Identity/capability questions are answered locally, without a tool.
+    # Identity questions are answered locally, without a tool and without
+    # memory/context. The product name is always Jarvis, not the wake word.
+    identity = _identity_reply(text)
+    if identity is not None:
+        return DeterministicRoute(tool=None, args={}, reply=identity)
     if re.search(
-        r"(?:wie ist (?:dein|dir|euer) name|wer bist du|wie heißt du|"
-        r"who (?:are|is) you|what(?:'s| is) your name|your name|"
-        r"was kannst du|what can you do|was kann|what can)",
+        r"(?:was kannst du|what can you do|was kann|what can|capabilities)",
         normalised,
     ):
-        english = bool(re.search(
-            r"\b(who|what|you|your|can|do|does|is|are)\b", normalised
-        )) and not re.search(r"(?:ich|mir|mein|meine|wie|wer|heißt|kannst)", normalised)
-        if re.search(r"(?:kann|können|was kann|what can|capabilities|was kannst du)", normalised):
-            reply = _IDENTITY_REPLIES["capabilities"]
-        else:
-            reply = _IDENTITY_REPLIES["name"]
-        return DeterministicRoute(tool=None, args={}, reply=reply[1] if english else reply[0])
+        reply = _IDENTITY_REPLIES["capabilities"]
+        return DeterministicRoute(
+            tool=None, args={}, reply=reply[1] if _looks_english(text) else reply[0]
+        )
 
     for pattern, tool, args in _RULES:
         match = re.search(pattern, normalised)
@@ -187,6 +311,23 @@ def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRou
         if tool == "getSystemStats":
             return DeterministicRoute(tool=tool, args=dict(args))
         return DeterministicRoute(tool=tool, args=dict(args))
+
+    # Bare metric names and common one-word system questions.
+    bare = {
+        "ram": "ram", "arbeitsspeicher": "ram", "memory": "ram",
+        "speicher": "ram", "cpu": "cpu", "prozessor": "cpu",
+        "disk": "disk", "platte": "disk", "speicherplatz": "disk",
+        "laufwerke": "disk", "temperatur": "temperature",
+        "prozesse": "processes", "programme": "processes",
+        "uhr": None, "zeit": None, "wetter": None,
+    }
+    if normalised in bare:
+        metric = bare[normalised]
+        if metric is None:
+            if normalised in {"uhr", "zeit"}:
+                return DeterministicRoute(tool="getTime", args={})
+            return DeterministicRoute(tool="getWeather", args={"location": ""})
+        return DeterministicRoute(tool="getSystemStats", args={"metric": metric})
 
     # Weather is not in the main rule tuple (it needs the extracted location).
     if re.search(r"\bwetter\b|weather", normalised):
