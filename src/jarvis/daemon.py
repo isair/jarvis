@@ -516,6 +516,7 @@ def submit_text_query(
                 language=None,
                 quiet=True,
                 spoken_output=tts_enabled,
+                cancel_event=cancel_event,
                 on_speech_started=speech_started,
                 on_speech_finished=speech_finished,
             )

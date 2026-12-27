@@ -22,13 +22,13 @@ def test_silent_replies_do_not_inherit_the_speakers_language(monkeypatch, mock_c
     monkeypatch.setattr(engine, 'extract_search_params_for_memory', lambda **kwargs: {'keywords': []})
     def respond(*args, **kwargs):
         messages = kwargs['messages']
-        english_only = any(engine.ENGLISH_SPEECH_REPLY_GUIDANCE in message.get('content', '')
-                           for message in messages if message['role'] == 'system')
-        return {'message': {'content': 'Hello.' if english_only else 'Merhaba.'}}
+        german_only = any(engine.GERMAN_SPEECH_REPLY_GUIDANCE in message.get('content', '')
+                        for message in messages if message['role'] == 'system')
+        return {'message': {'content': 'Hallo.' if german_only else 'Merhaba.'}}
     monkeypatch.setattr(engine, 'chat_with_messages', respond)
     result = engine.run_reply_engine(db, mock_config, speaker, 'Türkçe selam ver.', dialogue_memory, quiet=True)
-    assert result == ('Hello.' if speaker_enabled else 'Merhaba.')
-    assert spoken == (['Hello.'] if speaker_enabled else [])
+    assert result == ('Hallo.' if speaker_enabled else 'Merhaba.')
+    assert spoken == (['Hallo.'] if speaker_enabled else [])
 
 
 @pytest.mark.parametrize('speaker_enabled', [None, False, True])
@@ -47,9 +47,16 @@ def test_voice_dispatch_declares_only_actual_spoken_delivery(monkeypatch, mock_c
     voice = module.VoiceListener(None, mock_config, speaker, None)
     voice._start_thinking_tune = lambda: None
     voice._stop_thinking_tune = lambda: None
-    def reply(*args, spoken_output=False, **kwargs):
+    def reply(*args, tts=None, spoken_output=False, **kwargs):
+        if tts is None and len(args) > 2:
+            tts = args[2]
         text = 'Hello.' if spoken_output else 'Merhaba.'
         generated.append(text)
+        # The central engine owns playback now; simulate its contract here so
+        # this test still proves the listener selects a speaker and passes the
+        # right spoken-output flag.
+        if tts is not None and getattr(tts, "enabled", False):
+            tts.speak(text)
         return text
     monkeypatch.setattr(engine, 'run_reply_engine', reply)
     try:

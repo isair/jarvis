@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+import inspect
 import warnings
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -383,6 +384,297 @@ def _preprocess_for_speech(text: str) -> str:
     result = _strip_markdown_for_speech(result)
 
     return result
+
+
+_SPEECH_ABBREVIATIONS = frozenset({
+    "z.b.", "d.h.", "usw.", "bzw.", "ca.", "nr.", "vgl.", "ggf.",
+    "inkl.", "zzgl.", "o.ä.", "etc.", "gv.", "s.o.", "s.u.",
+})
+
+
+def _split_speech_sentences(text: str) -> list[str]:
+    """Split prose into sentences without breaking common abbreviations."""
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    merged: list[str] = []
+    for part in parts:
+        if merged:
+            tail = merged[-1].rstrip()
+            words = tail.split()
+            token = words[-1].lower() if words else ""
+            # "z. B. das ..." must not become a one-word chunk.
+            if token in _SPEECH_ABBREVIATIONS and not part[:1].isupper():
+                merged[-1] = tail + " " + part
+                continue
+        merged.append(part)
+    return merged
+
+
+def _hard_split_speech(text: str, max_chars: int) -> tuple[str, str]:
+    """Split one oversized unit at a word boundary, keeping all characters."""
+    if len(text) <= max_chars:
+        return text, ""
+    cut = text.rfind(" ", 0, max_chars + 1)
+    if cut <= 0:
+        cut = max_chars
+    piece = text[:cut].rstrip()
+    remainder = text[cut:].lstrip()
+    return piece, remainder
+
+
+def _split_speech_text(text: str, max_chars: int = 240,
+                      min_chars: int = 100) -> list[str]:
+    """Split a reply into ordered, playback-sized chunks without losing text.
+
+    Chunks break at sentence boundaries and are hard-split only when a single
+    sentence is larger than the cap. Whitespace at split points is normalised;
+    all words and punctuation-bearing content are preserved.
+    """
+    cleaned = _preprocess_for_speech(text).strip()
+    if not cleaned:
+        return []
+    chunks: list[str] = []
+    current = ""
+    for sentence in _split_speech_sentences(cleaned):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if current and len(current) + 1 + len(sentence) > max_chars:
+            chunks.append(current)
+            current = ""
+        current = sentence if not current else f"{current} {sentence}"
+        while len(current) > max_chars:
+            piece, remainder = _hard_split_speech(current, max_chars)
+            if piece:
+                chunks.append(piece)
+            current = remainder
+    if current:
+        chunks.append(current)
+
+    # Avoid a burst of very short requests; merging short neighbours keeps
+    # synthesis/download overhead low while preserving order.
+    merged: list[str] = []
+    for chunk in chunks:
+        if (merged and len(merged[-1]) < min_chars
+                and len(merged[-1]) + 1 + len(chunk) <= max_chars):
+            merged[-1] = f"{merged[-1]} {chunk}"
+        else:
+            merged.append(chunk)
+    return merged
+
+
+def _speak_accepts_terminal_callback(speak: Callable) -> bool:
+    try:
+        parameters = inspect.signature(speak).parameters
+    except (TypeError, ValueError):
+        return False
+    return ("terminal_callback" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ))
+
+
+def _speak_chunks(tts: Any, text: str, *,
+                  on_speech_started: Optional[Callable[[], None]] = None,
+                  on_speech_finished: Optional[Callable[[str], None]] = None,
+                  cancellation_event: Optional[threading.Event] = None,
+                  max_chunk_chars: int = 240,
+                  min_chunk_chars: int = 100,
+                  chunk_timeout_sec: float = 300.0) -> str:
+    """Speak ``text`` in ordered chunks and wait for each chunk to finish.
+
+    The full text is split at sentence boundaries and each chunk is requested
+    with a terminal callback; the caller waits for that chunk to finish before
+    requesting the next. No chunk is dropped, no chunk is played twice, and
+    the terminal callback receives the overall outcome ("completed",
+    "partial" when a chunk failed but later chunks continued, "cancelled",
+    "empty" or "failed").
+
+    TTS doubles that only accept ``speak(text)`` are supported with one
+    request, but they cannot provide completion evidence; the real Home
+    Assistant engine supports terminal callbacks and is always chunked.
+    """
+    if tts is None or not getattr(tts, "enabled", False):
+        return "disabled"
+
+    chunks = _split_speech_text(text, max_chunk_chars, min_chunk_chars)
+    if not chunks:
+        if on_speech_finished is not None:
+            _call_speech_callback(on_speech_finished, ("empty",), "speech")
+        return "empty"
+
+    speak = getattr(tts, "speak", None)
+    if not callable(speak):
+        if on_speech_finished is not None:
+            _call_speech_callback(on_speech_finished, ("failed",), "speech")
+        return "failed"
+
+    if not _speak_accepts_terminal_callback(speak):
+        # Lightweight fake/compat doubles: one request, no completion token.
+        if on_speech_started is not None:
+            try:
+                on_speech_started()
+            except Exception as exc:
+                debug_log(f"Speech start callback failed: {type(exc).__name__}", "tts")
+        try:
+            speak(text)
+        except Exception as exc:
+            debug_log(f"Speech request failed: {type(exc).__name__}: {exc}", "tts")
+            if on_speech_finished is not None:
+                _call_speech_callback(on_speech_finished, ("failed",), "speech")
+            return "failed"
+        if on_speech_finished is not None:
+            _call_speech_callback(on_speech_finished, ("completed",), "speech")
+        return "completed"
+
+    if on_speech_started is not None:
+        try:
+            on_speech_started()
+        except Exception as exc:
+            debug_log(f"Speech start callback failed: {type(exc).__name__}", "tts")
+
+    total = len(chunks)
+    outcome = "completed"
+    for index, chunk in enumerate(chunks, start=1):
+        if cancellation_event is not None and cancellation_event.is_set():
+            outcome = "cancelled"
+            break
+
+        chunk_outcome = "failed"
+        for attempt in range(2):
+            finished = threading.Event()
+            state = {"value": "failed"}
+
+            def _terminal(terminal_outcome: str, _finished=finished, _state=state) -> None:
+                if terminal_outcome in ("completed", "failed", "cancelled", "interrupted"):
+                    state["value"] = terminal_outcome
+                else:
+                    state["value"] = "failed"
+                _finished.set()
+
+            try:
+                speak(chunk, terminal_callback=_terminal,
+                      cancellation_event=cancellation_event)
+            except Exception as exc:
+                debug_log(
+                    f"Speech chunk {index}/{total} failed (attempt {attempt + 1}): "
+                    f"{type(exc).__name__}: {exc}",
+                    "tts",
+                )
+                chunk_outcome = "failed"
+            else:
+                if not finished.wait(timeout=chunk_timeout_sec):
+                    debug_log(
+                        f"Speech chunk {index}/{total} did not report completion "
+                        f"within {chunk_timeout_sec:.0f}s",
+                        "tts",
+                    )
+                    chunk_outcome = "failed"
+                else:
+                    chunk_outcome = state["value"]
+            if chunk_outcome in ("completed", "cancelled"):
+                break
+
+        if chunk_outcome == "cancelled":
+            outcome = "cancelled"
+            break
+        if chunk_outcome == "interrupted":
+            # A stop command interrupted the active chunk; do not continue
+            # with the remaining chunks of this reply.
+            outcome = "cancelled"
+            break
+        if chunk_outcome != "completed":
+            # Keep the remaining chunks queued rather than dropping them; the
+            # overall outcome reports the partial delivery explicitly.
+            outcome = "partial"
+            debug_log(
+                f"Speech chunk {index}/{total} not completed; continuing",
+                "tts",
+            )
+
+    if on_speech_finished is not None:
+        _call_speech_callback(on_speech_finished, (outcome,), "speech")
+    return outcome
+
+
+def speak_full_reply(tts: Any, text: str, *,
+                    on_speech_started: Optional[Callable[[], None]] = None,
+                    on_speech_finished: Optional[Callable[[str], None]] = None,
+                    cancellation_event: Optional[threading.Event] = None,
+                    max_chunk_chars: int = 240,
+                    min_chunk_chars: int = 100,
+                    chunk_timeout_sec: float = 300.0) -> str:
+    """Synthesize and play a complete reply, waiting for every chunk.
+
+    See :func:`_speak_chunks` for chunking and outcome semantics. The reply
+    engine uses this synchronous form so it cannot return before audible
+    playback is finished.
+    """
+    return _speak_chunks(
+        tts, text,
+        on_speech_started=on_speech_started,
+        on_speech_finished=on_speech_finished,
+        cancellation_event=cancellation_event,
+        max_chunk_chars=max_chunk_chars,
+        min_chunk_chars=min_chunk_chars,
+        chunk_timeout_sec=chunk_timeout_sec,
+    )
+
+
+class SpeechHandle:
+    """Cancellation handle returned by :func:`speak_full_reply_async`."""
+
+    def __init__(self, cancellation_event: threading.Event, tts: Any,
+                 done: threading.Event) -> None:
+        self._cancellation_event = cancellation_event
+        self._tts = tts
+        self._done = done
+
+    def cancel(self) -> None:
+        self._cancellation_event.set()
+        interrupt = getattr(self._tts, "interrupt", None)
+        if callable(interrupt):
+            try:
+                interrupt()
+            except Exception as exc:
+                debug_log(f"Speech interrupt failed: {type(exc).__name__}", "tts")
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self._done.wait(timeout=timeout)
+
+
+def speak_full_reply_async(tts: Any, text: str, *,
+                          on_speech_started: Optional[Callable[[], None]] = None,
+                          on_speech_finished: Optional[Callable[[str], None]] = None,
+                          cancellation_event: Optional[threading.Event] = None,
+                          max_chunk_chars: int = 240,
+                          min_chunk_chars: int = 100,
+                          chunk_timeout_sec: float = 300.0) -> SpeechHandle:
+    """Start the central chunked speech pipeline and return a cancellable handle.
+
+    The pipeline runs on a daemon thread so timer notifications can start
+    their alarm immediately while still playing the complete text in order.
+    The returned handle's ``cancel`` stops the current chunk and prevents
+    remaining chunks from starting.
+    """
+    cancellation = cancellation_event or threading.Event()
+    done = threading.Event()
+
+    def _runner() -> None:
+        try:
+            _speak_chunks(
+                tts, text,
+                on_speech_started=on_speech_started,
+                on_speech_finished=on_speech_finished,
+                cancellation_event=cancellation,
+                max_chunk_chars=max_chunk_chars,
+                min_chunk_chars=min_chunk_chars,
+                chunk_timeout_sec=chunk_timeout_sec,
+            )
+        finally:
+            done.set()
+
+    threading.Thread(target=_runner, daemon=True).start()
+    return SpeechHandle(cancellation, tts, done)
 
 
 def _call_speech_callback(callback: Callable, arguments: tuple, label: str) -> None:

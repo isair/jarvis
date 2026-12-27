@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from ...debug import debug_log
-from ...output.tts import SpeechRequest
+from ...output.tts import SpeechHandle, speak_full_reply_async
 from ...timer_events import TIMER_ALARM_MAX_SECONDS, encode_alarm_event
 from ..base import Tool, ToolContext
 from ..types import ToolExecutionResult
@@ -137,7 +137,7 @@ class TimerEntry:
     announcement: Optional[str] = None
     timer: Optional[threading.Timer] = field(default=None, repr=False)
     cancelled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
-    speech_request: Optional[SpeechRequest] = field(default=None, repr=False, compare=False)
+    speech_request: Optional[Any] = field(default=None, repr=False, compare=False)
     announcement_started: bool = field(default=False, repr=False, compare=False)
     announcement_returned: bool = field(default=False, repr=False, compare=False)
     announcement_terminal: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
@@ -162,7 +162,7 @@ class TimerManager:
     poking the desktop face widget.
     """
 
-    def __init__(self, announcer: Optional[Callable[[TimerEntry, Callable[[str], None]], Optional[SpeechRequest]]] = None) -> None:
+    def __init__(self, announcer: Optional[Callable[[TimerEntry, Callable[[str], None]], Optional[Any]]] = None) -> None:
         self._timers: Dict[str, TimerEntry] = {}
         self._announcing: Dict[str, TimerEntry] = {}
         self._retiring: Dict[str, TimerEntry] = {}
@@ -171,7 +171,7 @@ class TimerManager:
         self._closed = False
         self._announcer = announcer or _default_announcer
 
-    def set_announcer(self, announcer: Callable[[TimerEntry, Callable[[str], None]], Optional[SpeechRequest]]) -> None:
+    def set_announcer(self, announcer: Callable[[TimerEntry, Callable[[str], None]], Optional[Any]]) -> None:
         with self._lock:
             self._announcer = announcer
 
@@ -469,7 +469,7 @@ def initialise_timer_manager() -> TimerManager:
         return _manager_instance
 
 
-def _default_announcer(entry: TimerEntry, on_terminal: Callable[[str], None]) -> Optional[SpeechRequest]:
+def _default_announcer(entry: TimerEntry, on_terminal: Callable[[str], None]) -> Optional[SpeechHandle]:
     """Publish an elapsed timer and retain speech ownership until termination."""
     if entry.cancelled.is_set():
         on_terminal('cancelled')
@@ -482,12 +482,15 @@ def _default_announcer(entry: TimerEntry, on_terminal: Callable[[str], None]) ->
     except Exception as error:
         debug_log(f'Timer banner failed: {type(error).__name__}', 'tools')
 
-    request = None
+    handle = None
     try:
         tts = _tts_provider()
         if tts is not None and tts.enabled:
-            request = tts.speak(spoken, terminal_callback=on_terminal,
-                                cancellation_event=entry.cancelled)
+            handle = speak_full_reply_async(
+                tts, spoken,
+                on_speech_finished=on_terminal,
+                cancellation_event=entry.cancelled,
+            )
         else:
             on_terminal('rejected')
     except Exception as error:
@@ -498,7 +501,7 @@ def _default_announcer(entry: TimerEntry, on_terminal: Callable[[str], None]) ->
             get_alarm_registry().start(entry)
     except Exception as error:
         debug_log(f'Timer alarm failed: {type(error).__name__}', 'tools')
-    return request
+    return handle
 
 
 def _emit_alarm_event(event_type: str, payload: Dict[str, Any]) -> None:

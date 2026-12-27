@@ -449,7 +449,12 @@ class TestDefaultAnnouncer:
             announcement="Makarna zamanlayıcısı doldu.",
             label="makarna",
         )
-        _default_announcer(entry, lambda outcome: None)
+        finished = threading.Event()
+        _default_announcer(entry, lambda outcome: finished.set())
+        deadline = time.time() + 3.0
+        while not finished.is_set() and time.time() < deadline:
+            time.sleep(0.01)
+        assert finished.is_set()
         assert spoken_texts == ["Makarna zamanlayıcısı doldu."]
 
     def test_falls_back_to_english_when_no_announcement(self, monkeypatch):
@@ -466,7 +471,12 @@ class TestDefaultAnnouncer:
         monkeypatch.setattr(timer_mod, "_tts_provider", lambda: fake)
 
         entry = self._make_entry(announcement=None, label="laundry")
-        _default_announcer(entry, lambda outcome: None)
+        finished = threading.Event()
+        _default_announcer(entry, lambda outcome: finished.set())
+        deadline = time.time() + 3.0
+        while not finished.is_set() and time.time() < deadline:
+            time.sleep(0.01)
+        assert finished.is_set()
         assert len(spoken_texts) == 1
         assert "Timer" in spoken_texts[0]
         assert "laundry" in spoken_texts[0]
@@ -483,8 +493,13 @@ class TestDefaultAnnouncer:
         boom = BoomTTS()
         monkeypatch.setattr(timer_mod, "_tts_provider", lambda: boom)
 
-        # Should not raise.
-        _default_announcer(self._make_entry(announcement="done"), lambda outcome: None)
+        # Should not raise, and the terminal callback should still fire.
+        finished = threading.Event()
+        _default_announcer(self._make_entry(announcement="done"), lambda outcome: finished.set())
+        deadline = time.time() + 3.0
+        while not finished.is_set() and time.time() < deadline:
+            time.sleep(0.01)
+        assert finished.is_set()
 
 
 class TestRegistry:

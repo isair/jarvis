@@ -1198,37 +1198,51 @@ class VoiceListener(threading.Thread):
                 if self._transcription_is_current(generation):
                     self.activate_hot_window()
 
+        speech_finished = False
+
+        def _finish_speech(outcome: str) -> None:
+            nonlocal speech_finished
+            speech_finished = True
+            if outcome == "completed":
+                on_complete()
+            else:
+                debug_log(f'Voice playback finished with outcome: {outcome}', 'tts')
+            release_query()
+
         try:
-            failed = False
             try:
                 # Voice and text share one conversation and reply-engine lock.
+                # The engine speaks through the central pipeline and does not
+                # return until the complete reply has been played.
                 with query_lock():
                     if not self._transcription_is_current(generation):
                         debug_log('Discarded voice dispatch after query-lock wait', 'voice')
                         return
                     reply = run_reply_engine(
-                        self.db, self.cfg, None, query, self.dialogue_memory,
+                        self.db, self.cfg, self.tts, query, self.dialogue_memory,
                         language=language, speech_context=speech_context,
                         spoken_output=bool(self.tts and self.tts.enabled),
+                        on_speech_finished=_finish_speech,
                     )
             except Exception as exc:
                 print(f"\n  ❌ Reply engine error: {exc}", flush=True)
                 debug_log(f'Reply engine exception: {exc}', 'voice')
-                failed = True
                 reply = 'Sorry, I encountered an error processing your request.'
+                if self.tts is not None and self.tts.enabled:
+                    from ..output.tts import speak_full_reply
+                    speak_full_reply(
+                        self.tts, reply, on_speech_finished=_finish_speech,
+                    )
 
             self._stop_thinking_tune()
             if not self._transcription_is_current(generation):
                 debug_log('Discarded voice reply after generation invalidation', 'voice')
                 return
-            if reply and self.tts is not None and self.tts.enabled:
-                debug_log(f'Queueing voice output ({len(reply)} chars)', 'voice')
-                self.tts.speak(reply, completion_callback=None if failed else on_complete,
-                               terminal_callback=release_query)
-                transferred = True
+            # The engine owns speech now: it played the complete reply and
+            # invoked _finish_speech (or returned without speech when disabled).
         finally:
             self._stop_thinking_tune()
-            if not transferred:
+            if not speech_finished:
                 release_query()
 
     def _calculate_audio_energy(self, frames: list) -> float:

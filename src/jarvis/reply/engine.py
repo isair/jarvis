@@ -6,7 +6,6 @@ Handles memory enrichment, tool planning and execution.
 
 from __future__ import annotations
 
-import inspect
 import json
 import time
 from hashlib import sha256
@@ -1312,21 +1311,24 @@ def _build_enrichment_context_hint(cfg, recent_messages: list) -> Optional[str]:
     return "\n\n".join(parts) if parts else None
 
 
-def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
+def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                     text: str, dialogue_memory: "DialogueMemory",
                     language: Optional[str] = None,
-                    quiet: bool = False,
                     speech_context: Optional["SpeechContext"] = None,
-                    *, cancel_event=None, spoken_output: bool = False,
-                    on_speech_started: Optional[Callable[[], None]] = None,
-                    on_speech_finished: Optional[Callable[[str], None]] = None) -> Optional[str]:
+                    *, cancel_event=None, spoken_output: bool = False) -> Optional[str]:
     """
-    Main entry point for reply generation.
+    Generate a reply and return its final text.
+
+    This is the generation half of the public entry point. All output, printing
+    and TTS playback is centralized in ``run_reply_engine`` so fast paths,
+    planner turns, tool results, overflow replies and error replies share one
+    pipeline. The ``tts`` argument is accepted for interface compatibility but
+    playback is performed by the public wrapper.
 
     Args:
         db: Database instance
         cfg: Configuration object
-        tts: Text-to-speech engine (optional)
+        tts: Text-to-speech engine (unused here; kept for compatibility)
         text: User query text
         dialogue_memory: Dialogue memory instance
         language: ISO-639-1 code Whisper detected for this utterance (e.g.
@@ -1335,16 +1337,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             right Wikipedia host). None when invoked outside the voice
             path — tools then fall back to their own default.
         speech_context: Immutable voice reference data scoped to this reply.
-        spoken_output: Whether the caller will speak the returned reply itself.
-            Direct engine-owned speech is also detected from its enabled TTS
-            instance. Silent callers keep the default False.
-        on_speech_started: Called immediately before engine-owned TTS playback
-            begins (when a TTS engine is enabled).
-        on_speech_finished: Called with the TTS terminal outcome ("completed",
-            "failed", "cancelled", "interrupted") when playback ends.
-        quiet: When True, the engine does not print the reply to stdout.
-            The text-chat worker owns logging of scrubbed delivered replies
-            after its cancellation check. Voice replies print here.
+        spoken_output: Whether the caller requested a spoken reply. Used to
+            select speech-oriented rendering; the wrapper performs playback.
 
     Returns:
         Generated reply text or None
@@ -3844,14 +3838,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         reply = "Das habe ich nicht verstanden. Bitte formuliere die Anfrage anders."
         debug_log("no reply generated, returning error message", "planning")
 
-        # Print error message
-        try:
-            if not quiet:
-                print(f"\n⚠️ Jarvis\n  {_indent_text(reply)}\n", flush=True)
-        except Exception as e:
-            debug_log(f"error reply formatting failed: {e}", "planning")
-
-        # Still add to dialogue memory so context is preserved
+        # Still add to dialogue memory so context is preserved.
         if dialogue_memory is not None:
             try:
                 dialogue_memory.add_message("user", redacted)
@@ -3901,57 +3888,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         except Exception as exc:
             debug_log(f"silent German translation failed: {type(exc).__name__}", "planning")
 
-    # Step 10: Output and memory update
+    # Step 10: dialogue memory update. Printing and speech are centralized in
+    # the public run_reply_engine wrapper so every reply uses one TTS pipeline.
     if cancel_event is not None and cancel_event.is_set():
         return None
-    safe_reply = reply.strip()
-    if not safe_reply:
-        safe_reply = "Das habe ich nicht verstanden. Bitte formuliere die Anfrage anders."
-        reply = safe_reply
-    if safe_reply:
-        # Quiet callers own delivery and activity logging of the reply.
-        try:
-            if not quiet and not getattr(cfg, "voice_debug", False):
-                print(f"\n🤖 Jarvis\n  {_indent_text(safe_reply)}\n", flush=True)
-            elif not quiet:
-                print(f"\n[jarvis]\n  {_indent_text(safe_reply)}\n", flush=True)
-        except Exception as e:
-            debug_log(f"reply formatting failed: {e}", "planning")
-
-        # TTS output - callbacks let the caller track playback completion.
-        if tts is not None and tts.enabled:
-            if on_speech_started is not None:
-                try:
-                    on_speech_started()
-                except Exception as exc:
-                    debug_log(f"speech start callback failed: {exc}", "tts")
-
-            def _finish_speech(outcome: str) -> None:
-                if on_speech_finished is None:
-                    return
-                try:
-                    on_speech_finished(outcome)
-                except Exception as exc:
-                    debug_log(f"speech finish callback failed: {exc}", "tts")
-
-            speak_kwargs = {}
-            try:
-                parameters = inspect.signature(tts.speak).parameters
-                supports_terminal = ("terminal_callback" in parameters or any(
-                    parameter.kind is inspect.Parameter.VAR_KEYWORD
-                    for parameter in parameters.values()))
-            except (TypeError, ValueError):
-                supports_terminal = False
-            if supports_terminal:
-                speak_kwargs["terminal_callback"] = _finish_speech
-            # Third-party/fake TTS objects may only accept the text; keep
-            # working with them instead of breaking the reply path.
-            try:
-                tts.speak(safe_reply, **speak_kwargs)
-            except Exception as exc:
-                debug_log(f"TTS speak failed: {type(exc).__name__}: {exc}", "tts")
-                _finish_speech("failed")
-                raise
 
     # Step 11: Add to dialogue memory
     if cancel_event is not None and cancel_event.is_set():
@@ -3972,5 +3912,64 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             debug_log("interaction added to dialogue memory", "memory")
         except Exception as e:
             debug_log(f"dialogue memory error: {e}", "memory")
+
+    return reply
+
+
+def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
+                    text: str, dialogue_memory: "DialogueMemory",
+                    language: Optional[str] = None,
+                    quiet: bool = False,
+                    speech_context: Optional["SpeechContext"] = None,
+                    *, cancel_event=None, spoken_output: bool = False,
+                    on_speech_started: Optional[Callable[[], None]] = None,
+                    on_speech_finished: Optional[Callable[[str], None]] = None) -> Optional[str]:
+    """Generate a reply, print it and speak it through the central pipeline.
+
+    Generation lives in ``_run_reply_engine_impl``. Every return path from
+    there (deterministic fast path, planner/tool result, context overflow,
+    malformed output or error fallback) is printed here and handed to
+    ``speak_full_reply``, which chunks the complete text, plays chunks in
+    order and only reports completion after the final chunk finishes.
+
+    ``on_speech_started``/``on_speech_finished`` receive the same lifecycle
+    events as before, but ``on_speech_finished`` is now deferred until the
+    whole reply (all chunks) has been played. Callers can therefore keep PTT
+    or activity state busy until audible output is complete.
+    """
+    if cancel_event is not None and cancel_event.is_set():
+        return None
+
+    reply = _run_reply_engine_impl(
+        db, cfg, tts, text, dialogue_memory,
+        language=language,
+        speech_context=speech_context,
+        cancel_event=cancel_event,
+        spoken_output=spoken_output,
+    )
+    if reply is None:
+        return None
+    if cancel_event is not None and cancel_event.is_set():
+        # Do not speak a reply that was cancelled while it was being generated.
+        return None
+
+    try:
+        if not quiet and not getattr(cfg, "voice_debug", False):
+            print(f"\n🤖 Jarvis\n  {_indent_text(reply)}\n", flush=True)
+        elif not quiet:
+            print(f"\n[jarvis]\n  {_indent_text(reply)}\n", flush=True)
+    except Exception as exc:
+        debug_log(f"reply formatting failed: {exc}", "planning")
+
+    if tts is not None and getattr(tts, "enabled", False):
+        from ..output.tts import speak_full_reply
+        outcome = speak_full_reply(
+            tts, reply,
+            on_speech_started=on_speech_started,
+            on_speech_finished=on_speech_finished,
+            cancellation_event=cancel_event,
+        )
+        if outcome != "completed":
+            debug_log(f"Speech outcome: {outcome}", "tts")
 
     return reply
