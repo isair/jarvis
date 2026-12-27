@@ -36,9 +36,16 @@ def test_format_pynput_key():
     assert format_pynput_key("char: ") == "' '"
 
 
+def _sender(commands):
+    def send(command, request_id=None):
+        commands.append(command)
+        return True
+    return send
+
+
 def test_ptt_key_client_sends_press_and_release(qapp):
     commands = []
-    controller = PushToTalkController(send_command=commands.append)
+    controller = PushToTalkController(send_command=_sender(commands))
     controller.configure("Key_Control")
     controller._on_press(FakeKey("ctrl_r"))
     assert controller.state == PTTState.KEY_HOLD_PENDING
@@ -50,7 +57,7 @@ def test_ptt_key_client_sends_press_and_release(qapp):
 
 def test_ptt_key_client_ignores_key_repeat(qapp):
     commands = []
-    controller = PushToTalkController(send_command=commands.append)
+    controller = PushToTalkController(send_command=_sender(commands))
     controller.configure("Key.ctrl_r")
     controller._on_press(FakeKey("ctrl_r"))
     controller._on_press(FakeKey("ctrl_r"))  # OS repeat
@@ -59,7 +66,7 @@ def test_ptt_key_client_ignores_key_repeat(qapp):
 
 def test_ptt_key_client_ignores_other_keys(qapp):
     commands = []
-    controller = PushToTalkController(send_command=commands.append)
+    controller = PushToTalkController(send_command=_sender(commands))
     controller.configure("Key.space")
     controller._on_press(FakeKey("ctrl_r"))
     assert commands == []
@@ -67,7 +74,7 @@ def test_ptt_key_client_ignores_other_keys(qapp):
 
 
 def test_ptt_key_client_applies_daemon_status(qapp):
-    controller = PushToTalkController(send_command=lambda _cmd: None)
+    controller = PushToTalkController(send_command=lambda _cmd, _rid=None: True)
     controller.apply_status("RECORDING")
     assert controller.state == PTTState.RECORDING
     controller.apply_status("IDLE")
@@ -427,3 +434,69 @@ def test_listener_set_speech_mode_toggles_pause_and_wake_event(qapp):
     assert listener._speech_mode == "wake_word"
     assert ("mode_ptt", False) in paused
     assert listener._wake_mode_event.is_set() is True
+
+
+def test_ptt_ack_matches_request_and_timeout_errors(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=_sender(commands))
+    controller.configure("Key.ctrl")
+    controller._on_press(FakeKey("ctrl"))
+    assert commands == ["press"]
+    # Extract the request id used by the controller.
+    request_id = controller._awaiting[1]
+    controller.apply_ack(request_id, "press")
+    assert controller._awaiting is None
+
+    controller._on_release(FakeKey("ctrl"))
+    assert commands[-1] == "release"
+    release_id = controller._awaiting[1]
+    controller._ack_timeout("release", release_id)
+    assert controller.state == PTTState.ERROR
+
+
+def test_ptt_send_failure_reports_daemon_unavailable(qapp):
+    errors = []
+    controller = PushToTalkController(send_command=lambda _cmd, _rid=None: False)
+    controller.error.connect(errors.append)
+    controller._on_press(FakeKey("ctrl"))
+    assert controller.state == PTTState.ERROR
+    assert errors and "unavailable" in errors[0]
+
+
+def test_daemon_acknowledges_press_and_release_with_id(qapp, monkeypatch, capsys):
+    import jarvis.daemon as daemon_module
+
+    calls = []
+
+    class FakeEngine:
+        def press(self):
+            calls.append("press")
+
+        def release(self):
+            calls.append("release")
+
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", FakeEngine())
+    assert daemon_module.handle_ptt_press_stdin_line(
+        '__PTT_PRESS__:{"request_id":"abc"}'
+    )
+    assert calls == ["press"]
+    ack = capsys.readouterr().out
+    assert '"id": "abc"' in ack and '"action": "press"' in ack and '"ok": true' in ack
+
+    assert daemon_module.handle_ptt_release_stdin_line(
+        '__PTT_RELEASE__:{"request_id":"def"}'
+    )
+    assert calls == ["press", "release"]
+    ack2 = capsys.readouterr().out
+    assert '"id": "def"' in ack2 and '"action": "release"' in ack2
+
+
+def test_ptt_duplicate_release_is_ignored(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=_sender(commands))
+    controller.configure("Key.ctrl")
+    controller._on_press(FakeKey("ctrl"))
+    controller._on_release(FakeKey("ctrl"))
+    count = len(commands)
+    controller._on_release(FakeKey("ctrl"))
+    assert len(commands) == count

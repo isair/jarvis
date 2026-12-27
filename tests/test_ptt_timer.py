@@ -76,3 +76,27 @@ def test_ptt_activation_status_confirms_after_sound(qapp):
     tray._on_ptt_daemon_status('__PTT_STATUS__:{"state": "ACTIVATION_SOUND"}')
     QTest.qWait(350)
     assert commands == ["confirm_activation"]
+
+
+def test_external_ptt_send_includes_request_id(qapp):
+    from desktop_app.app import JarvisSystemTray
+
+    class Stdin:
+        def __init__(self):
+            self.lines = []
+        def write(self, value):
+            self.lines.append(value)
+        def flush(self):
+            pass
+
+    class Proc:
+        def __init__(self):
+            self.stdin = Stdin()
+
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    tray.is_bundled = False
+    tray.daemon_process = Proc()
+    assert tray._send_ptt_command("press", "req-123") is True
+    assert tray.daemon_process.stdin.lines == [
+        '__PTT_PRESS__:{"request_id": "req-123"}\n'
+    ]

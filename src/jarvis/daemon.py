@@ -515,61 +515,91 @@ def submit_text_query(
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
 
 
+def _ptt_ack(request_id, action: str, ok: bool = True, error: str | None = None) -> None:
+    debug_log(f"[PTT-IPC] response sent id={request_id} action={action} ok={ok}", "ptt")
+    try:
+        print("__PTT_ACK__:" + json.dumps({
+            "id": request_id, "action": action, "ok": ok, "error": error,
+        }, ensure_ascii=False), flush=True)
+    except Exception:
+        pass
+
+
+def _ptt_payload(line: str, prefix: str) -> dict:
+    raw = line[len(prefix):].strip()
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {"value": value}
+    except Exception:
+        return {}
+
+
 def handle_ptt_press_stdin_line(line: str) -> bool:
     if not line.startswith(PTT_PRESS_IPC_PREFIX):
         return False
-    debug_log("[PTT-IPC] received press", "ptt")
+    payload = _ptt_payload(line, PTT_PRESS_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    debug_log(f"[PTT-IPC] request received id={request_id} action=press", "ptt")
     engine = _global_ptt_engine
-    if engine is not None:
-        engine.press()
-        debug_log("[PTT-ENGINE] press accepted", "ptt")
-    else:
-        debug_log("[PTT-IPC] press ignored: no PTT engine", "ptt")
+    if engine is None:
+        _ptt_ack(request_id, "press", ok=False, error="no PTT engine")
+        debug_log("[PTT-IPC] press rejected: no PTT engine", "ptt")
+        return True
+    _ptt_ack(request_id, "press", ok=True)
+    debug_log(f"[PTT-IPC] request accepted id={request_id} action=press", "ptt")
+    engine.press()
+    debug_log("[PTT-ENGINE] press accepted", "ptt")
     return True
 
 
 def handle_ptt_release_stdin_line(line: str) -> bool:
     if not line.startswith(PTT_RELEASE_IPC_PREFIX):
         return False
-    debug_log("[PTT-IPC] received release", "ptt")
+    payload = _ptt_payload(line, PTT_RELEASE_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    debug_log(f"[PTT-IPC] request received id={request_id} action=release", "ptt")
     engine = _global_ptt_engine
-    if engine is not None:
-        engine.release()
-        debug_log("[PTT-ENGINE] release accepted", "ptt")
-    else:
-        debug_log("[PTT-IPC] release ignored: no PTT engine", "ptt")
+    if engine is None:
+        _ptt_ack(request_id, "release", ok=False, error="no PTT engine")
+        return True
+    _ptt_ack(request_id, "release", ok=True)
+    debug_log(f"[PTT-IPC] request accepted id={request_id} action=release", "ptt")
+    engine.release()
+    debug_log("[PTT-ENGINE] release accepted", "ptt")
     return True
 
 
 def handle_ptt_confirm_stdin_line(line: str) -> bool:
     if not line.startswith(PTT_CONFIRM_IPC_PREFIX):
         return False
-    debug_log("[PTT-IPC] received sound confirmation", "ptt")
-    import json
-    try:
-        payload = json.loads(line[len(PTT_CONFIRM_IPC_PREFIX):] or "{}")
-        phase = str(payload.get("phase", ""))
-    except Exception:
-        phase = ""
+    payload = _ptt_payload(line, PTT_CONFIRM_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    phase = str(payload.get("phase", ""))
+    debug_log(f"[PTT-IPC] request received id={request_id} action=confirm phase={phase}", "ptt")
     engine = _global_ptt_engine
-    if engine is not None and phase:
-        engine.confirm(phase)
+    if engine is None or not phase:
+        _ptt_ack(request_id, "confirm", ok=False, error="invalid confirm")
+        return True
+    _ptt_ack(request_id, "confirm", ok=True)
+    engine.confirm(phase)
     return True
 
 
 def handle_ptt_mode_stdin_line(line: str) -> bool:
     if not line.startswith(PTT_MODE_IPC_PREFIX):
         return False
-    debug_log("[PTT-IPC] received mode switch", "ptt")
-    import json
-    try:
-        payload = json.loads(line[len(PTT_MODE_IPC_PREFIX):] or "{}")
-        mode = str(payload.get("mode", "wake_word"))
-    except Exception:
-        mode = "wake_word"
+    payload = _ptt_payload(line, PTT_MODE_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    mode = str(payload.get("mode", "wake_word"))
+    debug_log(f"[PTT-IPC] request received id={request_id} action=mode mode={mode}", "ptt")
     engine = _global_ptt_engine
-    if engine is not None:
-        engine.set_mode(mode)
+    if engine is None:
+        _ptt_ack(request_id, "mode", ok=False, error="no PTT engine")
+        return True
+    _ptt_ack(request_id, "mode", ok=True)
+    engine.set_mode(mode)
     return True
 
 

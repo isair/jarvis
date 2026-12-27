@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from enum import Enum
 from typing import Callable, Optional
 
@@ -41,11 +42,11 @@ class PushToTalkController(QObject):
     transcript_ready = pyqtSignal(str)
     error = pyqtSignal(str)
 
-    def __init__(self, config=None, send_command: Optional[Callable[[str], None]] = None,
+    def __init__(self, config=None, send_command: Optional[Callable[..., bool]] = None,
                  play_sound: Optional[Callable[[str], None]] = None, parent=None,
                  global_capture: bool = True):
         super().__init__(parent)
-        self.send_command = send_command or (lambda _cmd: None)
+        self.send_command = send_command or (lambda _cmd, _request_id=None: True)
         self.play_sound = play_sound or (lambda _name: None)
         self.key = "Key.ctrl"
         self.cue_duration_s = 0.18
@@ -57,6 +58,8 @@ class PushToTalkController(QObject):
         self._focus_filter_installed = False
         self._last_press: dict[str, float] = {}
         self._release_timer: Optional[threading.Timer] = None
+        self._ack_timer: Optional[threading.Timer] = None
+        self._awaiting: Optional[tuple[str, str]] = None
         self._shutdown = threading.Event()
 
     @property
@@ -144,7 +147,7 @@ class PushToTalkController(QObject):
         with self._lock:
             self._state = PTTState.IDLE
 
-    def set_send_command(self, send_command: Callable[[str], None]) -> None:
+    def set_send_command(self, send_command: Callable[..., bool]) -> None:
         self.send_command = send_command
 
     def set_play_sound(self, play_sound: Callable[[str], None]) -> None:
@@ -159,7 +162,27 @@ class PushToTalkController(QObject):
             return
         with self._lock:
             self._state = value
+            if self._awaiting is not None:
+                action, _request_id = self._awaiting
+                if action == "press" and value != PTTState.IDLE:
+                    self._awaiting = None
+                    if self._ack_timer is not None:
+                        self._ack_timer.cancel()
+                        self._ack_timer = None
+                elif action == "release" and value == PTTState.IDLE:
+                    self._awaiting = None
+                    if self._ack_timer is not None:
+                        self._ack_timer.cancel()
+                        self._ack_timer = None
         self.state_changed.emit(value.value)
+
+    def apply_ack(self, request_id: str, action: str) -> None:
+        with self._lock:
+            if self._awaiting == (action, request_id):
+                self._awaiting = None
+                if self._ack_timer is not None:
+                    self._ack_timer.cancel()
+                    self._ack_timer = None
 
     def apply_transcript(self, text: str) -> None:
         self.transcript_ready.emit(text)
@@ -205,43 +228,74 @@ class PushToTalkController(QObject):
         if last is not None and (now - last) < _REPEAT_GUARD_S:
             return
         self._last_press[name] = now
+        request_id = uuid.uuid4().hex
         with self._lock:
             if self._state not in (PTTState.IDLE, PTTState.ERROR):
                 debug_log(f"[PTT-KEY] press ignored while state={self._state.value}", "ptt")
                 return
             self._state = PTTState.KEY_HOLD_PENDING
+            self._awaiting = ("press", request_id)
         self.state_changed.emit(PTTState.KEY_HOLD_PENDING.value)
-        debug_log(f"[PTT-KEY] key pressed: {name}; event forwarded", "ptt")
-        self.send_command("press")
-        # The daemon owns the 1s hold and activation sound. Watchdog only
-        # protects against a dead IPC path.
-        self._release_timer = threading.Timer(8.0, self._watchdog)
-        self._release_timer.daemon = True
-        self._release_timer.start()
+        debug_log(f"[PTT-KEY] key pressed: {name}; request id={request_id}", "ptt")
+        sent = self.send_command("press", request_id)
+        if sent is False:
+            with self._lock:
+                self._awaiting = None
+                self._state = PTTState.ERROR
+            self.state_changed.emit(PTTState.ERROR.value)
+            self.error.emit(f"Push-to-Talk daemon unavailable (press id={request_id})")
+            return
+        # The daemon must acknowledge immediately, before any audio/LLM work.
+        self._ack_timer = threading.Timer(3.0, lambda: self._ack_timeout("press", request_id))
+        self._ack_timer.daemon = True
+        self._ack_timer.start()
 
     def _handle_release_canonical(self, name: str) -> None:
         if not self._key_matches(name):
             debug_log(f"[PTT-KEY] ignored release (expected {self.key}): {name}", "ptt")
             return
-        debug_log(f"[PTT-KEY] key released: {name}; event forwarded", "ptt")
+        with self._lock:
+            if (self._state == PTTState.IDLE and
+                    (self._awaiting is None or self._awaiting[0] == "release")):
+                debug_log(f"[PTT-KEY] duplicate release ignored: {name}", "ptt")
+                return
+        request_id = uuid.uuid4().hex
         with self._lock:
             if self._state in (PTTState.KEY_HOLD_PENDING, PTTState.ACTIVATION_SOUND,
                                PTTState.RECORDING, PTTState.TRANSCRIBING,
                                PTTState.PROCESSING, PTTState.SPEAKING):
                 self._state = PTTState.IDLE
+                self._awaiting = ("release", request_id)
         self.state_changed.emit(PTTState.IDLE.value)
-        self.send_command("release")
+        debug_log(f"[PTT-KEY] key released: {name}; request id={request_id}", "ptt")
+        sent = self.send_command("release", request_id)
+        if sent is False:
+            with self._lock:
+                self._awaiting = None
+                self._state = PTTState.ERROR
+            self.state_changed.emit(PTTState.ERROR.value)
+            self.error.emit(f"Push-to-Talk daemon unavailable (release id={request_id})")
+            return
+        self._ack_timer = threading.Timer(3.0, lambda: self._ack_timeout("release", request_id))
+        self._ack_timer.daemon = True
+        self._ack_timer.start()
 
-    def _watchdog(self) -> None:
+    def _ack_timeout(self, action: str, request_id: str) -> None:
         with self._lock:
-            if self._state == PTTState.IDLE:
+            if self._awaiting != (action, request_id):
                 return
+            self._awaiting = None
             self._state = PTTState.ERROR
         self.state_changed.emit(PTTState.ERROR.value)
-        self.error.emit("Push-to-Talk daemon did not respond in time.")
+        self.error.emit(f"Push-to-Talk daemon did not acknowledge {action} id={request_id}")
 
-    def _on_release_timeout(self) -> None:
-        self._watchdog()
+    def _watchdog(self) -> None:
+        # Kept for compatibility; acknowledgement timeouts handle dead IPC.
+        with self._lock:
+            if self._awaiting is None:
+                return
+            action, request_id = self._awaiting
+        self._ack_timeout(action, request_id)
 
 
 def _normalize_key_name(name: str) -> str:

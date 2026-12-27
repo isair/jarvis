@@ -124,6 +124,7 @@ class PushToTalkEngine:
             self._chunks = []
             self._recording_started = False
             self._state = PTTState.KEY_HOLD_PENDING
+        debug_log("[PTT-ENGINE] hold pending", "ptt")
         self._emit("status", {"state": PTTState.KEY_HOLD_PENDING.value})
         self._pause_vosk("ptt", True)
         self._hold_timer = threading.Timer(self.hold_seconds, self._hold_elapsed)
@@ -161,6 +162,7 @@ class PushToTalkEngine:
             if not self._held.is_set() or self._state != PTTState.KEY_HOLD_PENDING:
                 return
             self._state = PTTState.ACTIVATION_SOUND
+        debug_log("[PTT-ENGINE] activation sound state", "ptt")
         self._emit("status", {"state": PTTState.ACTIVATION_SOUND.value})
 
     def confirm(self, phase: str) -> None:
@@ -207,6 +209,7 @@ class PushToTalkEngine:
             self._stream.start()
             with self._lock:
                 self._state = PTTState.RECORDING
+            debug_log("[PTT-ENGINE] recording started", "ptt")
             self._emit("status", {"state": PTTState.RECORDING.value})
         except Exception as exc:
             with self._lock:

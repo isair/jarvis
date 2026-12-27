@@ -1169,6 +1169,7 @@ class LogSignals(QObject):
     ptt_status = pyqtSignal(str)
     ptt_transcript = pyqtSignal(str)
     ptt_error = pyqtSignal(str)
+    ptt_ack = pyqtSignal(str, str)
 
     def dispatch_output(self, line: str) -> None:
         """Separate task protocol frames from user-facing activity lines."""
@@ -1875,6 +1876,7 @@ class JarvisSystemTray:
             self.log_signals.ptt_status.connect(self._on_ptt_daemon_status)
             self.log_signals.ptt_transcript.connect(self._on_ptt_daemon_transcript)
             self.log_signals.ptt_error.connect(self._on_ptt_daemon_error)
+            self.log_signals.ptt_ack.connect(self._ptt_controller.apply_ack)
         except Exception:
             pass
         try:
@@ -2588,9 +2590,9 @@ class JarvisSystemTray:
         except Exception:
             pass
 
-    def _send_ptt_command(self, command: str) -> None:
+    def _send_ptt_command(self, command: str, request_id: str | None = None) -> bool:
         """Forward a PTT key/sound/mode event to the daemon."""
-        debug_log(f"[PTT-IPC] sending {command}", "ptt")
+        debug_log(f"[PTT-IPC] sending {command} id={request_id}", "ptt")
         try:
             from jarvis.daemon import (
                 PTT_PRESS_IPC_PREFIX, PTT_RELEASE_IPC_PREFIX,
@@ -2609,29 +2611,40 @@ class JarvisSystemTray:
                         engine.confirm("deactivation")
                     elif command.startswith("mode:"):
                         engine.set_mode(command.split(":", 1)[1])
-                    return
+                    if request_id:
+                        action = ("press" if command == "press"
+                                  else "release" if command == "release"
+                                  else None)
+                        if action is not None:
+                            try:
+                                self._ptt_controller.apply_ack(request_id, action)
+                            except Exception:
+                                pass
+                    return True
                 debug_log("[PTT-IPC] no in-process PTT engine", "ptt")
-                return
+                return False
             if self.daemon_process is None or self.daemon_process.stdin is None:
                 debug_log("[PTT-IPC] daemon process/stdin not available", "ptt")
-                return
+                return False
             if command == "press":
-                prefix, payload = PTT_PRESS_IPC_PREFIX, ""
+                prefix, payload = PTT_PRESS_IPC_PREFIX, json.dumps({"request_id": request_id})
             elif command == "release":
-                prefix, payload = PTT_RELEASE_IPC_PREFIX, ""
+                prefix, payload = PTT_RELEASE_IPC_PREFIX, json.dumps({"request_id": request_id})
             elif command == "confirm_activation":
-                prefix, payload = PTT_CONFIRM_IPC_PREFIX, '{"phase":"activation"}'
+                prefix, payload = PTT_CONFIRM_IPC_PREFIX, json.dumps({"phase": "activation", "request_id": request_id})
             elif command == "confirm_deactivation":
-                prefix, payload = PTT_CONFIRM_IPC_PREFIX, '{"phase":"deactivation"}'
+                prefix, payload = PTT_CONFIRM_IPC_PREFIX, json.dumps({"phase": "deactivation", "request_id": request_id})
             elif command.startswith("mode:"):
-                prefix, payload = PTT_MODE_IPC_PREFIX, json.dumps({"mode": command.split(":", 1)[1]})
+                prefix, payload = PTT_MODE_IPC_PREFIX, json.dumps({"mode": command.split(":", 1)[1], "request_id": request_id})
             else:
-                return
+                return False
             self.daemon_process.stdin.write(f"{prefix}{payload}\n")
             self.daemon_process.stdin.flush()
-            debug_log(f"[PTT-IPC] forwarded {command} to daemon", "ptt")
+            debug_log(f"[PTT-IPC] forwarded {command} id={request_id} to daemon", "ptt")
+            return True
         except Exception as exc:
-            debug_log(f"[PTT-IPC] send failed for {command}: {exc}", "ptt")
+            debug_log(f"[PTT-IPC] send failed for {command} id={request_id}: {exc}", "ptt")
+            return False
 
     def _apply_speech_mode(self, mode: str) -> None:
         """Apply the saved speech mode to the running daemon immediately."""
@@ -3274,6 +3287,14 @@ class JarvisSystemTray:
                     self.log_signals.ptt_transcript.emit(line)
                 elif line.startswith(PTT_ERROR_IPC_PREFIX):
                     self.log_signals.ptt_error.emit(line)
+                elif line.startswith("__PTT_ACK__:"):
+                    try:
+                        payload = json.loads(line[len("__PTT_ACK__:"):])
+                        self.log_signals.ptt_ack.emit(
+                            str(payload.get("id", "")), str(payload.get("action", ""))
+                        )
+                    except Exception:
+                        pass
                 elif line.startswith(TASK_EVENT_PREFIX):
                     self.log_signals.task_event.emit(line)
                 if _should_emit_as_log(line):
