@@ -500,3 +500,75 @@ def test_ptt_duplicate_release_is_ignored(qapp):
     count = len(commands)
     controller._on_release(FakeKey("ctrl"))
     assert len(commands) == count
+
+
+def test_daemon_creates_and_reuses_single_ptt_engine(qapp, monkeypatch):
+    import jarvis.daemon as daemon_module
+
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", object())
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+    daemon_module._create_ptt_engine(object())
+    engine = daemon_module._global_ptt_engine
+    assert engine is not None
+    daemon_module._create_ptt_engine(object())
+    assert daemon_module._global_ptt_engine is engine
+
+
+def test_daemon_missing_engine_ack_is_false(qapp, monkeypatch, capsys):
+    import jarvis.daemon as daemon_module
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", None)
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+    assert daemon_module.handle_ptt_press_stdin_line(
+        '__PTT_PRESS__:{"request_id":"missing"}'
+    )
+    out = capsys.readouterr().out
+    assert '"ok": false' in out and "no PTT engine" in out
+
+
+def test_daemon_engine_init_failure_is_visible(qapp, monkeypatch):
+    import jarvis.daemon as daemon_module
+
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", object())
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("engine init failed")
+
+    monkeypatch.setattr(daemon_module, "PushToTalkEngine", boom)
+    daemon_module._create_ptt_engine(object())
+    assert daemon_module._global_ptt_engine is None
+
+
+def test_dashboard_shows_no_engine_when_missing(qapp, monkeypatch):
+    from desktop_app.app import JarvisSystemTray
+
+    class Label:
+        text = ""
+        def setText(self, value):
+            self.text = value
+
+    class Dash:
+        def __init__(self):
+            self.ptt_label = Label()
+
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    tray.is_bundled = True
+    tray.dashboard_window = Dash()
+
+    class Manager:
+        @staticmethod
+        def status():
+            return {"vosk_connected": False, "whisper_loaded": False,
+                    "active_engine": "vosk"}
+
+    import jarvis.daemon as daemon_module
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", Manager())
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+    tray._refresh_stt_status()
+    assert tray.dashboard_window.ptt_label.text == "PTT: NO ENGINE"

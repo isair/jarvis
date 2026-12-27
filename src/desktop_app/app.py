@@ -2716,6 +2716,12 @@ class JarvisSystemTray:
             manager = _global_stt_manager
             if manager is None:
                 return
+            if self.is_bundled:
+                from jarvis.daemon import _global_ptt_engine
+                if _global_ptt_engine is None:
+                    if getattr(self, "dashboard_window", None) is not None:
+                        self.dashboard_window.ptt_label.setText("PTT: NO ENGINE")
+                    return
             status = manager.status()
             active_engine = status.get("active_engine", "vosk")
             try:

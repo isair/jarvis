@@ -542,7 +542,7 @@ def handle_ptt_press_stdin_line(line: str) -> bool:
     payload = _ptt_payload(line, PTT_PRESS_IPC_PREFIX)
     request_id = payload.get("request_id")
     debug_log(f"[PTT-IPC] request received id={request_id} action=press", "ptt")
-    engine = _global_ptt_engine
+    engine = _ensure_ptt_engine()
     if engine is None:
         _ptt_ack(request_id, "press", ok=False, error="no PTT engine")
         debug_log("[PTT-IPC] press rejected: no PTT engine", "ptt")
@@ -560,7 +560,7 @@ def handle_ptt_release_stdin_line(line: str) -> bool:
     payload = _ptt_payload(line, PTT_RELEASE_IPC_PREFIX)
     request_id = payload.get("request_id")
     debug_log(f"[PTT-IPC] request received id={request_id} action=release", "ptt")
-    engine = _global_ptt_engine
+    engine = _ensure_ptt_engine()
     if engine is None:
         _ptt_ack(request_id, "release", ok=False, error="no PTT engine")
         return True
@@ -578,7 +578,7 @@ def handle_ptt_confirm_stdin_line(line: str) -> bool:
     request_id = payload.get("request_id")
     phase = str(payload.get("phase", ""))
     debug_log(f"[PTT-IPC] request received id={request_id} action=confirm phase={phase}", "ptt")
-    engine = _global_ptt_engine
+    engine = _ensure_ptt_engine()
     if engine is None or not phase:
         _ptt_ack(request_id, "confirm", ok=False, error="invalid confirm")
         return True
@@ -594,7 +594,7 @@ def handle_ptt_mode_stdin_line(line: str) -> bool:
     request_id = payload.get("request_id")
     mode = str(payload.get("mode", "wake_word"))
     debug_log(f"[PTT-IPC] request received id={request_id} action=mode mode={mode}", "ptt")
-    engine = _global_ptt_engine
+    engine = _ensure_ptt_engine()
     if engine is None:
         _ptt_ack(request_id, "mode", ok=False, error="no PTT engine")
         return True
@@ -619,15 +619,42 @@ def _emit_ptt_event(event_type: str, data) -> None:
 
 
 def _create_ptt_engine(voice_thread) -> None:
+    """Create the single daemon-owned PTT engine.
+
+    Returns None and logs the real reason when initialization is impossible.
+    The engine is stored on the daemon global so stdin handlers, status
+    emissions and shutdown all use the same instance.
+    """
     global _global_ptt_engine
-    if _global_stt_manager is None:
+    if _global_ptt_engine is not None:
         return
-    _global_ptt_engine = PushToTalkEngine(
-        _global_cfg,
-        _global_stt_manager,
-        voice_thread,
-        emit=_emit_ptt_event,
-    )
+    if _global_stt_manager is None:
+        debug_log("[PTT-ENGINE] initialization skipped: STT manager missing", "ptt")
+        return
+    if _global_cfg is None:
+        debug_log("[PTT-ENGINE] initialization skipped: daemon config missing", "ptt")
+        return
+    try:
+        _global_ptt_engine = PushToTalkEngine(
+            _global_cfg,
+            _global_stt_manager,
+            voice_thread,
+            emit=_emit_ptt_event,
+        )
+        debug_log("[PTT-ENGINE] initialized", "ptt")
+    except Exception as exc:
+        _global_ptt_engine = None
+        debug_log(f"[PTT-ENGINE] initialization failed: {type(exc).__name__}: {exc}", "ptt")
+
+
+def _ensure_ptt_engine() -> Optional[PushToTalkEngine]:
+    """Lazy safety net: create the engine if startup initialization did not."""
+    if _global_ptt_engine is not None:
+        return _global_ptt_engine
+    if _global_stt_manager is None or _global_cfg is None:
+        return None
+    _create_ptt_engine(getattr(globals().get("_global_voice_listener", None), None))
+    return _global_ptt_engine
 
 
 def handle_chat_query_stdin_line(line: str) -> bool:
@@ -1231,6 +1258,10 @@ def _run_daemon(smoke_test: bool = False) -> None:
     voice_thread.start()
     _global_voice_listener = voice_thread
     _create_ptt_engine(voice_thread)
+    if _global_ptt_engine is None:
+        print("  ⚠️ PTT engine unavailable; PTT requests will be rejected", flush=True)
+    else:
+        print("  🟢 PTT engine ready", flush=True)
 
     # Initialize dictation engine (hold-to-dictate). In exclusive PTT mode
     # dictation must not open a competing microphone stream or hotkey.
