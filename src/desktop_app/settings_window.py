@@ -838,6 +838,15 @@ class SettingsWindow(QDialog):
         ptt_layout.setContentsMargins(0, 0, 0, 0)
         ptt_layout.setSpacing(8)
 
+        global_capture = QCheckBox("Global key capture (X11 / supported Wayland)")
+        global_capture.setChecked(bool(self._merged.get("push_to_talk_global_capture", True)))
+        global_capture.setToolTip(
+            "Disable this on Wayland sessions where global keyboard hooks are "
+            "restricted; Push-to-Talk then works while Jarvis is focused."
+        )
+        self._voice_widgets["global_capture"] = global_capture
+        ptt_layout.addWidget(global_capture)
+
         whisper_label = QLabel("Whisper: checking...")
         whisper_label.setWordWrap(True)
         self._voice_widgets["whisper_label"] = whisper_label
@@ -977,6 +986,9 @@ class SettingsWindow(QDialog):
         return {
             "voice_control_mode": self._voice_widgets["mode"].currentData(),
             "push_to_talk_key": str(self._merged.get("push_to_talk_key", "Key.ctrl_r")),
+            "push_to_talk_global_capture": bool(
+                self._voice_widgets["global_capture"].isChecked()
+            ),
         }
 
     def _apply_voice_values(self, values: Dict[str, Any]) -> None:

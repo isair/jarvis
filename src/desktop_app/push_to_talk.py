@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QEvent, pyqtSignal
+from PyQt6.QtWidgets import QApplication
 
 
 class PTTState(str, Enum):
@@ -40,6 +41,26 @@ class PTTConfig:
     key: str = "Key.ctrl_r"
     cue_duration_s: float = 0.18
     sample_rate: int = 16000
+
+
+def _normalize_key_name(name: str) -> str:
+    """Collapse modifier side variants so Qt and pynput agree."""
+    raw = str(name)
+    if raw.startswith("ctrl"):
+        return "ctrl"
+    if raw.startswith("alt"):
+        return "alt"
+    if raw.startswith("shift"):
+        return "shift"
+    if raw.startswith("meta"):
+        return "meta"
+    return raw
+
+
+class _FakeKey:
+    def __init__(self, name: str):
+        self.name = name
+        self.char = None
 
 
 class PushToTalkController(QObject):
@@ -72,6 +93,9 @@ class PushToTalkController(QObject):
         self._model_key: Optional[str] = None
         self._shutdown = threading.Event()
         self._pynput_available = True
+        self._global_available = False
+        self._app = None
+        self._focus_filter_installed = False
 
     # -- public API ---------------------------------------------------------
 
@@ -85,18 +109,75 @@ class PushToTalkController(QObject):
         self._config.cue_duration_s = max(0.02, float(cue_duration_s))
 
     def start(self) -> None:
-        """Start the global key listener (idempotent)."""
-        if self._key_listener is not None:
+        """Start global key capture, or the focused-window Qt fallback."""
+        if self._key_listener is not None or self._focus_filter_installed:
             return
         try:
-            from pynput import keyboard
-        except Exception as exc:
-            self.error.emit(f"Global key monitoring unavailable: {exc}")
+            from jarvis.config import load_settings
+            cfg = load_settings()
+            use_global = bool(getattr(cfg, "push_to_talk_global_capture", True))
+        except Exception:
+            use_global = True
+        if use_global:
+            try:
+                from pynput import keyboard
+                self._key_listener = keyboard.Listener(
+                    on_press=self._on_press, on_release=self._on_release
+                )
+                self._key_listener.start()
+                self._global_available = True
+                return
+            except Exception as exc:
+                self.error.emit(f"Global key monitoring unavailable: {exc}")
+        # Supported fallback: work while Jarvis is focused (required on
+        # Wayland sessions where global keyboard APIs are restricted).
+        self._install_focus_filter()
+
+    def _install_focus_filter(self) -> None:
+        app = QApplication.instance()
+        if app is None or self._focus_filter_installed:
             return
-        self._key_listener = keyboard.Listener(
-            on_press=self._on_press, on_release=self._on_release
-        )
-        self._key_listener.start()
+        self._app = app
+        app.installEventFilter(self)
+        self._focus_filter_installed = True
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.KeyPress:
+            if event.isAutoRepeat():
+                return False
+            name = self._qt_key_to_canonical(event.key())
+            if name == self._config.key:
+                self._on_press(_FakeKey(name))
+            return False
+        if event.type() == QEvent.Type.KeyRelease:
+            name = self._qt_key_to_canonical(event.key())
+            if name == self._config.key:
+                self._on_release(_FakeKey(name))
+            return False
+        return False
+
+    @staticmethod
+    def _qt_key_to_canonical(key) -> str:
+        from PyQt6.QtCore import Qt
+        mapping = {
+            Qt.Key.Key_Space: "char: ",
+            Qt.Key.Key_Return: "char:\n",
+            Qt.Key.Key_Enter: "char:\r",
+            Qt.Key.Key_Tab: "char:\t",
+            Qt.Key.Key_Backspace: "char:\b",
+            Qt.Key.Key_Escape: "Key.escape",
+            Qt.Key.Key_Control: "Key.ctrl",
+            Qt.Key.Key_Alt: "Key.alt",
+            Qt.Key.Key_Shift: "Key.shift",
+            Qt.Key.Key_Meta: "Key.meta",
+        }
+        if key in mapping:
+            return mapping[key]
+        if Qt.Key.Key_A <= key <= Qt.Key.Key_Z:
+            return f"char:{chr(ord('a') + (key - Qt.Key.Key_A))}"
+        if Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
+            return f"char:{str(key - Qt.Key.Key_0)}"
+        return f"Key.{int(key)}"
 
     def shutdown(self) -> None:
         self._shutdown.set()
@@ -110,6 +191,12 @@ class PushToTalkController(QObject):
             except Exception:
                 pass
             self._key_listener = None
+        if self._focus_filter_installed and self._app is not None:
+            try:
+                self._app.removeEventFilter(self)
+            except Exception:
+                pass
+            self._focus_filter_installed = False
         self._set_state(PTTState.IDLE)
 
     def set_play_sound(self, play_sound: Callable[[str], None]) -> None:
@@ -126,21 +213,27 @@ class PushToTalkController(QObject):
         name = getattr(key, "name", None)
         char = getattr(key, "char", None)
         if name is not None and char is None:
-            return f"Key.{name}"
+            return f"Key.{_normalize_key_name(name)}"
         if char is not None:
             return f"char:{char}"
         return str(key)
 
+    def _key_matches_config(self, canonical_name: str) -> bool:
+        configured = self._config.key
+        if configured.startswith("Key."):
+            configured = "Key." + _normalize_key_name(configured[4:])
+        return canonical_name == configured
+
     def _on_press(self, key) -> None:
         name = self._canonical(key)
+        if not self._key_matches_config(name):
+            return
         now = time.monotonic()
         last = self._last_press_time.get(name)
         # Ignore OS key-repeat; a genuine new press is always accepted.
         if last is not None and (now - last) < _REPEAT_GUARD_S:
             return
         self._last_press_time[name] = now
-        if name != self._config.key:
-            return
         with self._state_lock:
             if self._state not in (PTTState.IDLE, PTTState.ERROR):
                 return
@@ -156,7 +249,7 @@ class PushToTalkController(QObject):
 
     def _on_release(self, key) -> None:
         name = self._canonical(key)
-        if name != self._config.key:
+        if not self._key_matches_config(name):
             return
         self._release_event.set()
         with self._state_lock:
@@ -329,7 +422,7 @@ def key_matches(stored: str, pressed) -> bool:
     name = getattr(pressed, "name", None)
     char = getattr(pressed, "char", None)
     if name is not None and char is None:
-        current = f"Key.{name}"
+        current = f"Key.{_normalize_key_name(name)}"
     elif char is not None:
         current = f"char:{char}"
     else:
