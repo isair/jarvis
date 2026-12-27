@@ -431,6 +431,77 @@ def _classify_system_stat(text: str) -> Optional[DeterministicRoute]:
     return None
 
 
+def _classify_system_info(normalised: str) -> Optional[DeterministicRoute]:
+    """Route detailed read-only system questions to getSystemInfo."""
+    if not normalised:
+        return None
+
+    if re.search(
+        r"\b(?:systeminfo|system info|system details|systeminformation)\b",
+        normalised,
+    ) or re.search(
+        r"(?:wie sieht|alles über|informationen über) (?:mein )?(?:pc|system|computer)",
+        normalised,
+    ):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "all"})
+
+    if (re.search(
+        r"\b(?:cpu|prozessor)\b.{0,60}\b(?:modell|modellname|name|typ|typbezeichnung|takt|clock|speed)\b"
+        r"|\b(?:modell|name|typ) (?:des )?(?:cpu|prozessor)\b"
+        r"|\b(?:welcher|name von|modell von) (?:der )?(?:cpu|prozessor)\b",
+        normalised,
+    ) or "cpu-modell" in normalised):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "cpu"})
+
+    if re.search(r"\b(?:gpu|grafikkarte|grafik)\b", normalised):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "gpu"})
+
+    if re.search(
+        r"\b(?:uptime|betriebszeit|seit wann (?:läuft|laeuft) der (?:rechner|computer)|"
+        r"wie lange läuft der (?:rechner|computer))\b",
+        normalised,
+    ):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "system"})
+
+    if re.search(r"\b(?:akku|batterie|battery)\b", normalised):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "system"})
+
+    if re.search(
+        r"\b(?:betriebssystem|distro|distribution|kernel|kde|plasma|desktop|"
+        r"operating system|os version|welches system)\b",
+        normalised,
+    ):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "system"})
+
+    if re.search(r"\b(?:dienste|services?|systemd)\b", normalised):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "services"})
+
+    if (re.search(
+        r"\b(?:installierte? (?:programme|apps?|anwendungen)|"
+        r"(?:programme|apps?|anwendungen)\b[^.]{0,40}\binstalliert\b|"
+        r"programme,? die installiert|"
+        r"\b(?:apps?|programs?|applications?)\b[^.]{0,40}\binstalled\b|"
+        r"installed programs?|installed apps)\b",
+        normalised,
+    ) and not re.search(r"\b(?:laufen|läuft|laeuft|running|prozesse|processes)\b", normalised)):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "apps"})
+
+    if (re.search(
+        r"\b(?:datenträger|datentraeger|partitions?|laufwerke|disks?|volumes?)\b",
+        normalised,
+    ) and not re.search(r"\b(?:frei|platz|speicherplatz|usage|free)\b", normalised)):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "disks"})
+
+    if re.search(
+        r"\b(?:netzwerk|network|ip[ -]?adresse|bandbreite|throughput|"
+        r"netzwerkkarte|wlan|ethernet)\b",
+        normalised,
+    ):
+        return DeterministicRoute(tool="getSystemInfo", args={"metric": "network"})
+
+    return None
+
+
 _KNOWLEDGE_QUESTION_RE = re.compile(
     r"^(?:was|wer|wann|wo|warum|wie)\b"
     r"|(?:\bwas ist (?:die|der|das|eine|ein)\b|\bwer (?:hat|schrieb|machte|ist)\b"
@@ -522,6 +593,10 @@ def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRou
         if tool == "getSystemStats":
             return DeterministicRoute(tool=tool, args=dict(args))
         return DeterministicRoute(tool=tool, args=dict(args))
+
+    system_info = _classify_system_info(normalised)
+    if system_info is not None:
+        return system_info
 
     # Bare metric names and common one-word system questions.
     bare = {

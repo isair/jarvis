@@ -27,6 +27,7 @@ from .builtin.system_tools import (
     SetVolumeTool,
     SetLightTool,
 )
+from .builtin.system_info import SystemInfoTool
 from .builtin.timer import TimerTool
 from .builtin.stop import StopTool
 from .builtin.tool_search import ToolSearchTool
@@ -53,6 +54,7 @@ BUILTIN_TOOLS = {
     "getWeather": WeatherTool(),
     "getTime": TimeTool(),
     "getSystemStats": SystemStatsTool(),
+    "getSystemInfo": SystemInfoTool(),
     "launchApp": LaunchAppTool(),
     "setVolume": SetVolumeTool(),
     "setLight": SetLightTool(),
