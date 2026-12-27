@@ -65,6 +65,12 @@ class _Server:
                         self._json(200, {"choices": [{
                             "message": {"content": "ok"},
                         }]})
+                elif mode == "empty":
+                    self._json(200, {"choices": [{"message": {"content": ""}}]})
+                elif mode == "plain_400":
+                    self._json(400, {"error": {"message": (
+                        f"tool calling not enabled for key {API_KEY}"
+                    ), "type": "invalid_request_error"}})
                 elif mode == "nonjson_400":
                     payload = f"{PRIVATE_MARKER} server detail".encode()
                     self.send_response(400)
@@ -284,3 +290,128 @@ def test_silent_english_reply_is_translated_to_german(
         )
     assert reply == "Das ist ein Kurzschluss."
     render.assert_called_once()
+
+def test_normal_text_request_is_minimal(llm_server):
+    llm_server.mode = "ok"
+    backend = _backend(llm_server)
+    result = backend.chat(
+        "test-model",
+        [{"role": "user", "content": "Hallo"}],
+        timeout_sec=5,
+    )
+    assert result is not None
+    assert result["message"]["content"] == "ok"
+    assert len(llm_server.requests) == 1
+    assert set(llm_server.requests[0]) == {"model", "messages", "stream"}
+
+
+def test_unsupported_options_are_not_sent(llm_server):
+    llm_server.mode = "ok"
+    backend = _backend(llm_server)
+    result = backend.chat(
+        "test-model",
+        [{"role": "user", "content": "Hallo"}],
+        timeout_sec=5,
+        extra_options={
+            "num_ctx": 4096,
+            "num_predict": 16,
+            "keep_alive": "30m",
+            "think": True,
+            "tool_choice": "auto",
+            "temperature": 0.0,
+        },
+    )
+    assert result is not None
+    payload = llm_server.requests[0]
+    assert "num_ctx" not in payload
+    assert "num_predict" not in payload
+    assert "keep_alive" not in payload
+    assert "think" not in payload
+    assert "tool_choice" not in payload
+    assert payload["temperature"] == 0.0
+
+
+def test_400_without_tools_or_schema_does_not_retry_or_fabricate(
+    llm_server, capsys
+):
+    llm_server.mode = "plain_400"
+    backend = _backend(llm_server)
+    result = backend.chat(
+        "test-model",
+        [{"role": "user", "content": "Hallo"}],
+        timeout_sec=5,
+    )
+    assert result is None
+    assert len(llm_server.requests) == 1
+    out = capsys.readouterr().out
+    assert "HTTP 400" in out
+    assert "tool calling not enabled" in out
+    assert API_KEY not in out
+    assert PRIVATE_MARKER not in out
+
+
+def test_structured_output_400_marks_capability_and_omits_it_later(
+    llm_server, capsys
+):
+    llm_server.mode = "response_format_400"
+    backend = _backend(llm_server)
+    first = backend.chat(
+        "test-model",
+        [{"role": "user", "content": "Hallo"}],
+        timeout_sec=5,
+        extra_options={"response_schema": {"type": "object"}},
+        tools=None,
+    )
+    assert first is not None
+    assert first["message"]["content"] == "Das ist eine Antwort."
+    assert len(llm_server.requests) == 2
+    assert "response_format" not in llm_server.requests[1]
+
+    second = backend.chat(
+        "test-model",
+        [{"role": "user", "content": "Nochmal"}],
+        timeout_sec=5,
+        extra_options={"response_schema": {"type": "object"}},
+        tools=None,
+    )
+    assert second is not None
+    assert len(llm_server.requests) == 3
+    assert "response_format" not in llm_server.requests[2]
+
+
+def test_native_tools_400_marks_capability_and_next_request_omits_tools(
+    llm_server, capsys
+):
+    llm_server.mode = "tools_400"
+    backend = _backend(llm_server)
+    with pytest.raises(ToolsNotSupportedError):
+        backend.chat(
+            "test-model",
+            [{"role": "user", "content": "Hallo"}],
+            timeout_sec=5,
+            tools=[{"type": "function", "function": {"name": "ping", "parameters": {}}}],
+        )
+    assert len(llm_server.requests) == 1
+    assert "tools" in llm_server.requests[0]
+
+    result = backend.chat(
+        "test-model",
+        [{"role": "user", "content": "Hallo"}],
+        timeout_sec=5,
+        tools=[{"type": "function", "function": {"name": "ping", "parameters": {}}}],
+    )
+    assert result is not None
+    assert result["message"]["content"] == "ok"
+    assert len(llm_server.requests) == 2
+    assert "tools" not in llm_server.requests[1]
+
+
+def test_empty_response_returns_none_instead_of_fabricating(llm_server, capsys):
+    llm_server.mode = "empty"
+    backend = _backend(llm_server)
+    result = backend.chat(
+        "test-model",
+        [{"role": "user", "content": "Hallo"}],
+        timeout_sec=5,
+    )
+    assert result is None

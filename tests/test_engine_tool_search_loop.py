@@ -21,6 +21,10 @@ def isolate_reply_loop(monkeypatch):
     from jarvis.reply import engine
 
     monkeypatch.setattr(engine, 'plan_query', lambda **kwargs: [])
+    monkeypatch.setattr(
+        "jarvis.listening.intent_router.route_deterministic",
+        lambda *a, **k: None,
+    )
     attempts = []
 
     def reject_connection(sock, address):
@@ -206,12 +210,18 @@ def test_initial_allowlist_always_includes_toolsearchtool(
 
         with patch.object(
             engine_mod, "generate_tools_json_schema", side_effect=spy_schema
+        ), patch.object(
+            engine_mod, "plan_query",
+            return_value=["getWeather", "Reply to the user."],
+        ), patch.object(
+            engine_mod, "run_tool_with_retries",
+            return_value=ToolExecutionResult(True, "Sun"),
         ):
             engine_mod.run_reply_engine(
                 db=db,
                 cfg=mock_config,
                 tts=None,
-                text="hi",
+                text="Plan a trip to Lisbon.",
                 dialogue_memory=dialogue_memory,
             )
 
@@ -225,6 +235,34 @@ def test_initial_allowlist_always_includes_toolsearchtool(
     assert any("toolSearchTool" in al for al in captured_allow_lists), (
         f"toolSearchTool missing from any allow-list: {captured_allow_lists}"
     )
+
+
+def test_reply_only_smalltalk_exposes_no_tools(
+    mock_config, db, dialogue_memory
+):
+    """Pure small talk intentionally exposes no tools and makes no LLM call."""
+    from jarvis.reply import engine as engine_mod
+
+    chat_calls = []
+
+    def fake_chat(**kwargs):
+        chat_calls.append(kwargs)
+        return {"message": {"content": "should not be used"}}
+
+    # The early small-talk path returns before tool/schema generation; use a
+    # direct spy on the chat helper to prove no model/tool turn happened.
+    with patch.object(engine_mod, "chat_with_messages", side_effect=fake_chat):
+        reply = engine_mod.run_reply_engine(
+            db=db,
+            cfg=mock_config,
+            tts=None,
+            text="Hallo! Wie geht's dir?",
+            dialogue_memory=dialogue_memory,
+        )
+
+    assert chat_calls == []
+    assert "Hallo" in reply
+    assert "mir geht es gut" in reply
 
 
 def test_schema_regenerated_after_toolsearchtool_merge(

@@ -110,10 +110,10 @@ def test_failed_planned_tool_does_not_allow_hallucinated_answer(
 ):
     fabricated = "Es ist 15:40 Uhr."
     reply, _, tool_calls = _run(
-        "Was ist der aktuelle Stand?",
+        "Wie wird es morgen?",
         iter([{"message": {"content": fabricated}}] * 6),
-        plan=["getTime"],
-        tools=["getTime", "stop"],
+        plan=["getWeather"],
+        tools=["getWeather", "stop"],
         tool_result=ToolExecutionResult(
             success=False,
             reply_text="Weather unavailable",
@@ -123,7 +123,7 @@ def test_failed_planned_tool_does_not_allow_hallucinated_answer(
         dialogue_memory=dialogue_memory,
         mock_config=mock_config,
     )
-    assert tool_calls and tool_calls[0][0] == "getTime"
+    assert tool_calls and tool_calls[0][0] == "getWeather"
     assert reply != fabricated
     assert "nicht ausführen" in reply
 
@@ -132,37 +132,37 @@ def test_repeated_planned_tool_is_blocked_before_second_execution(
     mock_config, db, dialogue_memory
 ):
     reply, _, tool_calls = _run(
-        "Was ist die Zeit?",
+        "Wie wird es morgen?",
         [
-            {"message": {"content": "", "tool_calls": [_tool_call("getTime")]}},
+            {"message": {"content": "", "tool_calls": [_tool_call("getWeather")]}},
             {"message": {"content": "Es ist 15:40 Uhr."}},
         ],
-        plan=["getTime"],
-        tools=["getTime", "stop"],
+        plan=["getWeather"],
+        tools=["getWeather", "stop"],
         db=db,
         dialogue_memory=dialogue_memory,
         mock_config=mock_config,
     )
     assert reply == "Es ist 15:40 Uhr."
     assert len(tool_calls) == 1
-    assert tool_calls[0][0] == "getTime"
+    assert tool_calls[0][0] == "getWeather"
 
 
 def test_tool_query_gets_second_turn_with_configured_max_turns_one(
     mock_config, db, dialogue_memory
 ):
     reply, _, tool_calls = _run(
-        "Was ist die Zeit?",
+        "Wie wird es morgen?",
         [{"message": {"content": "Es ist 15:40 Uhr."}}],
-        plan=["getTime"],
-        tools=["getTime", "stop"],
+        plan=["getWeather"],
+        tools=["getWeather", "stop"],
         max_turns=1,
         db=db,
         dialogue_memory=dialogue_memory,
         mock_config=mock_config,
     )
     assert reply == "Es ist 15:40 Uhr."
-    assert tool_calls and tool_calls[0][0] == "getTime"
+    assert tool_calls and tool_calls[0][0] == "getWeather"
 
 
 def test_reply_only_turn_does_not_send_a_tool_schema(

@@ -285,3 +285,301 @@ def test_set_volume_get_set_and_missing_backend(monkeypatch):
     missing = tool.run({"action": "get"}, _ctx("de"))
     assert missing.success is False
     assert "Lautstärkesteuerung" in missing.error_message
+
+@pytest.mark.parametrize("text", [
+    "Wer bist du?",
+    "Wie heißt du?",
+    "Wie ist dein Name?",
+    "Bist du Jarvis?",
+])
+def test_identity_fast_path_always_says_jarvis(text):
+    route = route_deterministic(text)
+    assert route is not None
+    assert route.tool is None
+    assert route.reply == "Ich bin Jarvis."
+
+
+@pytest.mark.parametrize("text", [
+    "wenn du", "wenn", "und", "denk mal", "", "was", "wie",
+])
+def test_incomplete_input_is_detected(text):
+    from jarvis.listening.intent_router import is_incomplete_input
+    assert is_incomplete_input(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "RAM", "CPU", "Uhr", "Wetter", "Wie spät ist es?",
+    "Wer bist du?", "Wie ist dein Name?", "ja", "nein", "danke",
+])
+def test_complete_short_input_is_not_incomplete(text):
+    from jarvis.listening.intent_router import is_incomplete_input
+    assert is_incomplete_input(text) is False
+
+
+def test_reply_only_explanations_skip_tools_and_planner():
+    from jarvis.reply import engine as engine_module
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("reply-only request must not select tools/plan/memory")
+
+    with patch.object(engine_module, "select_tools", side_effect=forbidden), \
+         patch.object(engine_module, "plan_query", side_effect=forbidden), \
+         patch.object(engine_module, "extract_search_params_for_memory", side_effect=forbidden), \
+         patch.object(engine_module, "chat_with_messages", return_value={"message": {"content": "Erklärung."}}):
+        reply = engine_module.run_reply_engine(
+            db=None,
+            cfg=SimpleNamespace(**get_default_config()),
+            tts=None,
+            text="Erkläre mir die Quantenmechanik",
+            dialogue_memory=None,
+            language="de",
+        )
+    assert reply == "Erklärung."
+
+
+def test_incomplete_input_gets_clarification_without_llm_or_tools():
+    from jarvis.reply import engine as engine_module
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("incomplete input must not call the LLM, tools or planner")
+
+    with patch.object(engine_module, "select_tools", side_effect=forbidden), \
+         patch.object(engine_module, "plan_query", side_effect=forbidden), \
+         patch.object(engine_module, "extract_search_params_for_memory", side_effect=forbidden), \
+         patch.object(engine_module, "chat_with_messages", side_effect=forbidden):
+        reply = engine_module.run_reply_engine(
+            db=None,
+            cfg=SimpleNamespace(),
+            tts=None,
+            text="wenn du",
+            dialogue_memory=None,
+            language="de",
+        )
+    assert "präzisieren" in reply or "clarify" in reply
+
+
+def test_greeting_bypasses_planner_memory_and_llm():
+    from jarvis.reply import engine as engine_module
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("greeting must not call tools, planner, memory or the LLM")
+
+    with patch.object(engine_module, "select_tools", side_effect=forbidden), \
+         patch.object(engine_module, "plan_query", side_effect=forbidden), \
+         patch.object(engine_module, "extract_search_params_for_memory", side_effect=forbidden), \
+         patch.object(engine_module, "chat_with_messages", side_effect=forbidden):
+        reply = engine_module.run_reply_engine(
+            db=None,
+            cfg=SimpleNamespace(),
+            tts=None,
+            text="Hallo",
+            dialogue_memory=None,
+            language="de",
+        )
+    assert "Hallo" in reply
+
+
+def test_single_word_system_metric_routes_without_llm(monkeypatch):
+    from jarvis.reply import engine as engine_module
+
+    calls = []
+
+    def fake_tool(**kwargs):
+        calls.append(kwargs)
+        return ToolExecutionResult(success=True, reply_text="RAM: 42,0% belegt.")
+
+    def forbidden_llm(*args, **kwargs):
+        raise AssertionError("system metric must not call LM Studio")
+
+    monkeypatch.setattr("jarvis.tools.registry.run_tool_with_retries", fake_tool)
+    monkeypatch.setattr(engine_module, "chat_with_messages", forbidden_llm)
+
+    reply = engine_module.run_reply_engine(
+        db=None,
+        cfg=SimpleNamespace(),
+        tts=None,
+        text="RAM",
+        dialogue_memory=None,
+        language="de",
+    )
+    assert reply == "RAM: 42,0% belegt."
+    assert len(calls) == 1
+    assert calls[0]["tool_name"] == "getSystemStats"
+    assert calls[0]["tool_args"] == {"metric": "ram"}
+
+def _fake_disk_usage(total, used, free, percent):
+    # Deliberately no mount_point: the old code read that attribute and failed.
+    return SimpleNamespace(total=total, used=used, free=free, percent=percent)
+
+
+def test_disk_tool_uses_real_mountpoints_and_dedupes(monkeypatch):
+    import psutil
+    from jarvis.tools.builtin.system_tools import SystemStatsTool
+
+    partitions = [
+        SimpleNamespace(device="/dev/sda1", mountpoint="/", fstype="ext4"),
+        SimpleNamespace(device="/dev/sda1", mountpoint="/", fstype="ext4"),
+        SimpleNamespace(device="/dev/sda1", mountpoint="/boot", fstype="ext4"),
+        SimpleNamespace(device="/dev/sda2", mountpoint="/home", fstype="ext4"),
+        SimpleNamespace(device="/dev/sda3", mountpoint="/tmp", fstype="tmpfs"),
+        SimpleNamespace(device="/dev/zram0", mountpoint="/dev/zram0", fstype="zram"),
+    ]
+    usages = {
+        "/": _fake_disk_usage(100 * 1024**3, 40 * 1024**3, 60 * 1024**3, 40.0),
+        "/boot": _fake_disk_usage(10 * 1024**3, 2 * 1024**3, 8 * 1024**3, 20.0),
+        "/home": _fake_disk_usage(50 * 1024**3, 10 * 1024**3, 40 * 1024**3, 20.0),
+    }
+    monkeypatch.setattr(psutil, "disk_partitions", lambda all=False: partitions)
+    monkeypatch.setattr(psutil, "disk_usage", lambda mount: usages[mount])
+
+    result = SystemStatsTool().run({"metric": "disk"}, _ctx("de"))
+    assert result.success is True
+    assert "auf /:" in result.reply_text
+    assert "40,0%" in result.reply_text
+    assert "40,0 von 100,0 GB belegt" in result.reply_text
+    assert "60,0 GB frei" in result.reply_text
+    assert "mount_point" not in result.reply_text
+
+
+def test_disk_tool_falls_back_when_root_is_inaccessible(monkeypatch):
+    import psutil
+    from jarvis.tools.builtin.system_tools import SystemStatsTool
+
+    partitions = [
+        SimpleNamespace(device="/dev/sda1", mountpoint="/", fstype="ext4"),
+        SimpleNamespace(device="/dev/sda1", mountpoint="/boot", fstype="ext4"),
+    ]
+
+    def fake_usage(mount):
+        if mount == "/":
+            raise PermissionError("permission denied")
+        return _fake_disk_usage(10_000_000_000, 2_000_000_000, 8_000_000_000, 20.0)
+
+    monkeypatch.setattr(psutil, "disk_partitions", lambda all=False: partitions)
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage)
+
+    result = SystemStatsTool().run({"metric": "disk"}, _ctx("de"))
+    assert result.success is True
+    assert "auf /boot:" in result.reply_text
+
+
+def test_disk_tool_reports_error_when_no_mount_is_readable(monkeypatch):
+    import psutil
+    from jarvis.tools.builtin.system_tools import SystemStatsTool
+
+    monkeypatch.setattr(
+        psutil, "disk_partitions",
+        lambda all=False: [SimpleNamespace(device="/dev/sda1", mountpoint="/", fstype="ext4")],
+    )
+
+    def fake_usage(_mount):
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage)
+    result = SystemStatsTool().run({"metric": "disk"}, _ctx("de"))
+    assert result.success is False
+    assert "nicht verfügbar" in result.error_message
+
+def test_chat_payload_uses_text_protocol_for_small_models():
+    from jarvis.reply import engine as engine_module
+
+    schema = [{"type": "function", "function": {"name": "getTime", "parameters": {}}}]
+    tools, extra = engine_module._chat_tool_payload(
+        True, schema, {"getTime": {"type": "object"}}, 4,
+    )
+    assert tools is None
+    assert extra is None
+
+
+def test_chat_payload_keeps_native_protocol_for_large_models():
+    from jarvis.reply import engine as engine_module
+
+    schema = [{"type": "function", "function": {"name": "getTime", "parameters": {}}}]
+    tools, extra = engine_module._chat_tool_payload(
+        False, schema, {"getTime": {"type": "object"}}, 4,
+    )
+    assert tools == schema
+    assert extra is not None and "response_schema" in extra
+
+def test_persona_stays_jarvis_when_wake_word_is_changed():
+    from jarvis.reply import engine as engine_module
+
+    cfg = SimpleNamespace(**get_default_config())
+    cfg.wake_word = "hallo"
+    captured = []
+
+    def fake_chat(**kwargs):
+        captured.extend(kwargs.get("messages") or [])
+        return {"message": {"content": "Antwort."}}
+
+    with patch.object(engine_module, "chat_with_messages", side_effect=fake_chat), \
+         patch.object(engine_module, "plan_query", return_value=["Reply to the user."]), \
+         patch.object(engine_module, "select_tools", return_value=[]), \
+         patch.object(engine_module, "extract_search_params_for_memory",
+                      return_value={"keywords": []}):
+        reply = engine_module.run_reply_engine(
+            db=None,
+            cfg=cfg,
+            tts=None,
+            text="Erkläre mir die Quantenmechanik",
+            dialogue_memory=None,
+            language="de",
+        )
+    assert reply == "Antwort."
+    system_messages = [m.get("content", "") for m in captured if m.get("role") == "system"]
+    assert any("named Jarvis" in content for content in system_messages)
+    assert not any("named Hallo" in content for content in system_messages)
+
+
+def test_identity_with_custom_wake_word_says_jarvis():
+    from jarvis.reply import engine as engine_module
+
+    cfg = SimpleNamespace(**get_default_config())
+    cfg.wake_word = "hallo"
+    reply = engine_module.run_reply_engine(
+        db=None,
+        cfg=cfg,
+        tts=None,
+        text="Wie heißt du?",
+        dialogue_memory=None,
+        language="de",
+    )
+    assert reply == "Ich bin Jarvis."
+
+def test_system_stats_all_includes_ram_cpu_and_disk(monkeypatch):
+    import psutil
+    from jarvis.tools.builtin.system_tools import SystemStatsTool
+
+    # Keep the disk portion deterministic while still exercising the real
+    # RAM/CPU reads on this machine.
+    monkeypatch.setattr(
+        psutil, "disk_partitions",
+        lambda all=False: [SimpleNamespace(
+            device="/dev/sda1", mountpoint="/", fstype="ext4",
+        )],
+    )
+    monkeypatch.setattr(
+        psutil, "disk_usage",
+        lambda mount: _fake_disk_usage(
+            100 * 1024**3, 40 * 1024**3, 60 * 1024**3, 40.0,
+        ),
+    )
+
+    result = SystemStatsTool().run({"metric": "all"}, _ctx("de"))
+    assert result.success is True
+    assert "RAM" in result.reply_text
+    assert "CPU" in result.reply_text
+    assert "Platten auf /:" in result.reply_text
+    assert "40,0%" in result.reply_text
+
+def test_startup_does_not_claim_a_model_warmup(capsys):
+    import inspect
+
+    from jarvis.listening import listener as listener_mod
+
+    source = inspect.getsource(listener_mod.VoiceListener._run)
+    assert "Warming up models" not in source
+    listener_mod.VoiceListener._report_llm_warmup(listener_mod.VoiceListener.__new__(listener_mod.VoiceListener))
+    captured = capsys.readouterr().out
+    assert "LLM warmup disabled" in captured
+    assert "Warming up models" not in captured

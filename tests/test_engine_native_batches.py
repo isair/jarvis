@@ -6,6 +6,21 @@ import pytest
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _disable_deterministic_hints(monkeypatch):
+    # These tests exercise planner/router/execution logic. The deterministic
+    # weather/time/web hints have their own tests and must not bypass them.
+    from jarvis.reply import engine as engine_mod
+    monkeypatch.setattr(engine_mod, "suggest_tool", lambda *a, **k: None)
+    monkeypatch.setattr(engine_mod, "suggest_web_search", lambda *a, **k: None)
+    # These tests exercise the planner/router/execution loop, not the
+    # deterministic fast path; keep weather-like text out of that path.
+    monkeypatch.setattr(
+        "jarvis.listening.intent_router.route_deterministic",
+        lambda *a, **k: None,
+    )
+
 pytestmark = pytest.mark.unit
 
 
