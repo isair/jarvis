@@ -15,20 +15,20 @@ from dotenv import load_dotenv
 # Other modules should import from here rather than defining their own lists.
 
 # Exactly one chat model. LM Studio is the only chat provider and
-# gemma-3-270m-it is the only model Jarvis may load for chat.
+# qwen3-0.6b is the only model Jarvis may load for chat.
 # There is intentionally no fast/intent/router model and no fallback model.
 SUPPORTED_CHAT_MODELS: Dict[str, Dict[str, str]] = {
-    "gemma-3-270m-it": {
-        "openai_id": "gemma-3-270m-it",
-        "name": "Gemma 3 270M IT (LM Studio)",
-        "description": "The single supported chat model; ~270M parameters",
-        "size": "~270M",
+    "qwen3-0.6b": {
+        "openai_id": "qwen3-0.6b",
+        "name": "Qwen 3 0.6B (LM Studio)",
+        "description": "The single supported chat model; ~0.6B parameters",
+        "size": "~0.6B",
         "vram": "1GB+",
     },
 }
 
 # The quality-first chat default; setup adapts it to the memory budget.
-DEFAULT_CHAT_MODEL = "gemma-3-270m-it"
+DEFAULT_CHAT_MODEL = "qwen3-0.6b"
 DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
 SUPPORTED_EMBEDDING_MODEL_IDS = (DEFAULT_EMBEDDING_MODEL,)
 SUPPORTED_OPENAI_EMBEDDING_MODEL_IDS = ("nomic-ai/nomic-embed-text-v1.5",)

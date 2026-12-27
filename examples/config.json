@@ -15,7 +15,7 @@
   "home_assistant_light_entity": "light.zubairs_zimmer",
   "ollama_base_url": "http://127.0.0.1:11434",
   "ollama_embed_model": "nomic-embed-text",
-  "ollama_chat_model": "gemma-3-270m-it",
+  "ollama_chat_model": "qwen3-0.6b",
   "llm_chat_timeout_sec": 180.0,
   "llm_tools_timeout_sec": 300.0,
   "llm_digest_timeout_sec": 8.0,

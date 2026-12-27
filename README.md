@@ -42,7 +42,7 @@ Your diary and knowledge graph stay on your computer. Speech and chat models run
 
 Linux x64 packages are built on Ubuntu 24.04.
 
-**2. Choose your local models.** Jarvis uses exactly one chat model: `gemma-3-270m-it` on [LM Studio](https://lmstudio.ai). Start LM Studio's local server on `http://127.0.0.1:1234/v1`, load that model, and leave the default settings. Speech recognition uses Vosk via Home Assistant Wyoming and TTS uses Home Assistant Pico; neither runs a model on the PC. Simple system commands are handled deterministically and never call LM Studio. Embeddings are optional and off by default.
+**2. Choose your local models.** Jarvis uses exactly one chat model: `qwen3-0.6b` on [LM Studio](https://lmstudio.ai). Start LM Studio's local server on `http://127.0.0.1:1234/v1`, load that model, and leave the default settings. Speech recognition uses Vosk via Home Assistant Wyoming and TTS uses Home Assistant Pico; neither runs a model on the PC. Simple system commands are handled deterministically and never call LM Studio. Embeddings are optional and off by default.
 
 **3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
 
@@ -57,7 +57,7 @@ Memory needs depend on model size, quantisation, context length and speech recog
 
 | Role | Model |
 | :--- | :--- |
-| Chat / planning / replies | `gemma-3-270m-it` on LM Studio |
+| Chat / planning / replies | `qwen3-0.6b` on LM Studio |
 | Voice intent / tool routing | deterministic local code (no model) |
 | Embeddings (optional) | `nomic-embed-text`, disabled by default |
 | Speech recognition | Vosk on Home Assistant/Pi |
@@ -218,7 +218,7 @@ Open **Logs** from the tray. The progress card shows transfer details when avail
 <details>
 <summary><strong>The chat model is not loaded yet</strong></summary>
 
-Jarvis has one chat model and does not warm it up at startup. LM Studio loads `gemma-3-270m-it` on the first chat request; a cold load can take a few seconds. If LM Studio is stopped or the model is missing, Jarvis shows a clear error instead of a fake reply. Simple deterministic commands still work without the model.
+Jarvis has one chat model and does not warm it up at startup. LM Studio loads `qwen3-0.6b` on the first chat request; a cold load can take a few seconds. If LM Studio is stopped or the model is missing, Jarvis shows a clear error instead of a fake reply. Simple deterministic commands still work without the model.
 
 </details>
 

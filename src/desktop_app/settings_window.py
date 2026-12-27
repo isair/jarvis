@@ -124,7 +124,7 @@ def _build_field_metadata() -> List[FieldMeta]:
                                 category=cat, field_type=ftype, **kw))
 
     # --- LLM & AI Models ---
-    # LM Studio is the only chat provider and gemma-3-270m-it is
+    # LM Studio is the only chat provider and qwen3-0.6b is
     # the only chat model. Intent/tool routing is deterministic; there is no
     # fast or judge model to configure.
     model_choices = [(mid, info["name"]) for mid, info in SUPPORTED_CHAT_MODELS.items()]
