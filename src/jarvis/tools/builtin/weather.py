@@ -231,7 +231,8 @@ class WeatherTool(Tool):
                             reply_text=(
                                 ("I couldn't auto-detect your location. "
                                  "Please tell me which city to check the weather for."
-                                 if str(getattr(context, "language", "") or "").lower().startswith("en") else
+                                 if not (isinstance(getattr(context, "language", None), str) and
+                                         getattr(context, "language", "").lower().startswith("de")) else
                                  "Ich konnte deinen Standort nicht automatisch ermitteln. "
                                  "Sag mir bitte, für welche Stadt du das Wetter sehen willst.")
                             ),
@@ -264,7 +265,8 @@ class WeatherTool(Tool):
                     return ToolExecutionResult(
                         success=False,
                         reply_text=(f"Ort '{location_str}' nicht gefunden. Versuch einen anderen Stadtnamen."
-                                    if str(getattr(context, "language", "") or "").lower().startswith("en") is False else
+                                    if (isinstance(getattr(context, "language", None), str) and
+                                    getattr(context, "language", "").lower().startswith("de")) else
                                     f"Could not find location '{location_str}'. Try a different city name or spelling.")
                     )
 
@@ -307,7 +309,8 @@ class WeatherTool(Tool):
                 return ToolExecutionResult(
                     success=False,
                     reply_text=(f"Wetterdaten für {location_display} sind vorübergehend nicht verfügbar."
-                                if str(getattr(context, "language", "") or "").lower().startswith("en") is False else
+                                if (isinstance(getattr(context, "language", None), str) and
+                                    getattr(context, "language", "").lower().startswith("de")) else
                                 f"Weather data temporarily unavailable for {location_display}.")
                 )
 
@@ -326,7 +329,12 @@ class WeatherTool(Tool):
             # Get weather description
             weather_desc = WMO_CODES.get(weather_code, "Unknown conditions")
 
-            # Build response text — current conditions
+            # Determine display language from context.
+            _context_language = getattr(context, "language", None)
+            if isinstance(_context_language, str) and _context_language.lower().startswith("de"):
+                lang = "de"
+            else:
+                lang = "en"
             lines = [
                 f"Current weather in {location_display}:",
                 f"",
