@@ -1886,10 +1886,9 @@ class JarvisSystemTray:
             self._ptt_controller.configure("Key_Control")
         # In bundled mode the daemon runs in-process; poll its PTT state so
         # the dashboard does not depend on stdout IPC framing.
-        self._ptt_poll_timer = QTimer(self)
-        self._ptt_poll_timer.setInterval(200)
-        self._ptt_poll_timer.timeout.connect(self._poll_ptt_engine)
-        self._ptt_poll_timer.start()
+        # JarvisSystemTray is intentionally a plain class, not a QObject, so
+        # the timer must not use it as a parent.
+        self._start_ptt_poll_timer()
         self._refresh_ptt_mode()
 
         # Create dictation history window (hidden by default)
@@ -1973,9 +1972,40 @@ class JarvisSystemTray:
         except Exception as e:
             debug_log(f"error cleaning up orphaned processes: {e}", "desktop")
 
+    def _start_ptt_poll_timer(self) -> None:
+        """Start the bundled-mode PTT poller exactly once."""
+        existing = getattr(self, "_ptt_poll_timer", None)
+        if existing is not None:
+            if not existing.isActive():
+                existing.start()
+            return
+        # No parent: JarvisSystemTray is not a QObject. The Python attribute
+        # keeps the QTimer alive for the tray's lifetime.
+        timer = QTimer()
+        timer.setInterval(200)
+        timer.timeout.connect(self._poll_ptt_engine)
+        timer.start()
+        self._ptt_poll_timer = timer
+
+    def _stop_ptt_poll_timer(self) -> None:
+        """Stop and release the PTT poller during shutdown."""
+        timer = getattr(self, "_ptt_poll_timer", None)
+        if timer is None:
+            return
+        try:
+            timer.stop()
+            try:
+                timer.timeout.disconnect(self._poll_ptt_engine)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        self._ptt_poll_timer = None
+
     def cleanup_on_exit(self) -> None:
         """Cleanup when app is exiting."""
         debug_log("cleaning up on exit", "desktop")
+        self._stop_ptt_poll_timer()
         if self.is_listening:
             self.stop_daemon()
         # Stop memory viewer server
