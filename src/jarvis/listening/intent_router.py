@@ -169,7 +169,8 @@ def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRou
         if not match:
             continue
         if tool == "getTime":
-            return DeterministicRoute(tool=tool, args={})
+            place = _extract_place(text)
+            return DeterministicRoute(tool=tool, args={"location": place} if place else {})
         if tool == "getWeather":
             return DeterministicRoute(tool=tool, args={"location": _extract_place(text)})
         if tool == "setVolume":

@@ -76,6 +76,7 @@ def test_single_chat_model_and_lm_studio_defaults(tmp_path, monkeypatch):
     ("Wie viel Platz ist frei?", "getSystemStats", {"metric": "disk"}),
     ("Welche Programme laufen?", "getSystemStats", {"metric": "processes"}),
     ("Wie spät ist es?", "getTime", {}),
+    ("Wie spät ist es in Berlin?", "getTime", {"location": "Berlin"}),
     ("Öffne Firefox", "launchApp", {"app": "firefox"}),
     ("Mach das Licht an", "setLight", {"action": "on"}),
     ("Mach das Licht aus", "setLight", {"action": "off"}),
