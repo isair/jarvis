@@ -115,7 +115,7 @@ QHeaderView::section {
 
 def _format_ms(value: Optional[float]) -> str:
     if value is None:
-        return "—"
+        return "-"
     value = float(value)
     if value < 1000:
         return f"{int(round(value))} ms"
@@ -151,7 +151,7 @@ class StatusCard(QFrame):
             "font-size: 10px; font-weight: 700; letter-spacing: 1.2px;"
             " color: #94a3b8;"
         )
-        self._status_label = QLabel("—")
+        self._status_label = QLabel("-")
         self._status_label.setObjectName("statusValue")
         self._status_label.setStyleSheet(
             "font-size: 13px; font-weight: 700; color: #cbd5e1;"
@@ -160,7 +160,7 @@ class StatusCard(QFrame):
         text_col.addWidget(self._status_label)
         layout.addLayout(text_col, 1)
 
-        self._status_text = "—"
+        self._status_text = "-"
         self._status_state = "idle"
         self._status_effect = QGraphicsOpacityEffect(self._status_label)
         self._status_effect.setOpacity(1.0)
@@ -231,9 +231,9 @@ class PerformancePanel(QFrame):
         self.playback_value = self._make_stat(stats, 1, 3, "PLAYBACK")
         layout.addLayout(stats, 1)
 
-        self.avg_label = QLabel("Avg last 20: —")
+        self.avg_label = QLabel("Avg last 20: -")
         self.avg_label.setObjectName("perfNote")
-        self.counts_label = QLabel("Characters — · Words —")
+        self.counts_label = QLabel("Characters - · Words -")
         self.counts_label.setObjectName("perfNote")
         self.note_label = QLabel("No performance data yet")
         self.note_label.setObjectName("perfNote")
@@ -252,7 +252,7 @@ class PerformancePanel(QFrame):
         caption.setStyleSheet(
             "font-size: 9px; font-weight: 700; letter-spacing: 1px; color: #71717a;"
         )
-        value_label = QLabel("—")
+        value_label = QLabel("-")
         value_label.setObjectName("perfValue")
         value_label.setStyleSheet(
             "font-size: 15px; font-weight: 700; color: #f4f4f5;"
@@ -284,13 +284,13 @@ class PerformancePanel(QFrame):
             self.note_label.setText("Last request completed")
             self.note_label.setStyleSheet("color: #4ade80; font-size: 10px;")
         else:
-            self.answer_value.setText("—")
-            self.first_word_value.setText("—")
-            self.total_response_value.setText("—")
-            self.total_request_value.setText("—")
+            self.answer_value.setText("-")
+            self.first_word_value.setText("-")
+            self.total_response_value.setText("-")
+            self.total_request_value.setText("-")
             if data and data.get("status"):
                 self.note_label.setText(
-                    f"Last request {str(data.get('status'))} — timings withheld"
+                    f"Last request {str(data.get('status'))} - timings withheld"
                 )
             else:
                 self.note_label.setText("No performance data yet")
@@ -299,8 +299,8 @@ class PerformancePanel(QFrame):
         characters = data.get("characters") if completed else None
         words = data.get("words") if completed else None
         self.counts_label.setText(
-            f"Characters {characters if characters is not None else '—'}"
-            f" · Words {words if words is not None else '—'}"
+            f"Characters {characters if characters is not None else '-'}"
+            f" · Words {words if words is not None else '-'}"
         )
 
         avg_answer = averages.get("response_ms")
@@ -311,7 +311,7 @@ class PerformancePanel(QFrame):
                 f"{_format_ms(avg_answer)} · total response {_format_ms(avg_total)}"
             )
         else:
-            self.avg_label.setText("Avg last 20: —")
+            self.avg_label.setText("Avg last 20: -")
 
     def _open_details(self) -> None:
         dialog = PerformanceDialog(self._path, self)
@@ -338,7 +338,7 @@ class PerformanceDialog(QDialog):
         )
         layout.addWidget(self.title_label)
 
-        self.totals_label = QLabel("—")
+        self.totals_label = QLabel("-")
         self.totals_label.setWordWrap(True)
         self.totals_label.setStyleSheet("color: #a1a1aa; font-size: 12px;")
         layout.addWidget(self.totals_label)
@@ -368,7 +368,7 @@ class PerformanceDialog(QDialog):
             )
         layout.addWidget(self.components_table, 1)
 
-        self.avg_label = QLabel("Averages (last 20 completed): —")
+        self.avg_label = QLabel("Averages (last 20 completed): -")
         self.avg_label.setWordWrap(True)
         self.avg_label.setStyleSheet("color: #a1a1aa; font-size: 12px;")
         layout.addWidget(self.avg_label)
@@ -399,7 +399,7 @@ class PerformanceDialog(QDialog):
         layout.addWidget(self.history_table, 2)
 
         footer = QHBoxLayout()
-        self.log_label = QLabel("Log: —")
+        self.log_label = QLabel("Log: -")
         self.log_label.setStyleSheet("color: #71717a; font-size: 10px;")
         self.log_label.setWordWrap(True)
         footer.addWidget(self.log_label, 1)
@@ -449,7 +449,7 @@ class PerformanceDialog(QDialog):
                 )
         else:
             self.title_label.setText("No performance data yet")
-            self.totals_label.setText("—")
+            self.totals_label.setText("-")
 
         self.components_table.setRowCount(0)
         components = latest.get("components") or {}
@@ -480,7 +480,7 @@ class PerformanceDialog(QDialog):
                 f"total request {_format_ms(averages.get('total_request_ms'))}"
             )
         else:
-            self.avg_label.setText("Averages (last 20 completed): —")
+            self.avg_label.setText("Averages (last 20 completed): -")
 
         self.history_table.setRowCount(0)
         for entry in list(history)[-20:]:
@@ -488,11 +488,11 @@ class PerformanceDialog(QDialog):
             self.history_table.insertRow(row)
             completed = str(entry.get("status", "")) == "completed"
             values = [
-                str(entry.get("status", "—")),
-                _format_ms(entry.get("response_ms")) if completed else "—",
-                _format_ms(entry.get("first_speech_ms")) if completed else "—",
-                _format_ms(entry.get("total_response_ms")) if completed else "—",
-                _format_ms(entry.get("total_request_ms")) if completed else "—",
+                str(entry.get("status", "-")),
+                _format_ms(entry.get("response_ms")) if completed else "-",
+                _format_ms(entry.get("first_speech_ms")) if completed else "-",
+                _format_ms(entry.get("total_response_ms")) if completed else "-",
+                _format_ms(entry.get("total_request_ms")) if completed else "-",
                 f"{entry.get('characters', 0)} / {entry.get('words', 0)}",
             ]
             for column, value in enumerate(values):

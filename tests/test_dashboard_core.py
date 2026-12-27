@@ -187,6 +187,27 @@ def test_read_system_metrics_returns_compact_values(monkeypatch):
     assert metrics["details"]["network_interface"] == "eth0"
 
 
+def test_dashboard_offscreen_renders_system_and_performance(dashboard):
+    dashboard.system_panel.set_metrics({
+        "cpu": 33.0,
+        "ram": {"percent": 44.0, "total": 16 * 1024 ** 3, "available": 8 * 1024 ** 3},
+        "gpu": "Test GPU",
+        "disk": {"percent": 61.0, "total": 500 * 1024 ** 3, "free": 200 * 1024 ** 3},
+        "network": "192.168.1.5",
+        "details": {},
+    })
+    dashboard.update_performance(_completed_data(), {})
+    dashboard.show()
+    QApplication.processEvents()
+    image = dashboard.grab()
+    assert not image.isNull()
+    assert image.width() >= 760
+    assert image.height() >= 780
+    assert dashboard.system_panel.isVisible()
+    assert dashboard.performance_panel.stt_value.text() == "80 ms"
+    assert dashboard.performance_panel.llm_value.text() == "900 ms"
+
+
 def test_dashboard_system_panel_shows_values_and_missing(dashboard):
     panel = dashboard.system_panel
     panel.set_metrics({
@@ -287,7 +308,7 @@ def test_dashboard_error_states_are_short_and_coloured(dashboard, monkeypatch):
 
 def test_dashboard_performance_panel_shows_dashes_then_updates(dashboard):
     panel = dashboard.performance_panel
-    assert panel.answer_value.text() == "—"
+    assert panel.answer_value.text() == "-"
     assert panel.note_label.text() == "No performance data yet"
 
     data = _completed_data(
@@ -331,10 +352,10 @@ def test_dashboard_performance_panel_shows_dashes_then_updates(dashboard):
         total_request_ms=9999,
     )
     dashboard.update_performance(failed, {})
-    assert panel.answer_value.text() == "—"
-    assert panel.first_word_value.text() == "—"
-    assert panel.total_response_value.text() == "—"
-    assert panel.total_request_value.text() == "—"
+    assert panel.answer_value.text() == "-"
+    assert panel.first_word_value.text() == "-"
+    assert panel.total_response_value.text() == "-"
+    assert panel.total_request_value.text() == "-"
     assert "cancelled" in panel.note_label.text()
 
 
@@ -382,8 +403,8 @@ def test_dashboard_performance_details_withhold_non_completed(qapp, tmp_path):
     try:
         assert "cancelled" in dialog.title_label.text()
         assert "withheld" in dialog.totals_label.text()
-        assert dialog.history_table.item(0, 1).text() == "—"
-        assert dialog.history_table.item(0, 4).text() == "—"
+        assert dialog.history_table.item(0, 1).text() == "-"
+        assert dialog.history_table.item(0, 4).text() == "-"
     finally:
         dialog.close()
 
