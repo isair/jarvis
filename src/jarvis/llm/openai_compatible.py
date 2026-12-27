@@ -124,13 +124,13 @@ def _response_error_detail(
 ) -> str:
     """Build a safe status + sanitized server error from an HTTP response.
 
-    By default only the status and an error code/type (or a generic rejection)
-    are logged; free-text server messages can contain private request content,
-    so they are opt-in via ``JARVIS_LLM_LOG_ERROR_BODY=1``. Non-JSON bodies
-    are reported by length only, never echoed.
+    The sanitized server message is included by default so the actual 400
+    reason is visible; credentials, URLs and private request content are
+    redacted. Set ``JARVIS_LLM_LOG_ERROR_BODY=1`` for the full sanitized
+    body. Non-JSON bodies are reported by length only, never echoed.
     """
     if include_message is None:
-        include_message = _log_error_bodies_enabled()
+        include_message = True
     status = getattr(response, "status_code", "?")
     code = ""
     message = ""
@@ -162,6 +162,27 @@ def _response_error_detail(
     if len(detail) > 600:
         detail = detail[:600] + "..."
     return f"HTTP {status}: {detail}"
+
+
+_CAPABILITY_FLAGS: dict[tuple[str, str], set[str]] = {}
+_STRUCTURED_OUTPUT_UNSUPPORTED = "structured_output"
+_NATIVE_TOOLS_UNSUPPORTED = "native_tools"
+
+# Sampling/format parameters that are safe to send to an OpenAI-compatible
+# server. Ollama-only knobs and unknown keys are dropped so a bad option
+# cannot turn a normal text request into an HTTP 400.
+_OPENAI_SAFE_OPTIONS = frozenset({
+    "temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens",
+    "stop", "presence_penalty", "frequency_penalty", "logit_bias", "seed",
+})
+
+
+def _capability_unsupported(base_url: str, model: str, capability: str) -> bool:
+    return capability in _CAPABILITY_FLAGS.get((base_url.rstrip("/"), model), set())
+
+
+def _mark_capability_unsupported(base_url: str, model: str, capability: str) -> None:
+    _CAPABILITY_FLAGS.setdefault((base_url.rstrip("/"), model), set()).add(capability)
 
 
 def _http_error_detail(exc: Exception, secrets: tuple[str, ...] = ()) -> str:
@@ -385,35 +406,55 @@ class OpenAICompatibleBackend(LLMBackend):
     ) -> Optional[Dict[str, Any]]:
         sanitised = strip_nonstandard_message_fields(messages)
         sanitised = self._encode_tool_call_arguments(sanitised)
+        extra = dict(extra_options) if isinstance(extra_options, dict) else {}
+        # Once a backend has rejected a feature, stop sending it. The flag is
+        # per server/model so one bad request cannot poison other models, and
+        # it prevents a repeated 400 on every turn.
+        if _capability_unsupported(
+            self._base_url, chat_model, _STRUCTURED_OUTPUT_UNSUPPORTED
+        ):
+            extra.pop("response_schema", None)
+            extra.pop("response_format", None)
+        if _capability_unsupported(
+            self._base_url, chat_model, _NATIVE_TOOLS_UNSUPPORTED
+        ):
+            tools = None
+
         payload: Dict[str, Any] = {
             "model": chat_model,
             "messages": sanitised,
             "stream": False,
         }
-        if extra_options and isinstance(extra_options, dict):
+        if extra:
             # ``temperature``, ``max_tokens``, ``top_p`` etc. live at the
             # payload root in the OpenAI shape, not under an ``options``
             # nest. Ollama-only knobs (``keep_alive``, ``num_ctx``,
             # ``num_predict``, ``think``) are silently dropped — they have
             # no equivalent in the OpenAI shape and would 400 against most
             # servers. Sampling fields nested under ``options`` are lifted
-            # to the payload root.
-            for key, value in extra_options.items():
+            # to the payload root. Unknown keys and tool_choice are dropped:
+            # the default tool choice is auto and an unsupported
+            # tool_choice/response_format is a common 400 source.
+            for key, value in extra.items():
                 if key == 'response_schema':
                     if value is not None:
                         payload['response_format'] = {'type': 'json_schema', 'json_schema': {
                             'name': 'jarvis_reply', 'strict': False, 'schema': value,
                         }}
                     continue
-                elif key in {"keep_alive", "num_ctx", "num_predict", "think"}:
+                elif key in {"keep_alive", "num_ctx", "num_predict", "think",
+                             "tool_choice"}:
                     continue
-                if key == "options" and isinstance(value, dict):
+                elif key == "options" and isinstance(value, dict):
                     for inner_key, inner_value in value.items():
-                        if inner_key in {"num_ctx", "num_predict"}:
+                        if inner_key in {"num_ctx", "num_predict", "tool_choice"}:
                             continue
-                        payload[inner_key] = inner_value
-                else:
+                        if inner_key in _OPENAI_SAFE_OPTIONS or inner_key == "response_format":
+                            payload[inner_key] = inner_value
+                elif key in _OPENAI_SAFE_OPTIONS or key == "response_format":
                     payload[key] = value
+                # Any other key (Ollama-only or unknown) is deliberately
+                # omitted rather than forwarded.
         if tools and isinstance(tools, list) and len(tools) > 0:
             payload["tools"] = tools
 
@@ -431,7 +472,25 @@ class OpenAICompatibleBackend(LLMBackend):
                         resp.raise_for_status()
                         data = resp.json()
                     if isinstance(data, dict):
-                        return _normalise_response(data)
+                        normalised = _normalise_response(data)
+                        message = normalised.get("message")
+                        has_content = (
+                            isinstance(message, dict)
+                            and isinstance(message.get("content"), str)
+                            and bool(message.get("content", "").strip())
+                        )
+                        has_tool_calls = (
+                            isinstance(message, dict)
+                            and isinstance(message.get("tool_calls"), list)
+                            and bool(message.get("tool_calls"))
+                        )
+                        if not has_content and not has_tool_calls:
+                            # Empty/placeholder completions are not a usable
+                            # answer; return None so the caller retries or
+                            # reports a failure instead of speaking a fake one.
+                            debug_log("LLM returned an empty completion", "llm")
+                            return None
+                        return normalised
                     return None
                 except requests.exceptions.HTTPError as exc:
                     if (
@@ -440,6 +499,10 @@ class OpenAICompatibleBackend(LLMBackend):
                         and exc.response is not None
                         and exc.response.status_code == 400
                     ):
+                        _mark_capability_unsupported(
+                            self._base_url, chat_model,
+                            _STRUCTURED_OUTPUT_UNSUPPORTED,
+                        )
                         print(
                             f"  ⚠️ LLM HTTP 400 (structured output): "
                             f"{_http_error_detail(exc, (self._api_key,))}",
@@ -471,6 +534,9 @@ class OpenAICompatibleBackend(LLMBackend):
         except requests.exceptions.HTTPError as e:
             if e.response is not None and e.response.status_code == 400 and tools:
                 detail = _http_error_detail(e, (self._api_key,))
+                _mark_capability_unsupported(
+                    self._base_url, chat_model, _NATIVE_TOOLS_UNSUPPORTED
+                )
                 print(f"  ⚠️ LLM HTTP 400 (native tools): {detail}", flush=True)
                 raise ToolsNotSupportedError(
                     f"Model {chat_model!r} returned HTTP 400 — native tools API "
