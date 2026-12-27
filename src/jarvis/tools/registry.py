@@ -21,6 +21,12 @@ from .builtin.nutrition.delete_meal import DeleteMealTool
 from .builtin.refresh_mcp_tools import RefreshMCPToolsTool
 from .builtin.weather import WeatherTool
 from .builtin.time_tool import TimeTool
+from .builtin.system_tools import (
+    SystemStatsTool,
+    LaunchAppTool,
+    SetVolumeTool,
+    SetLightTool,
+)
 from .builtin.timer import TimerTool
 from .builtin.stop import StopTool
 from .builtin.tool_search import ToolSearchTool
@@ -45,6 +51,10 @@ BUILTIN_TOOLS = {
     "refreshMCPTools": RefreshMCPToolsTool(),
     "getWeather": WeatherTool(),
     "getTime": TimeTool(),
+    "getSystemStats": SystemStatsTool(),
+    "launchApp": LaunchAppTool(),
+    "setVolume": SetVolumeTool(),
+    "setLight": SetLightTool(),
     "timer": TimerTool(),
     "stop": StopTool(),
     "toolSearchTool": ToolSearchTool(),
@@ -221,7 +231,13 @@ def generate_tools_json_schema(allowed_tools: Optional[List[str]] = None, mcp_to
         }
     ]
     """
-    names = list(allowed_tools or list(BUILTIN_TOOLS.keys()))
+    if allowed_tools is None:
+        names = list(BUILTIN_TOOLS.keys())
+    else:
+        # An explicit empty list means "no tools", not "all tools". The
+        # previous `or` fallback exposed the full catalogue to reply-only
+        # turns and made strict servers reject the request.
+        names = list(allowed_tools)
     tools: List[Dict[str, Any]] = []
 
     # Add built-in tools

@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 import json
+import os
+import re
 import time
 import requests
 
@@ -98,6 +100,77 @@ def _normalise_response(data: Dict[str, Any]) -> Dict[str, Any]:
             return normalised
 
     return data
+
+
+def _redact_error_text(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """Remove credentials/URLs from an error message before logging."""
+    if not text:
+        return ""
+    for secret in secrets:
+        if secret and secret in text:
+            text = text.replace(secret, "<redacted>")
+    text = re.sub(r"(?i)authorization\s*[:=]\s*\S+", "authorization: <redacted>", text)
+    text = re.sub(r"https?://\S+", "<url>", text)
+    return text
+
+
+def _log_error_bodies_enabled() -> bool:
+    """Opt-in full sanitized error bodies (privacy-safe by default)."""
+    return os.environ.get("JARVIS_LLM_LOG_ERROR_BODY", "0") == "1"
+
+
+def _response_error_detail(
+    response, secrets: tuple[str, ...] = (), include_message: bool | None = None
+) -> str:
+    """Build a safe status + sanitized server error from an HTTP response.
+
+    By default only the status and an error code/type (or a generic rejection)
+    are logged; free-text server messages can contain private request content,
+    so they are opt-in via ``JARVIS_LLM_LOG_ERROR_BODY=1``. Non-JSON bodies
+    are reported by length only, never echoed.
+    """
+    if include_message is None:
+        include_message = _log_error_bodies_enabled()
+    status = getattr(response, "status_code", "?")
+    code = ""
+    message = ""
+    non_json = False
+    body = ""
+    try:
+        body = response.text or ""
+    except Exception:
+        body = ""
+    if isinstance(body, str) and body:
+        try:
+            data = json.loads(body)
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                code = str(err.get("code") or err.get("type") or "")
+                message = str(err.get("message") or "")
+            elif isinstance(err, str):
+                message = err
+        except (json.JSONDecodeError, ValueError):
+            non_json = True
+    if non_json:
+        detail = f"<non-JSON error body, {len(body)} chars>"
+    elif include_message and message:
+        detail = _redact_error_text(message, secrets).strip()
+        if not detail:
+            detail = f"server error ({code})" if code else "server rejected the request"
+    else:
+        detail = f"server error ({code})" if code else "server rejected the request"
+    if len(detail) > 600:
+        detail = detail[:600] + "..."
+    return f"HTTP {status}: {detail}"
+
+
+def _http_error_detail(exc: Exception, secrets: tuple[str, ...] = ()) -> str:
+    response = getattr(exc, "response", None)
+    if response is None:
+        if _log_error_bodies_enabled():
+            return f"HTTP ?: {_redact_error_text(str(exc), secrets)[:300]}"
+        return f"HTTP ?: {type(exc).__name__}"
+    return _response_error_detail(response, secrets)
 
 
 class OpenAICompatibleBackend(LLMBackend):
@@ -176,6 +249,13 @@ class OpenAICompatibleBackend(LLMBackend):
         except requests.exceptions.Timeout:
             debug_log(f"OpenAICompatibleBackend.direct: timeout after {timeout_sec}s", "llm")
             return None
+        except requests.exceptions.HTTPError as e:
+            print(
+                f"  ❌ LLM HTTP error: "
+                f"{_http_error_detail(e, (self._api_key,))}",
+                flush=True,
+            )
+            return None
         except Exception as e:
             # The exception string can embed the full URL (and any query-string
             # credentials); log only the class so nothing sensitive leaks.
@@ -246,6 +326,13 @@ class OpenAICompatibleBackend(LLMBackend):
                 return result if result.strip() else None
         except requests.exceptions.Timeout:
             debug_log(f"openai_compatible streaming: timeout after {timeout_sec}s", "llm")
+            return None
+        except requests.exceptions.HTTPError as e:
+            print(
+                f"  ❌ LLM streaming HTTP error: "
+                f"{_http_error_detail(e, (self._api_key,))}",
+                flush=True,
+            )
             return None
         except Exception:
             return None
@@ -347,9 +434,23 @@ class OpenAICompatibleBackend(LLMBackend):
                         return _normalise_response(data)
                     return None
                 except requests.exceptions.HTTPError as exc:
-                    if attempt == 0 and 'response_format' in payload and exc.response is not None and exc.response.status_code == 400:
+                    if (
+                        attempt == 0
+                        and 'response_format' in payload
+                        and exc.response is not None
+                        and exc.response.status_code == 400
+                    ):
+                        print(
+                            f"  ⚠️ LLM HTTP 400 (structured output): "
+                            f"{_http_error_detail(exc, (self._api_key,))}",
+                            flush=True,
+                        )
                         payload.pop('response_format')
-                        debug_log('structured output unavailable; requesting validated text within the original deadline', 'llm')
+                        debug_log(
+                            'structured output unavailable; requesting validated '
+                            'text within the original deadline',
+                            'llm',
+                        )
                         continue
                     raise
         except requests.exceptions.Timeout:
@@ -369,13 +470,17 @@ class OpenAICompatibleBackend(LLMBackend):
             raise
         except requests.exceptions.HTTPError as e:
             if e.response is not None and e.response.status_code == 400 and tools:
+                detail = _http_error_detail(e, (self._api_key,))
+                print(f"  ⚠️ LLM HTTP 400 (native tools): {detail}", flush=True)
                 raise ToolsNotSupportedError(
-                    f"Model {chat_model!r} returned HTTP 400 — native tools API not supported"
-                )
-            # ``str(e)`` includes "for url: <full URL>" — keep the status code
-            # for diagnosis and drop the URL.
-            status = e.response.status_code if e.response is not None else "?"
-            print(f"  ❌ LLM HTTP error (status {status})", flush=True)
+                    f"Model {chat_model!r} returned HTTP 400 — native tools API "
+                    f"not supported ({detail})"
+                ) from e
+            # ``str(e)`` includes "for url: <full URL>" — keep the status and
+            # a sanitized server message for diagnosis, but never the URL,
+            # credentials or private request content.
+            detail = _http_error_detail(e, (self._api_key,))
+            print(f"  ❌ LLM HTTP error: {detail}", flush=True)
             return None
         except Exception as e:
             # Generic exception messages can carry whatever the caller embedded
@@ -462,29 +567,63 @@ class OpenAICompatibleBackend(LLMBackend):
         if not self._base_url or not model:
             return False
 
-        # Phase 1: reachability probe (fast).
+        # Non-fatal model listing for diagnostics. Do not gate the warmup on
+        # it: servers may auto-load models without listing them, and a GET
+        # failure must not mask a working chat ping (the reported warmup
+        # false-negatives). The chat probes below are authoritative.
         list_to = min(max(timeout_sec * 0.25, 1.0), 5.0)
-        if not self.list_models(timeout_sec=list_to):
-            return False
-
-        # Phase 2: minimal inference to force model loading.
-        remaining = max(0.1, timeout_sec - list_to)
-        payload = {
-            "model": model,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 1,
-            "stream": False,
-        }
         try:
-            with http.post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=remaining,
-            ) as resp:
-                return resp.ok
-        except Exception:
-            return False
+            listed = self.list_models(timeout_sec=list_to)
+        except Exception as exc:
+            listed = []
+            debug_log(
+                f"warm_up model listing failed (non-fatal): {type(exc).__name__}",
+                "llm",
+            )
+        if not listed:
+            debug_log(
+                "warm_up: model list empty/unavailable; attempting chat ping anyway",
+                "llm",
+            )
+
+        # Minimal inference to force model loading. Try the max_tokens=1
+        # probe, then retry without max_tokens; log a sanitized reason on
+        # failure so startup diagnostics are actionable.
+        first_remaining = max(0.1, timeout_sec - list_to)
+        chat_deadline = time.monotonic() + first_remaining
+        last_detail = ""
+        for index, use_max_tokens in enumerate((True, False)):
+            # Use the nominal split for the first probe so callers/tests see
+            # the documented timeout split; the retry gets whatever remains.
+            remaining = (first_remaining if index == 0
+                         else max(0.1, chat_deadline - time.monotonic()))
+            if remaining <= 0:
+                break
+            payload = {
+                "model": model,
+                "messages": [{"role": "user", "content": "ping"}],
+                "stream": False,
+            }
+            if use_max_tokens:
+                payload["max_tokens"] = 1
+            try:
+                with http.post(
+                    f"{self._base_url}/chat/completions",
+                    json=payload,
+                    headers=self._headers(),
+                    timeout=remaining,
+                ) as resp:
+                    if resp.ok:
+                        return True
+                    last_detail = _response_error_detail(
+                        resp, (self._api_key,)
+                    )
+            except requests.exceptions.Timeout:
+                last_detail = f"timeout after {remaining:g}s"
+            except Exception as exc:
+                last_detail = type(exc).__name__
+        debug_log(f"warm_up failed for {model}: {last_detail}", "llm")
+        return False
 
     def check_capabilities(
         self,

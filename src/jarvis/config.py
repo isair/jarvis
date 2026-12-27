@@ -14,48 +14,27 @@ from dotenv import load_dotenv
 # This is the authoritative list of officially supported chat models.
 # Other modules should import from here rather than defining their own lists.
 
+# Exactly one chat model. LM Studio is the only chat provider and
+# qwen2.5-coder-0.5b-instruct is the only model Jarvis may load for chat.
+# There is intentionally no fast/intent/router model and no fallback model.
 SUPPORTED_CHAT_MODELS: Dict[str, Dict[str, str]] = {
-    "gemma4:e2b": {
-        "openai_id": "google/gemma-4-E2B-it",
-        "name": "Gemma 4 E2B (Low memory)",
-        "description": "Fast, multimodal, effective 2B — a little dumb, occasionally fumbles tool calls; ~7.2GB download",
-        "size": "~7.2GB",
-        "vram": "8GB+",
-    },
-    "gemma4:e4b": {
-        "openai_id": "google/gemma-4-E4B-it",
-        "name": "Gemma 4 E4B (Default)",
-        "description": "Smarter tool use and reasoning, multimodal, effective 4B — ~9.6GB download",
-        "size": "~9.6GB",
-        "vram": "16GB+",
-    },
-    "qwen3.8:27b": {
-        "openai_id": "Qwen/Qwen3.8-27B",
-        "name": "Qwen 3.8 27B (High-end)",
-        "description": "Best performance, ~18GB download",
-        "size": "~18GB",
-        "vram": "24GB+",
-    },
-    "qwen3.5:0.8b": {
-        "openai_id": "Qwen/Qwen3.5-0.8B",
-        "name": "Qwen 3.5 0.8B (Low-VRAM)",
-        "description": "Tiny agentic model, strong reasoning for its size, built for tool-use flows; ~1.0GB download",
+    "qwen2.5-coder-0.5b-instruct": {
+        "openai_id": "qwen2.5-coder-0.5b-instruct",
+        "name": "Qwen 2.5 Coder 0.5B (LM Studio)",
+        "description": "The single supported chat model; ~1.0GB download",
         "size": "~1.0GB",
         "vram": "2GB+",
     },
 }
 
 # The quality-first chat default; setup adapts it to the memory budget.
-DEFAULT_CHAT_MODEL = "gemma4:e4b"
+DEFAULT_CHAT_MODEL = "qwen2.5-coder-0.5b-instruct"
 DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
 SUPPORTED_EMBEDDING_MODEL_IDS = (DEFAULT_EMBEDDING_MODEL,)
 SUPPORTED_OPENAI_EMBEDDING_MODEL_IDS = ("nomic-ai/nomic-embed-text-v1.5",)
-# Ollama-path default for the fast tier (voice intent, tool routing, and the
-# other real-time classification passes). On an OpenAI-compatible chat
-# provider an unset fast model resolves to the active chat model instead —
-# this pull-name only exists on Ollama.
-DEFAULT_FAST_MODEL = "gemma4:e2b"
-SUPPORTED_FAST_MODEL_IDS = ("qwen3.5:0.8b", "gemma4:e2b", "gemma4:e4b")
+# Kept for call-site compatibility: every tier now uses the one chat model.
+DEFAULT_FAST_MODEL = DEFAULT_CHAT_MODEL
+SUPPORTED_FAST_MODEL_IDS = (DEFAULT_CHAT_MODEL,)
 
 
 def get_model_recommendations(provider: str) -> dict[str, tuple[str, ...]]:
@@ -329,6 +308,13 @@ class Settings:
     # MCP Integration
     mcps: Dict[str, Any]
 
+    # Phase 20: optional embeddings (off by default) and Home Assistant
+    # integration settings for local system actions.
+    embeddings_enabled: bool
+    home_assistant_url: str
+    home_assistant_token_file: str
+    home_assistant_light_entity: str
+
 
 
 def is_voice_debug_enabled() -> bool:
@@ -444,15 +430,11 @@ def _migrate_config(cfg_path: Path, cfg_json: Dict[str, Any]) -> Dict[str, Any]:
     # so default upgrades keep reaching existing installs. The retired keys
     # are removed — every fast-tier context reads ``fast_model`` now.
     if migration_version < 3:
-        if not str(cfg_json.get("fast_model", "") or "").strip():
-            for old_key in ("intent_judge_model", "tool_router_model"):
-                candidate = str(cfg_json.get(old_key, "") or "").strip()
-                if candidate and candidate != DEFAULT_FAST_MODEL:
-                    cfg_json["fast_model"] = candidate
-                    print(f"🧠 Model tiers: kept your {old_key} as fast_model ({candidate})", flush=True)
-                    break
+        # Intent/router/evaluator models are gone: routing is deterministic
+        # and every LLM context uses the single chat model. Remove retired
+        # keys rather than promoting one of them to a second model.
         for dead_key in ("intent_judge_model", "tool_router_model",
-                         "evaluator_model", "planner_model"):
+                         "evaluator_model", "planner_model", "fast_model"):
             cfg_json.pop(dead_key, None)
         cfg_json["_config_version"] = 3
         modified = True
@@ -556,19 +538,22 @@ def get_default_config() -> Dict[str, Any]:
         "sqlite_vss_path": None,
 
         # LLM & AI Models
-        # Provider-aware fields. Default provider is ``ollama`` so a fresh
-        # install needs no extra configuration. The ``ollama_*`` fields are
-        # disk-format aliases for older config files; the loader promotes
-        # their values into ``llm_*`` / ``embedding_*`` so everything inside
-        # the codebase reads the provider-aware keys only.
-        "llm_provider": "ollama",
-        "llm_base_url": "",  # falls back to ollama_base_url when empty
+        # LM Studio is the only chat LLM. The OpenAI-compatible base URL is
+        # LM Studio's default server; there is no Ollama chat path and no
+        # secondary/intent model. ``embedding_model`` is empty by default:
+        # embeddings are opt-in and never loaded at startup.
+        "llm_provider": "openai_compatible",
+        "llm_base_url": "http://127.0.0.1:1234/v1",
         "llm_api_key": "",
-        "llm_chat_model": "",  # falls back to ollama_chat_model when empty
-        "embedding_provider": "",  # "" = same as llm_provider
+        "llm_chat_model": DEFAULT_CHAT_MODEL,
+        "embedding_provider": "",  # "" = same as llm_provider (unused by default)
         "embedding_base_url": "",
         "embedding_api_key": "",
-        "embedding_model": "",  # falls back to ollama_embed_model when empty
+        "embedding_model": "",
+        "embeddings_enabled": False,
+        "home_assistant_url": "http://192.168.178.105:8123",
+        "home_assistant_token_file": "~/.config/jarvis/ha_token",
+        "home_assistant_light_entity": "light.zubairs_zimmer",
         "ollama_base_url": "http://127.0.0.1:11434",
         "ollama_embed_model": DEFAULT_EMBEDDING_MODEL,
         "ollama_chat_model": DEFAULT_CHAT_MODEL,
@@ -585,7 +570,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Text-to-Speech
         "tts_enabled": True,
-        "tts_engine": "piper",  # "piper" (default) or "chatterbox"
+        "tts_engine": "home_assistant",  # Home Assistant Pico TTS (default)
         "tts_voice": None,
         "tts_rate": 200,  # Words per minute (WPM), 200=normal
         "tts_home_assistant_url": "http://192.168.178.105:8123",
@@ -684,9 +669,11 @@ def get_default_config() -> Dict[str, Any]:
         # intent, tool routing, quick classifications). Empty = automatic:
         # DEFAULT_FAST_MODEL on the Ollama chat path, the chat model on an
         # OpenAI-compatible provider.
+        # Reserved for compatibility with old configs; always equals the
+        # chat model. Intent judging is deterministic and has no model.
         "fast_model": "",
         "intent_judge_timeout_sec": 6.0,
-        "intent_judge_thinking_enabled": False,  # Enable thinking for intent judge (adds latency to wake detection)
+        "intent_judge_thinking_enabled": False,
 
         # Transcript Buffer - used for both retention and context passed to intent judge
         # 120s (2 min) provides enough ambient speech context for intent judging
@@ -713,7 +700,9 @@ def get_default_config() -> Dict[str, Any]:
 
         # Agentic Loop
         "agentic_max_turns": 8,
-        "tool_selection_strategy": "llm",
+        # Deterministic keyword routing by default. LLM routing is removed;
+        # simple commands must never reach LM Studio.
+        "tool_selection_strategy": "keyword",
         # Cap the number of toolSearchTool invocations per reply.
         "tool_search_max_calls": 3,
         # Planning and step resolution both use the chat model.
@@ -813,32 +802,36 @@ def load_settings() -> Settings:
     # picker — which writes ``ollama_chat_model`` — authoritative on the
     # Ollama path, so a stale ``llm_chat_model`` (e.g. promoted by the v2
     # migration) can never shadow it.
-    llm_provider = str(merged.get("llm_provider", "ollama") or "ollama").strip().lower()
-    if llm_provider not in ("ollama", "openai_compatible"):
-        llm_provider = "ollama"
-    llm_base_url = str(merged.get("llm_base_url", "") or "").strip() or ollama_base_url
+    llm_provider = str(merged.get("llm_provider", "openai_compatible") or "openai_compatible").strip().lower()
+    if llm_provider not in ("openai_compatible", "ollama"):
+        llm_provider = "openai_compatible"
+    if llm_provider == "ollama":
+        # Ollama is retained only as an explicit legacy/embedding override.
+        llm_base_url = str(merged.get("llm_base_url", "") or "").strip() or ollama_base_url
+    else:
+        llm_base_url = str(merged.get("llm_base_url", "") or "").strip() or "http://127.0.0.1:1234/v1"
     llm_api_key = str(merged.get("llm_api_key", "") or "").strip()
     if llm_provider == "openai_compatible":
-        llm_chat_model = str(merged.get("llm_chat_model", "") or "").strip() or ollama_chat_model
+        llm_chat_model = str(merged.get("llm_chat_model", "") or "").strip() or DEFAULT_CHAT_MODEL
     else:
-        llm_chat_model = ollama_chat_model
+        llm_chat_model = str(merged.get("llm_chat_model", "") or "").strip() or ollama_chat_model or DEFAULT_CHAT_MODEL
     embedding_provider_raw = str(merged.get("embedding_provider", "") or "").strip().lower()
     if embedding_provider_raw not in ("", "ollama", "openai_compatible"):
         embedding_provider_raw = ""
     embedding_provider = embedding_provider_raw
     embedding_base_url = str(merged.get("embedding_base_url", "") or "").strip()
     embedding_api_key = str(merged.get("embedding_api_key", "") or "").strip()
+    embeddings_enabled = bool(merged.get("embeddings_enabled", False))
     # Effective embedding provider inherits the chat provider when unset.
     _effective_embed_provider = embedding_provider or llm_provider
-    if _effective_embed_provider == "openai_compatible":
-        embedding_model = str(merged.get("embedding_model", "") or "").strip() or ollama_embed_model
-    else:
-        embedding_model = ollama_embed_model
+    embedding_model = str(merged.get("embedding_model", "") or "").strip()
+    if not embeddings_enabled:
+        embedding_model = ""
     use_stdin = bool(merged.get("use_stdin", False))
     tts_enabled = bool(merged.get("tts_enabled", True))
-    tts_engine = str(merged.get("tts_engine", "piper")).lower()
+    tts_engine = str(merged.get("tts_engine", "home_assistant")).lower()
     if tts_engine not in ("piper", "chatterbox", "home_assistant"):
-        tts_engine = "piper"  # Default to piper if invalid value
+        tts_engine = "home_assistant"  # Default to Home Assistant Pico TTS
     tts_voice_val = merged.get("tts_voice")
     tts_voice = None if tts_voice_val in (None, "", "null") else str(tts_voice_val)
     tts_rate_val = merged.get("tts_rate")
@@ -947,12 +940,10 @@ def load_settings() -> Settings:
     echo_energy_threshold = float(merged.get("echo_energy_threshold", 2.0))
     echo_tolerance = float(merged.get("echo_tolerance", 0.3))
 
-    # Compatible servers may only serve the configured chat model.
-    fast_model = str(merged.get("fast_model", "") or "").strip()
-    if not fast_model:
-        fast_model = (
-            llm_chat_model if llm_provider == "openai_compatible" else DEFAULT_FAST_MODEL
-        )
+    # There is no fast/intent model: every LLM context uses the single chat
+    # model. A stale fast_model value from older configs must not trigger a
+    # second model load.
+    fast_model = llm_chat_model
     intent_judge_timeout_sec = float(merged.get("intent_judge_timeout_sec", 6.0))
 
     # Transcript Buffer - ambient speech context for intent judge (separate from dialogue)
@@ -979,9 +970,11 @@ def load_settings() -> Settings:
     else:
         tool_result_digest_enabled = bool(_tool_digest_raw)
     agentic_max_turns = int(merged.get("agentic_max_turns", 8))
-    tool_selection_strategy = str(merged.get("tool_selection_strategy", "llm")).lower()
-    if tool_selection_strategy not in ("all", "keyword", "embedding", "llm"):
-        tool_selection_strategy = "llm"
+    tool_selection_strategy = str(merged.get("tool_selection_strategy", "keyword")).lower()
+    if tool_selection_strategy not in ("all", "keyword"):
+        # LLM/embedding routing was removed; keyword selection is the only
+        # non-LLM path and the deterministic router handles simple commands.
+        tool_selection_strategy = "keyword"
     planner_enabled = bool(merged.get("planner_enabled", True))
     try:
         planner_timeout_sec = float(merged.get("planner_timeout_sec", 3.0))
@@ -1170,6 +1163,12 @@ def load_settings() -> Settings:
         fast_model=fast_model,
         intent_judge_timeout_sec=intent_judge_timeout_sec,
         intent_judge_thinking_enabled=bool(merged["intent_judge_thinking_enabled"]),
+        embeddings_enabled=embeddings_enabled,
+        home_assistant_url=tts_home_assistant_url,
+        home_assistant_token_file=tts_home_assistant_token_file,
+        home_assistant_light_entity=str(
+            merged.get("home_assistant_light_entity", "light.zubairs_zimmer")
+        ).strip(),
 
         # Transcript Buffer
         transcript_buffer_duration_sec=transcript_buffer_duration_sec,

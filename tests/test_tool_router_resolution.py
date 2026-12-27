@@ -24,42 +24,26 @@ class _Cfg:
         self.llm_chat_model = chat
 
 
-class TestFastTierResolution:
+class TestSingleChatModelResolution:
+    """All LLM contexts use the single chat model; there is no fast tier."""
 
-    @pytest.mark.unit
-    def test_routing_rides_the_fast_model(self):
-        """The whole point of the tier: routing picks the fast model, not the
-        chat model. This keeps the routing call on the small, warm model
-        instead of reloading the large chat model every turn."""
+    def test_fast_tier_returns_the_chat_model(self):
         cfg = _Cfg(fast="judge-m", chat="chat-m")
-        assert resolve_model(cfg, Tier.FAST) == "judge-m"
+        assert resolve_model(cfg, Tier.FAST) == "chat-m"
 
-    @pytest.mark.unit
     def test_falls_through_to_chat_when_fast_unset(self):
         cfg = _Cfg(fast="", chat="chat-m")
         assert resolve_model(cfg, Tier.FAST) == "chat-m"
 
-    @pytest.mark.unit
     def test_returns_empty_when_nothing_configured(self):
-        """The caller handles an empty model name by falling back to the
-        all-tools path — the helper itself should not invent a default."""
         cfg = _Cfg(fast="", chat="")
         assert resolve_model(cfg, Tier.FAST) == ""
 
-    @pytest.mark.unit
     def test_robust_to_missing_attributes(self):
-        """When a cfg-like object is missing an attribute entirely (as can
-        happen for partial mocks), the resolver must not raise."""
         class Partial:
             llm_chat_model = "only-chat"
         assert resolve_model(Partial(), Tier.FAST) == "only-chat"
 
-    @pytest.mark.unit
     def test_warmup_and_engine_pick_the_same_model(self):
-        """Warmup (listener) and routing (engine) must target the same model.
-        Both call resolve_model(cfg, Tier.FAST); this pins that there is no
-        second resolution path to drift."""
         cfg = _Cfg(fast="small-m", chat="big-m")
-        warmup_choice = resolve_model(cfg, Tier.FAST)
-        engine_choice = resolve_model(cfg, Tier.FAST)
-        assert warmup_choice == engine_choice == "small-m"
+        assert resolve_model(cfg, Tier.FAST) == resolve_model(cfg, Tier.CHAT) == "big-m"

@@ -211,54 +211,56 @@ class TestGetRequiredModels:
     """Tests for getting required models from config."""
 
     def test_returns_models_from_config(self):
-        """Returns chat and embed models from config."""
+        """Returns chat and, when enabled, embed models from config."""
         mock_settings = MagicMock()
+        mock_settings.llm_provider = "ollama"
         mock_settings.ollama_chat_model = "llama2:7b"
         mock_settings.ollama_embed_model = "nomic-embed-text"
-        mock_settings.fast_model = "gemma4:e2b"
+        mock_settings.embeddings_enabled = True
+        mock_settings.embedding_provider = "ollama"
 
         with patch("desktop_app.setup_wizard.load_settings", return_value=mock_settings):
             models = get_required_models()
 
-            assert "llama2:7b" in models
-            assert "nomic-embed-text" in models
+            assert models == ["llama2:7b", "nomic-embed-text"]
 
-    def test_includes_fast_model_when_different_from_chat(self):
-        """Includes the fast model when it differs from the chat model."""
+    def test_does_not_include_fast_model(self):
+        """There is no fast/intent model to download."""
         mock_settings = MagicMock()
-        mock_settings.ollama_chat_model = "gpt-oss:20b"  # Different from fast model
+        mock_settings.llm_provider = "ollama"
+        mock_settings.ollama_chat_model = "gpt-oss:20b"
         mock_settings.ollama_embed_model = "nomic-embed-text"
         mock_settings.fast_model = "gemma4:e2b"
+        mock_settings.embeddings_enabled = False
+        mock_settings.embedding_provider = ""
 
         with patch("desktop_app.setup_wizard.load_settings", return_value=mock_settings):
             models = get_required_models()
 
-            # Should have 3 models: chat, embed, and the fast model
-            assert len(models) == 3
-            assert "gpt-oss:20b" in models
-            assert "nomic-embed-text" in models
-            assert "gemma4:e2b" in models  # the fast model is always required
+            assert models == ["gpt-oss:20b"]
+            assert "gemma4:e2b" not in models
 
-    def test_fast_model_equal_to_chat_is_not_duplicated(self):
-        """When the fast model is the chat model, the pull list stays at two
-        entries — no duplicate download of the same model."""
+    def test_embeddings_are_optional(self):
+        """With embeddings disabled, only the chat model is required."""
         mock_settings = MagicMock()
+        mock_settings.llm_provider = "ollama"
         mock_settings.ollama_chat_model = "gemma4:e2b"
         mock_settings.ollama_embed_model = "nomic-embed-text"
         mock_settings.fast_model = "gemma4:e2b"
+        mock_settings.embeddings_enabled = False
+        mock_settings.embedding_provider = ""
 
         with patch("desktop_app.setup_wizard.load_settings", return_value=mock_settings):
             models = get_required_models()
-            assert len(models) == 2
-            assert models.count("gemma4:e2b") == 1
+            assert models == ["gemma4:e2b"]
 
     def test_returns_defaults_on_config_error(self):
-        """Returns default models if config can't be loaded."""
+        """Returns the default chat model if config can't be loaded."""
         with patch("desktop_app.setup_wizard.load_settings", side_effect=Exception("Config error")):
             models = get_required_models()
 
-            from jarvis.config import DEFAULT_CHAT_MODEL, DEFAULT_FAST_MODEL
-            assert set(models) == {DEFAULT_CHAT_MODEL, DEFAULT_FAST_MODEL, "nomic-embed-text"}
+        from jarvis.config import DEFAULT_CHAT_MODEL
+        assert models == [DEFAULT_CHAT_MODEL]
 
     def _cfg(self, **over):
         from types import SimpleNamespace
@@ -267,18 +269,28 @@ class TestGetRequiredModels:
             embedding_provider="",
             ollama_chat_model="gemma4:e2b",
             ollama_embed_model="nomic-embed-text",
+            embeddings_enabled=False,
             fast_model="gemma4:e2b",
         )
         base.update(over)
         return SimpleNamespace(**base)
 
-    def test_pure_ollama_requires_chat_embed_judge(self):
-        """The default local setup needs the chat model, embed model, and
-        (distinct) intent-judge model — all pulled from Ollama."""
+    def test_pure_ollama_requires_chat_only_by_default(self):
+        """Without optional embeddings, only the chat model is pulled."""
         cfg = self._cfg(llm_provider="ollama", ollama_chat_model="gpt-oss:20b")
         with patch("desktop_app.setup_wizard.load_settings", return_value=cfg):
             models = get_required_models()
-        assert models == ["gpt-oss:20b", "nomic-embed-text", "gemma4:e2b"]
+        assert models == ["gpt-oss:20b"]
+
+    def test_pure_ollama_with_embeddings_requires_chat_and_embed(self):
+        cfg = self._cfg(
+            llm_provider="ollama",
+            ollama_chat_model="gpt-oss:20b",
+            embeddings_enabled=True,
+        )
+        with patch("desktop_app.setup_wizard.load_settings", return_value=cfg):
+            models = get_required_models()
+        assert models == ["gpt-oss:20b", "nomic-embed-text"]
 
     def test_pure_openai_requires_no_ollama_models(self):
         """Chat, judge, and embeddings all remote: nothing to pull locally."""
@@ -295,6 +307,7 @@ class TestGetRequiredModels:
             llm_provider="openai_compatible",
             embedding_provider="ollama",
             ollama_chat_model="some-remote-model",
+            embeddings_enabled=True,
         )
         with patch("desktop_app.setup_wizard.load_settings", return_value=cfg):
             models = get_required_models()
@@ -310,7 +323,7 @@ class TestGetRequiredModels:
         )
         with patch("desktop_app.setup_wizard.load_settings", return_value=cfg):
             models = get_required_models()
-        assert models == ["gpt-oss:20b", "gemma4:e2b"]
+        assert models == ["gpt-oss:20b"]
 
 
 @pytest.fixture
@@ -484,7 +497,9 @@ class TestShouldShowSetupWizard:
             missing_models=["llama2:7b"],
         )
 
-        with patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
+        with patch("desktop_app.setup_wizard.load_settings",
+                   return_value=SimpleNamespace(llm_provider="ollama")), \
+             patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
             assert should_show_setup_wizard() is True
 
     def test_returns_false_when_server_not_running_but_cli_installed(self):
@@ -513,7 +528,9 @@ class TestShouldShowSetupWizard:
             missing_models=["llama2:7b"],
         )
 
-        with patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
+        with patch("desktop_app.setup_wizard.load_settings",
+                   return_value=SimpleNamespace(llm_provider="ollama")), \
+             patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
             assert should_show_setup_wizard() is True
 
     def test_returns_false_for_openai_compatible_provider(self):
@@ -540,7 +557,9 @@ class TestShouldShowSetupWizard:
             is_server_running=False,
             missing_models=[],
         )
-        with patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
+        with patch("desktop_app.setup_wizard.load_settings",
+                   return_value=SimpleNamespace(llm_provider="ollama")), \
+             patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
             assert should_show_setup_wizard(force_server_check=True) is True
 
     def test_force_server_check_still_returns_true_when_cli_missing(self):
@@ -550,7 +569,9 @@ class TestShouldShowSetupWizard:
             is_server_running=False,
             missing_models=[],
         )
-        with patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
+        with patch("desktop_app.setup_wizard.load_settings",
+                   return_value=SimpleNamespace(llm_provider="ollama")), \
+             patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
             assert should_show_setup_wizard(force_server_check=True) is True
 
     def test_force_server_check_ignored_for_openai_compatible(self):
@@ -1167,8 +1188,9 @@ class TestModelOptions:
         """Model options include both recommended and lightweight options."""
         from desktop_app.setup_wizard import ModelsPage
 
-        assert "qwen3.8:27b" in ModelsPage.MODEL_OPTIONS
         assert DEFAULT_CHAT_MODEL in ModelsPage.MODEL_OPTIONS
+        assert "qwen3.5:0.8b" not in ModelsPage.MODEL_OPTIONS
+        assert "qwen3.8:27b" not in ModelsPage.MODEL_OPTIONS
 
     def test_model_options_have_required_fields(self):
         """Each model option has required info fields."""
@@ -1208,18 +1230,23 @@ class TestModelsPageUI:
         assert isinstance(page._fast_combo, QComboBox)
         assert page._fast_combo.count() == len(ModelsPage._FAST_MODEL_IDS)
 
-    def test_defaults_to_unlinked(self, qapp):
+    def test_defaults_to_single_model(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
         page = ModelsPage()
-        assert page._linked is False
-        assert page._link_cb.isChecked() is False
+        assert page._linked is True
+        assert page._link_cb.isChecked() is True
+        assert page._link_cb.isHidden() is True
+        assert page._fast_combo.isHidden() is True
 
-    def test_default_fast_model_is_gemma4_e2b(self, qapp):
+    def test_single_model_matches_chat_model(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
+        from jarvis.config import DEFAULT_CHAT_MODEL
         with patch("desktop_app.setup_wizard.detect_total_vram_mb", return_value=None):
             page = ModelsPage()
-        assert page._fast_model == "gemma4:e2b"
-        assert page._fast_combo.currentData() == "gemma4:e2b"
+        assert page._fast_model == DEFAULT_CHAT_MODEL
+        assert page._fast_model == page._chat_model
+        assert page._fast_combo.currentData() == DEFAULT_CHAT_MODEL
+        assert page._fast_combo.isHidden() is True
 
     def test_default_chat_model_is_default_config_model(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
@@ -1231,49 +1258,50 @@ class TestModelsPageUI:
         assert page._chat_model == DEFAULT_CHAT_MODEL
         assert page._chat_combo.currentData() == DEFAULT_CHAT_MODEL
 
-    def test_initialize_page_stays_unlinked(self, qapp):
+    def test_initialize_page_is_single_model(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
         page = ModelsPage()
         page.initializePage()
-        assert page._linked is False
-        assert page._link_cb.isChecked() is False
+        assert page._linked is True
+        assert page._link_cb.isChecked() is True
+        assert page._link_cb.isHidden() is True
+        assert page._fast_combo.isHidden() is True
 
     def test_linked_mode_syncs_both_combos(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
+        from jarvis.config import DEFAULT_CHAT_MODEL
         page = ModelsPage()
         page._link_cb.setChecked(True)
         assert page._linked is True
-        idx = page._chat_combo.findData("qwen3.5:0.8b")
+        idx = page._chat_combo.findData(DEFAULT_CHAT_MODEL)
         assert idx >= 0
         page._chat_combo.setCurrentIndex(idx)
-        assert page._fast_model == "qwen3.5:0.8b"
-        assert page._fast_combo.currentData() == "qwen3.5:0.8b"
+        assert page._fast_model == DEFAULT_CHAT_MODEL
+        assert page._fast_combo.currentData() == DEFAULT_CHAT_MODEL
 
-    def test_unlinked_mode_allows_independent_selection(self, qapp):
+    def test_single_model_mode_has_no_independent_fast_choice(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
         with patch("desktop_app.setup_wizard.detect_total_vram_mb", return_value=None):
             page = ModelsPage()
-        assert page._linked is False
-        idx = page._fast_combo.findData("qwen3.5:0.8b")
-        assert idx >= 0
-        page._fast_combo.setCurrentIndex(idx)
-        assert page._fast_model == "qwen3.5:0.8b"
-        assert page._chat_model != "qwen3.5:0.8b"
+        assert page._linked is True
+        assert page._fast_combo.isHidden() is True
+        assert page._fast_model == page._chat_model
 
-    def test_auto_downgrades_fast_model_when_smaller_chat_selected(self, qapp):
+    def test_fast_model_always_mirrors_chat_model(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
+        from jarvis.config import DEFAULT_CHAT_MODEL
         page = ModelsPage()
-        idx = page._chat_combo.findData("qwen3.5:0.8b")
+        idx = page._chat_combo.findData(DEFAULT_CHAT_MODEL)
         assert idx >= 0
         page._chat_combo.setCurrentIndex(idx)
-        assert page._fast_model == "qwen3.5:0.8b"
+        assert page._fast_model == DEFAULT_CHAT_MODEL
 
-    def test_fast_combo_uses_data_keys_for_fast_suitable_models(self, qapp):
+    def test_fast_combo_contains_only_the_single_model(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
+        from jarvis.config import DEFAULT_CHAT_MODEL
         page = ModelsPage()
         datas = [page._fast_combo.itemData(i) for i in range(page._fast_combo.count())]
-        for d in datas:
-            assert d in ModelsPage._FAST_MODEL_IDS
+        assert datas == [DEFAULT_CHAT_MODEL]
 
 
 @pytest.mark.unit
@@ -1281,35 +1309,37 @@ class TestModelsPageUI:
 class TestOpenAICompatiblePageDefaults:
     """Tests for default link state and fast model in OpenAI compatible page."""
 
-    def test_defaults_to_unlinked(self, qapp):
+    def test_defaults_to_single_model(self, qapp):
         from desktop_app.setup_wizard import OpenAICompatiblePage
         page = OpenAICompatiblePage()
-        assert page._openai_linked is False
-        assert page._openai_link_cb.isChecked() is False
+        assert page._openai_linked is True
+        assert page._openai_link_cb.isChecked() is True
+        assert page._openai_link_cb.isHidden() is True
 
-    def test_fast_model_selector_visible_by_default(self, qapp):
+    def test_fast_model_selector_hidden_by_default(self, qapp):
         from desktop_app.setup_wizard import OpenAICompatiblePage
         page = OpenAICompatiblePage()
-        assert page._openai_linked is False
-        assert page._fast_label.isHidden() is False
-        assert page._fast_model_combo.isHidden() is False
+        assert page._openai_linked is True
+        assert page._fast_label.isHidden() is True
+        assert page._fast_model_combo.isHidden() is True
 
-    def test_fast_model_defaults_to_gemma4_e2b_when_in_model_list(self, qapp):
+    def test_fast_model_mirrors_chat_model(self, qapp):
         from desktop_app.setup_wizard import OpenAICompatiblePage
         page = OpenAICompatiblePage()
-        page._populate_models(["gemma4:e2b", "llama-3-8b", "nomic-embed-text"])
-        assert page._fast_model_combo.currentText() == "gemma4:e2b"
+        page._populate_models(["qwen2.5-coder-0.5b-instruct", "llama-3-8b", "nomic-embed-text"])
+        assert page._fast_model_combo.currentText() == "qwen2.5-coder-0.5b-instruct"
 
-    def test_fast_model_stays_empty_when_gemma4_not_available(self, qapp):
+    def test_fast_model_mirrors_chat_when_not_gemma(self, qapp):
         from desktop_app.setup_wizard import OpenAICompatiblePage
         page = OpenAICompatiblePage()
         page._populate_models(["llama-3-8b", "phi-3", "nomic-embed-text"])
-        assert page._fast_model_combo.currentText() == ""
+        assert page._fast_model_combo.currentText() == "llama-3-8b"
 
-    def test_link_toggle_shows_hides_fast_selector(self, qapp):
+    def test_fast_selector_stays_hidden_in_single_model_mode(self, qapp):
         from desktop_app.setup_wizard import OpenAICompatiblePage
         page = OpenAICompatiblePage()
-        assert page._fast_label.isHidden() is False
+        assert page._fast_label.isHidden() is True
+        assert page._fast_model_combo.isHidden() is True
         page._openai_link_cb.setChecked(True)
         assert page._fast_label.isHidden() is True
         assert page._fast_model_combo.isHidden() is True
@@ -1342,7 +1372,9 @@ class TestWizardMemoryBudget:
         embed = page.findChild(QDoubleSpinBox, "memory_embed")
         summary = page.findChild(QLabel, "memory_summary")
         assert chat.value() == required_vram_mb(known_model) / 1024
-        assert embed.value() == 1
+        # Embeddings are opt-in; their estimate is only prefilled when enabled.
+        if embed.value():
+            assert embed.value() == 1
         assert "estimate" in summary.text().lower()
 
         before = summary.text()
@@ -1419,6 +1451,10 @@ class TestWizardMemoryBudget:
             whisper_model="small",
             ollama_embed_model="nomic-embed-text",
             ollama_base_url="http://localhost:11434",
+            embeddings_enabled=True,
+            embedding_model="nomic-embed-text",
+            llm_chat_model="custom-model",
+            llm_base_url="http://model-host:8000/v1",
         )
         with patch("desktop_app.setup_wizard.load_settings", return_value=settings):
             page = OpenAICompatiblePage()
@@ -1486,6 +1522,10 @@ class TestWizardMemoryBudget:
             whisper_model="small",
             ollama_embed_model="nomic-embed-text",
             ollama_base_url="http://localhost:11434",
+            embeddings_enabled=True,
+            embedding_model="nomic-embed-text",
+            llm_chat_model="custom-chat",
+            llm_base_url="http://localhost:8000/v1",
         )
         with patch("desktop_app.setup_wizard.load_settings", return_value=settings):
             page = OpenAICompatiblePage()
@@ -1579,7 +1619,9 @@ class TestDefaultModelDetection:
             missing_models=[DEFAULT_CHAT_MODEL],
         )
 
-        with patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
+        with patch("desktop_app.setup_wizard.load_settings",
+                   return_value=SimpleNamespace(llm_provider="ollama")), \
+             patch("desktop_app.setup_wizard.check_ollama_status", return_value=mock_status):
             assert should_show_setup_wizard() is True
 
     def test_wizard_not_shown_when_small_model_installed(self):

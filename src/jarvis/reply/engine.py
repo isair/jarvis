@@ -1257,6 +1257,49 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     # Step 1: Redact sensitive information
     redacted = redact(text)
     transcript_context = speech_context.render() if speech_context else ""
+
+    # Step 1b: Deterministic fast path. Everyday commands (system stats,
+    # time, weather, app launch, volume, HA lights, identity) never reach
+    # the planner, the tool router or the chat model. This is what keeps
+    # simple requests off LM Studio and avoids the 20s intent/planner path.
+    try:
+        from ..listening.intent_router import route_deterministic
+        _route = route_deterministic(redacted, cfg)
+    except Exception as _route_exc:
+        debug_log(f"deterministic router unavailable: {_route_exc}", "planning")
+        _route = None
+    if _route is not None:
+        if _route.reply:
+            debug_log(f"deterministic reply: {redacted!r}", "planning")
+            return _route.reply
+        if _route.tool:
+            # Import under a private name so the module-level
+            # run_tool_with_retries remains the free variable used by the
+            # nested tool runner below (a local binding would shadow it and
+            # raise NameError on non-deterministic turns).
+            from ..tools.registry import run_tool_with_retries as _run_tool_with_retries
+            debug_log(f"deterministic tool: {_route.tool} {redacted!r}", "planning")
+            _result = _run_tool_with_retries(
+                db=db,
+                cfg=cfg,
+                tool_name=_route.tool,
+                tool_args=_route.args,
+                system_prompt="",
+                original_prompt=redacted,
+                redacted_text=redacted,
+                max_retries=0,
+                language=language,
+                transcript_context=transcript_context,
+                cancel_event=cancel_event,
+            )
+            if _result.success and _result.reply_text:
+                return _result.reply_text
+            _message = (_result.reply_text or _result.error_message
+                        or "Ich konnte diesen Befehl nicht ausführen.")
+            debug_log(f"deterministic tool failed: {_message}", "planning")
+            return _message
+
+    transcript_context = speech_context.render() if speech_context else ""
     context_signature = sha256(transcript_context.encode()).hexdigest() if transcript_context else ""
 
     # Step 2: Check for recent dialogue context

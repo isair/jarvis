@@ -124,77 +124,76 @@ def _build_field_metadata() -> List[FieldMeta]:
                                 category=cat, field_type=ftype, **kw))
 
     # --- LLM & AI Models ---
+    # LM Studio is the only chat provider and qwen2.5-coder-0.5b-instruct is
+    # the only chat model. Intent/tool routing is deterministic; there is no
+    # fast or judge model to configure.
     model_choices = [(mid, info["name"]) for mid, info in SUPPORTED_CHAT_MODELS.items()]
-    f("ollama_chat_model", "Chat Model", "Primary LLM for conversations",
+    f("llm_chat_model", "Chat Model", "The single LM Studio chat model",
       "llm", "choice", choices=model_choices)
-    f("ollama_embed_model", "Embedding Model", "Model for text embeddings",
-      "llm", "str")
-    f("ollama_base_url", "Ollama URL", "Ollama server base URL",
+    f("llm_base_url", "LM Studio URL",
+      "LM Studio OpenAI-compatible server (default http://127.0.0.1:1234/v1)",
       "llm", "str")
     f("llm_chat_timeout_sec", "Chat Timeout", "Max seconds for chat responses",
       "llm", "float", min_val=10, max_val=600, step=10, suffix="s")
     f("llm_tools_timeout_sec", "Tools Timeout", "Max seconds for tool calls",
       "llm", "float", min_val=10, max_val=600, step=10, suffix="s")
-    f("llm_embedding_timeout_sec", "Embedding Timeout", "Max seconds for embeddings",
+    f("llm_embedding_timeout_sec", "Embedding Timeout",
+      "Max seconds for optional embedding requests (embeddings are off by default)",
       "llm", "float", min_val=5, max_val=300, step=5, suffix="s")
-    f("fast_model", "Fast Model",
-      "Small, quick model for real-time work: voice intent, tool routing, "
-      "quick classifications. Automatic picks the right default for your provider",
-      "llm", "choice", choices=[("", "Automatic (recommended)")] + model_choices)
-    f("intent_judge_timeout_sec", "Intent Judge Timeout",
-      "Max seconds for intent judgement",
-      "llm", "float", min_val=1, max_val=30, step=0.5, suffix="s")
+    f("embeddings_enabled", "Embeddings (optional)",
+      "Enable semantic memory/document embeddings. Disabled by default; "
+      "memory search falls back to full-text search.",
+      "llm", "bool")
     f("llm_thinking_enabled", "Chat Thinking Mode",
       "Let the chat model think/reason before answering (slower but may improve quality)",
       "llm", "bool")
-    f("intent_judge_thinking_enabled", "Intent Judge Thinking Mode",
-      "Let the intent judge think before classifying (adds latency to wake detection)",
-      "llm", "bool")
 
     # --- LLM Provider ---
-    # Selects which local runtime serves the LLM. The connection and model
-    # fields below are nullable: leaving them empty falls back to the Ollama
-    # settings on the "LLM & AI Models" page, so a default (Ollama) install
-    # never needs to touch this page.
-    f("llm_provider", "Provider", "Which local runtime serves the LLM",
+    # LM Studio is the only chat runtime. The model/URL fields live on the
+    # LLM & AI Models page so there is a single source of truth.
+    f("llm_provider", "Provider", "Local LLM runtime (LM Studio)",
       "llm_provider", "choice",
-      choices=[("ollama", "Ollama (local)"),
-               ("openai_compatible", "OpenAI-compatible server")])
-    f("llm_base_url", "Base URL",
-      "Provider API base URL (e.g. http://localhost:1234/v1 for LM Studio). "
-      "Leave empty to use the Ollama URL.",
-      "llm_provider", "str", nullable=True)
+      choices=[("openai_compatible", "LM Studio (OpenAI-compatible)")])
     f("llm_api_key", "API Key",
-      "Bearer token for the provider, if it requires one. Leave empty for none.",
+      "Bearer token for LM Studio, if it requires one. Leave empty for none.",
       "llm_provider", "password", nullable=True)
-    f("llm_chat_model", "Chat Model",
-      "Model name the provider exposes. Leave empty to use the Ollama chat model.",
-      "llm_provider", "str", nullable=True)
     f("embedding_provider", "Embedding Provider",
-      "Runtime for embeddings. Leave on 'Same as chat provider' unless your "
-      "chat runtime has no embeddings endpoint (then route them to Ollama).",
+      "Runtime for optional embeddings. Leave on 'Same as chat provider' "
+      "unless your runtime has no embeddings endpoint.",
       "llm_provider", "choice",
       choices=[("", "Same as chat provider"),
-               ("ollama", "Ollama (local)"),
                ("openai_compatible", "OpenAI-compatible server")])
     f("embedding_base_url", "Embedding Base URL",
-      "Override base URL for embeddings. Leave empty to inherit from the "
-      "chat provider (or the Ollama URL).",
+      "Override base URL for optional embeddings. Leave empty to inherit "
+      "from LM Studio.",
       "llm_provider", "str", nullable=True)
     f("embedding_api_key", "Embedding API Key",
-      "Override bearer token for embeddings. Leave empty to inherit the chat key.",
+      "Override bearer token for optional embeddings. Leave empty to inherit "
+      "the LM Studio key.",
       "llm_provider", "password", nullable=True)
     f("embedding_model", "Embedding Model",
-      "Embedding model name. Leave empty to use the Ollama embedding model.",
+      "Optional embedding model name. Empty means embeddings are disabled.",
       "llm_provider", "str", nullable=True)
 
     # --- Text-to-Speech ---
     f("tts_enabled", "Enable TTS", "Enable text-to-speech output",
       "tts", "bool")
     f("tts_engine", "TTS Engine", "Speech synthesis engine",
-      "tts", "choice", choices=[("piper", "Piper (Neural)"), ("chatterbox", "Chatterbox (Voice Cloning)")])
+      "tts", "choice",
+      choices=[("home_assistant", "Home Assistant Pico (default)"),
+               ("piper", "Piper (Neural, local)"),
+               ("chatterbox", "Chatterbox (Voice Cloning, local)")])
     f("tts_rate", "Speech Rate", "Words per minute (200 = normal)",
       "tts", "int", min_val=80, max_val=400, step=10, suffix="WPM", nullable=True)
+    f("tts_home_assistant_url", "Home Assistant URL",
+      "Home Assistant base URL for Pico TTS synthesis",
+      "tts", "str")
+    f("tts_home_assistant_entity_id", "Pico TTS Entity",
+      "Home Assistant TTS entity/engine ID",
+      "tts", "str")
+    f("tts_home_assistant_token_file", "Home Assistant Token File",
+      "File containing the HA bearer token",
+      "tts", "str", nullable=True)
 
     # --- Piper TTS ---
     f("tts_piper_length_scale", "Speed Scale",
@@ -450,6 +449,17 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("dictation_custom_dictionary", "Custom Dictionary",
       "Correction rules for dictation. Use 'wrong -> right' format (e.g. 'Jarvice -> Jarvis')",
       "features", "list")
+
+    # --- Home Assistant ---
+    f("home_assistant_url", "Home Assistant URL",
+      "Base URL for local tool actions such as light control",
+      "advanced", "str")
+    f("home_assistant_light_entity", "Default Light Entity",
+      "Entity ID used when a voice command does not name a light",
+      "advanced", "str")
+    f("home_assistant_token_file", "Home Assistant Token File",
+      "File containing the HA bearer token for local tool actions",
+      "advanced", "str", nullable=True)
 
     # --- Advanced ---
     f("echo_energy_threshold", "Echo Energy Threshold",

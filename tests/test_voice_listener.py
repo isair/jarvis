@@ -1571,7 +1571,7 @@ def _make_listener_for_warmup(
                 ])
 
                 from jarvis.listening.listener import VoiceListener
-                from jarvis.listening.intent_judge import IntentJudge, IntentJudgeConfig
+                from jarvis.listening.intent_router import DeterministicIntentJudge
 
                 mock_cfg = _create_mock_config()
                 mock_cfg.ollama_chat_model = chat_model
@@ -1588,219 +1588,34 @@ def _make_listener_for_warmup(
 
                 listener = VoiceListener(MagicMock(), mock_cfg, MagicMock(), MagicMock())
 
-                if judge_model is not None:
-                    listener._intent_judge = IntentJudge(
-                        IntentJudgeConfig(model=judge_model, cfg=mock_cfg)
-                    )
-                else:
-                    listener._intent_judge = None
+                listener._intent_judge = DeterministicIntentJudge(mock_cfg)
                 return listener
 
 
 class TestLlmWarmup:
-    """Tests for VoiceListener._start_llm_warmup orchestration."""
+    """Single-model Jarvis must not warm up judge/router/embed models."""
 
-    def test_spawns_threads_for_chat_and_distinct_judge(self):
-        """Two threads when chat and judge point at different models."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1", judge_model="gemma4:e2b"
-        )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=True
-        ) as chat_warm, patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ) as judge_warm:
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert len(threads) == 2
-        assert chat_warm.call_args.args[1] == "llama3.1"
-        assert judge_warm.call_args.args[1] == "gemma4:e2b"
-        assert listener._llm_warmup_results["chat"] == ("llama3.1", True)
-        assert listener._llm_warmup_results["judge"] == ("gemma4:e2b", True)
-
-    def test_deduplicates_when_chat_and_judge_share_model(self):
-        """One warmup covers both roles when models match."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1", judge_model="llama3.1"
-        )
-        with patch("jarvis.listening.listener.warm_up_chat_model", return_value=True) as warm:
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert len(threads) == 1
-        assert warm.call_count == 1
-        assert listener._llm_warmup_results["chat"] == ("llama3.1", True)
-        assert listener._llm_warmup_results["judge"] == ("llama3.1", True)
-
-    def test_judge_only_when_no_chat_model(self):
-        """Judge still warms when chat model is absent."""
-        listener = _make_listener_for_warmup(chat_model="", judge_model="gemma4:e2b")
-        with patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ) as warm:
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert len(threads) == 1
-        assert warm.call_count == 1
-        assert listener._llm_warmup_results["judge"] == ("gemma4:e2b", True)
-        assert "chat" not in listener._llm_warmup_results
-
-    def test_empty_when_nothing_to_warm(self):
-        """No threads returned when chat and judge are both absent."""
-        listener = _make_listener_for_warmup(chat_model="", judge_model=None)
+    def test_no_model_warmup_threads_or_results(self):
+        listener = _make_listener_for_warmup(chat_model="qwen2.5-coder-0.5b-instruct")
         threads = listener._start_llm_warmup()
         assert threads == []
         assert listener._llm_warmup_results == {}
 
-    def test_records_failure_from_helper(self):
-        """A False return from the helper shows up in the results dict."""
+    def test_report_documents_on_demand_load(self):
+        listener = _make_listener_for_warmup(chat_model="qwen2.5-coder-0.5b-instruct")
+        listener._llm_warmup_results = {"chat": ("old", True)}
+        listener._report_llm_warmup()
+        assert listener._llm_warmup_results == {}
+
+    def test_no_judge_or_embed_warmup_even_if_configured(self):
         listener = _make_listener_for_warmup(
-            chat_model="llama3.1", judge_model="gemma4:e2b"
-        )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=False
-        ), patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=False
-        ):
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert listener._llm_warmup_results["chat"] == ("llama3.1", False)
-        assert listener._llm_warmup_results["judge"] == ("gemma4:e2b", False)
-
-    def test_warms_embed_model_separately(self):
-        """Embed model gets its own warmup thread when distinct from chat."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1", embed_model="nomic-embed-text"
-        )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=True
-        ) as chat_warm, patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ) as judge_warm, patch(
-            "jarvis.listening.listener.get_embedding_backend"
-        ) as mock_get_embed:
-            mock_embed_backend = MagicMock()
-            mock_embed_backend.embed.return_value = [0.1, 0.2, 0.3]
-            mock_get_embed.return_value = mock_embed_backend
-
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert len(threads) == 3
-        assert chat_warm.call_args.args[1] == "llama3.1"
-        assert mock_embed_backend.embed.call_args.args == ("ping", "nomic-embed-text")
-        assert listener._llm_warmup_results["embed"] == ("nomic-embed-text", True)
-
-    def test_skips_embed_warmup_when_empty(self):
-        """No embed warmup thread when embedding_model is not configured."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1", embed_model=""
-        )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.listener.get_embedding_backend"
-        ) as mock_get_embed:
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert len(threads) == 2
-        assert not mock_get_embed.called
-        assert "embed" not in listener._llm_warmup_results
-
-    def test_embed_warmup_records_failure(self):
-        """None from embed() surfaces in the results dict as False."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1", embed_model="nomic-embed-text"
-        )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.listener.get_embedding_backend"
-        ) as mock_get_embed:
-            mock_embed_backend = MagicMock()
-            mock_embed_backend.embed.return_value = None
-            mock_get_embed.return_value = mock_embed_backend
-
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert listener._llm_warmup_results["embed"] == ("nomic-embed-text", False)
-
-    def test_embed_warmup_stores_failure_on_backend_init_exception(self):
-        """An exception in get_embedding_backend is caught and stored as False."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1", embed_model="nomic-embed-text"
-        )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.listener.get_embedding_backend"
-        ) as mock_get_embed:
-            mock_get_embed.side_effect = RuntimeError("backend init crashed")
-
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert listener._llm_warmup_results["embed"] == ("nomic-embed-text", False)
-
-    def test_embed_warmup_stores_failure_on_embed_exception(self):
-        """An exception in embed() is caught and stored as False."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1", embed_model="nomic-embed-text"
-        )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ), patch(
-            "jarvis.listening.listener.get_embedding_backend"
-        ) as mock_get_embed:
-            mock_embed_backend = MagicMock()
-            mock_embed_backend.embed.side_effect = ConnectionError("server down")
-            mock_get_embed.return_value = mock_embed_backend
-
-            threads = listener._start_llm_warmup()
-            for t in threads:
-                t.join(timeout=2.0)
-
-        assert listener._llm_warmup_results["embed"] == ("nomic-embed-text", False)
-
-    def test_low_power_mode_skips_llm_warmup(self):
-        """Low-power sessions do not pre-load LLMs at listener startup."""
-        listener = _make_listener_for_warmup(
-            chat_model="llama3.1",
+            chat_model="qwen2.5-coder-0.5b-instruct",
             judge_model="gemma4:e2b",
-            low_power_mode=True,
+            embed_model="nomic-embed-text",
         )
-        with patch(
-            "jarvis.listening.listener.warm_up_chat_model", return_value=True
-        ) as chat_warm, patch(
-            "jarvis.listening.intent_judge.warm_up_chat_model", return_value=True
-        ) as judge_warm:
-            threads = listener._start_llm_warmup()
-
+        threads = listener._start_llm_warmup()
         assert threads == []
         assert listener._llm_warmup_results == {}
-        chat_warm.assert_not_called()
-        judge_warm.assert_not_called()
 
 
 class TestWhisperWarmup:

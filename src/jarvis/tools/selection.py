@@ -500,23 +500,10 @@ def select_tools(
     """
     if strategy == ToolSelectionStrategy.KEYWORD:
         return _select_keyword(query, builtin_tools, mcp_tools)
-    elif strategy == ToolSelectionStrategy.EMBEDDING:
-        if embedding_backend is None:
-            debug_log("Embedding tool selection: no backend supplied, falling back to all tools", "planning")
-            return _all_tool_names(builtin_tools, mcp_tools)
-        return _select_embedding(
-            query, builtin_tools, mcp_tools,
-            embedding_backend, embed_model, embed_timeout_sec,
-        )
-    elif strategy == ToolSelectionStrategy.LLM:
-        if llm_backend is None:
-            debug_log("LLM tool selection: no backend supplied, falling back to keyword strategy", "planning")
-            return _select_keyword(query, builtin_tools, mcp_tools)
-        return _select_llm(
-            query, builtin_tools, mcp_tools,
-            llm_backend, llm_model, llm_timeout_sec,
-            context_hint=context_hint,
-            transcript_context=transcript_context,
-        )
+    elif strategy in (ToolSelectionStrategy.EMBEDDING, ToolSelectionStrategy.LLM):
+        # Phase 20: no LLM/embedding tool selection. Routing is deterministic
+        # and optional embeddings are for memory search, not tool picks.
+        debug_log("LLM/embedding tool selection disabled; using keyword selection", "planning")
+        return _select_keyword(query, builtin_tools, mcp_tools)
     else:
         return _all_tool_names(builtin_tools, mcp_tools)

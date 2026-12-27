@@ -22,62 +22,36 @@ _NO_PLACE_SENTINELS = frozenset({
 })
 
 
-def _extract_place_from_user_text(text: str, cfg) -> Optional[str]:
-    """Ask a small LLM to pull a place name out of the user's utterance.
+def _extract_place_from_user_text(text: str, cfg=None) -> Optional[str]:
+    """Deterministically pull a named place out of a weather utterance.
 
-    Used as a last-ditch fallback when the tool-calling LLM didn't fill the
-    ``location`` argument AND GeoIP auto-detect is unavailable. Small chat
-    models (e.g. gemma4:e2b) regularly fail to propagate a city into tool
-    args even when the user literally just said one — pulling the place
-    straight from the user's text sidesteps that weakness so the user
-    doesn't have to keep repeating themselves.
-
-    Returns ``None`` when no place is named, the call fails, or the
-    extractor gives back something that doesn't look like a place.
+    This replaces the former LLM extraction call so ordinary weather
+    questions never need a second model. It understands common
+    "in/city", "for/city" and bare-city forms and returns None when no
+    plausible place is present.
     """
     if not isinstance(text, str) or not text.strip():
         return None
-    if cfg is None:
-        return None
+    import re
 
-    from ...llm import resolve_model, Tier
-    model = resolve_model(cfg, Tier.FAST)
-    if not model:
-        return None
-
-    sys_prompt = (
-        "You extract a single place name from a user's utterance so a weather "
-        "tool can look it up. Reply with ONLY the place name (city, town, or "
-        "country), with no punctuation, quotes, or explanation. If the user "
-        "did not name any place, reply with exactly: none"
-    )
-    user_prompt = f"User utterance: {text}\n\nPlace:"
-
-    try:
-        resp = get_llm_backend(cfg).direct(
-            model, sys_prompt, user_prompt,
-            timeout_sec=float(getattr(cfg, "llm_tools_timeout_sec", 8.0)),
-            max_tokens=_PLACE_TOKEN_BUDGET,
-        )
-    except Exception as e:
-        debug_log(f"    ⚠️ place extraction failed: {e}", "tools")
-        return None
-
-    if not resp or not isinstance(resp, str):
-        return None
-
-    # Strip punctuation and quotes the extractor might wrap around the name.
-    place = resp.strip().strip("'\"`*.,:;!?()[]{}<>").split("\n", 1)[0].strip()
-    if not place:
-        return None
-    if place.lower() in _NO_PLACE_SENTINELS:
-        return None
-    # Bound explanatory output while retaining punctuation within place names.
-    # Short names such as "New York", "Stratford-upon-Avon" and "São Paulo"
-    # fit within the five-word limit.
-    if len(place) > 60 or len(place.split()) > 5:
-        return None
-    return place
+    patterns = [
+        r"\bin(?: der| dem| der| eine| einem)?\s+([A-Z][A-Za-zÄÖÜäöüß\-]*(?:\s+[A-Z][A-Za-zÄÖÜäöüß\-]*){0,3})",
+        r"\bfor\s+([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})",
+        r"\bto\s+([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        place = match.group(1).strip(" ?.,!;:")
+        place = re.sub(r"\b(jetzt|heute|morgen|aktuell|bitte|mal|rage|woher)\b.*$", "", place, flags=re.I)
+        place = place.strip(" ?.,!;:")
+        if not place or len(place) < 2:
+            continue
+        if place.casefold() in {"was", "wie", "wo", "wer", "wetter", "regen", "schnee"}:
+            continue
+        return place
+    return None
 
 
 # WMO Weather interpretation codes
@@ -241,8 +215,7 @@ class WeatherTool(Tool):
                     # "I need it for London" → "please tell me which city"
                     # ping-pong loop.
                     user_text = getattr(context, "redacted_text", "") or ""
-                    cfg = getattr(context, "cfg", None)
-                    extracted = _extract_place_from_user_text(user_text, cfg)
+                    extracted = _extract_place_from_user_text(user_text)
                     if extracted:
                         debug_log(
                             f"    📍 auto-detect unavailable; extracted place from user text: '{extracted}'",
@@ -256,8 +229,11 @@ class WeatherTool(Tool):
                         return ToolExecutionResult(
                             success=False,
                             reply_text=(
-                                "I couldn't auto-detect your location. "
-                                "Please tell me which city to check the weather for."
+                                ("I couldn't auto-detect your location. "
+                                 "Please tell me which city to check the weather for."
+                                 if str(getattr(context, "language", "") or "").lower().startswith("en") else
+                                 "Ich konnte deinen Standort nicht automatisch ermitteln. "
+                                 "Sag mir bitte, für welche Stadt du das Wetter sehen willst.")
                             ),
                             missing_context="location",
                         )
@@ -287,7 +263,9 @@ class WeatherTool(Tool):
                 if not geo_data.get("results"):
                     return ToolExecutionResult(
                         success=False,
-                        reply_text=f"Could not find location '{location_str}'. Try a different city name or spelling."
+                        reply_text=(f"Ort '{location_str}' nicht gefunden. Versuch einen anderen Stadtnamen."
+                                    if str(getattr(context, "language", "") or "").lower().startswith("en") is False else
+                                    f"Could not find location '{location_str}'. Try a different city name or spelling.")
                     )
 
                 place = geo_data["results"][0]
@@ -328,7 +306,9 @@ class WeatherTool(Tool):
             if not current:
                 return ToolExecutionResult(
                     success=False,
-                    reply_text=f"Weather data temporarily unavailable for {location_display}."
+                    reply_text=(f"Wetterdaten für {location_display} sind vorübergehend nicht verfügbar."
+                                if str(getattr(context, "language", "") or "").lower().startswith("en") is False else
+                                f"Weather data temporarily unavailable for {location_display}.")
                 )
 
             # Extract current weather values
@@ -400,7 +380,8 @@ class WeatherTool(Tool):
 
                 if hourly_lines:
                     lines.append("")
-                    lines.append("Today's forecast (upcoming hours):")
+                    lines.append("Tagesprognose (kommende Stunden):" if lang != "en"
+                                 else "Today's forecast (upcoming hours):")
                     lines.extend(hourly_lines)
 
             # Append daily forecast
@@ -412,12 +393,20 @@ class WeatherTool(Tool):
 
             if daily_dates and daily_max and daily_min:
                 lines.append("")
-                lines.append("7-day forecast:")
+                lines.append("7-Tage-Prognose:" if lang != "en" else "7-day forecast:")
                 for i, date_str in enumerate(daily_dates):
                     if i < len(daily_max) and i < len(daily_min) and i < len(daily_codes):
                         desc = WMO_CODES.get(daily_codes[i], "")
                         try:
                             weekday = date.fromisoformat(date_str).strftime("%A")
+                            if lang != "en":
+                                _weekday_de = {
+                                    "Monday": "Montag", "Tuesday": "Dienstag",
+                                    "Wednesday": "Mittwoch", "Thursday": "Donnerstag",
+                                    "Friday": "Freitag", "Saturday": "Samstag",
+                                    "Sunday": "Sonntag",
+                                }
+                                weekday = _weekday_de.get(weekday, weekday)
                             calendar_label = f"{date_str} ({weekday})"
                         except (TypeError, ValueError):
                             calendar_label = str(date_str)

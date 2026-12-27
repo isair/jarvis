@@ -14,6 +14,7 @@ from .nutrition.fetch_meals import FetchMealsTool
 from .nutrition.delete_meal import DeleteMealTool
 from .weather import WeatherTool
 from .time_tool import TimeTool
+from .system_tools import SystemStatsTool, LaunchAppTool, SetVolumeTool, SetLightTool
 from .timer import TimerTool
 from .stop import StopTool
 
@@ -30,6 +31,10 @@ __all__ = [
     'DeleteMealTool',
     'WeatherTool',
     'TimeTool',
+    'SystemStatsTool',
+    'LaunchAppTool',
+    'SetVolumeTool',
+    'SetLightTool',
     'TimerTool',
     'StopTool',
 ]

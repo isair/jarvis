@@ -39,6 +39,8 @@ def resolve_model(cfg, tier: Tier) -> str:
     to the chat model so a context never receives an empty name.
     """
     chat = str(getattr(cfg, "llm_chat_model", "") or "").strip()
+    # There is exactly one chat model. Tier.FAST deliberately ignores any
+    # stale fast_model value so a second model can never be loaded.
     if tier is Tier.FAST:
-        return str(getattr(cfg, "fast_model", "") or "").strip() or chat
+        return chat
     return chat

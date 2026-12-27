@@ -31,12 +31,16 @@ from ..utils.audio_diagnostics import InputSignalLevels, input_device_label
 from .wake_detection import is_wake_word_detected, is_stop_command, is_stop_command_echo
 from .transcript_buffer import TranscriptBuffer
 from .vosk_stt import VoskSTT
-from .intent_judge import (
-    IntentJudge,
-    _is_low_power_mode_enabled,
-    create_intent_judge,
-    warm_up_chat_model,
-)
+from .intent_router import DeterministicIntentJudge
+
+
+def create_intent_judge(cfg):
+    """Return the deterministic intent router (kept for call-site compatibility).
+
+    The previous LLM judge is intentionally not used: simple commands must
+    never trigger a model load, and routing is deterministic.
+    """
+    return DeterministicIntentJudge(cfg)
 from ..debug import debug_log
 from ..llm import get_embedding_backend
 from ..utils.location import is_location_available
@@ -620,12 +624,9 @@ class VoiceListener(threading.Thread):
         self._transcript_buffer = TranscriptBuffer(max_duration_sec=self._buffer_duration)
         debug_log(f"transcript buffer initialised ({self._buffer_duration}s)", "voice")
 
-        # Intent judge (full context, larger model) - always used when available
-        self._intent_judge = create_intent_judge(self.cfg)
-        if self._intent_judge is not None:
-            debug_log(f"intent judge initialised (model: {self._intent_judge.config.model})", "voice")
-        else:
-            debug_log("intent judge unavailable, using simple wake word detection", "voice")
+        # Deterministic intent router: no LLM, no model load, no 20s timeout.
+        self._intent_judge = DeterministicIntentJudge(self.cfg)
+        debug_log("deterministic intent router initialised", "voice")
 
         # Thinking tune player
         self._tune_player: Optional = None
@@ -1738,141 +1739,22 @@ class VoiceListener(threading.Thread):
         return resolved_device
 
     def _report_llm_warmup(self) -> None:
-        """Describe model probes without claiming full role requests were tested."""
-        results = self._llm_warmup_results
-        groups = {}
-        for key, label in (('chat', 'chat'), ('judge', 'intent judge'), ('router', 'tool router')):
-            if key in results:
-                groups.setdefault(results[key], []).append(label)
-        for (name, ok), roles in groups.items():
-            status = 'passed' if ok else 'failed'
-            icon = '🔥' if ok else '⚠️'
-            print(f"     {icon} Model '{name}': warmup probe {status} (used by {', '.join(roles)})", flush=True)
-        if groups:
-            print("     ℹ️ Warmup checks model loading, not full requests or their timeouts.", flush=True)
-        if 'judge' in results:
-            timeout = float(getattr(self.cfg, 'intent_judge_timeout_sec', 6.0))
-            print(f"     🧠 Intent detection: {timeout:g}s timeout (full intent request not tested)", flush=True)
-        if 'embed' in results:
-            name, ok = results['embed']
-            if ok:
-                print(f"     📐 Embedding probe passed: '{name}'", flush=True)
-            else:
-                print(f"     ⚠️ Embedding probe failed: '{name}'. Check model availability and embedding settings.", flush=True)
+        """Report that no model warmup is performed (single on-demand model)."""
+        self._llm_warmup_results = {}
+        print("     ℹ️ LLM warmup disabled: one chat model loads on demand", flush=True)
+        debug_log("LLM warmup disabled: single chat model, on-demand load", "voice")
 
     def _start_llm_warmup(self) -> list[threading.Thread]:
-        """Pre-load chat and intent judge models via the active backend.
+        """No model warmup.
 
-        Warmup goes through ``warm_up_chat_model`` → ``LLMBackend.warm_up``,
-        so it pages models into Ollama's resident memory on the Ollama path
-        and sends a minimal inference to load the model on an OpenAI-
-        compatible server. Starts daemon threads concurrently so
-        warmup overlaps with Whisper initialisation. When both models point
-        at the same model, a single warmup covers both.
-
-        Results land in ``self._llm_warmup_results`` keyed by role. The
-        caller joins the returned threads with a shared deadline before
-        reporting the probe outcomes and announcing "Listening!". Full
-        role-specific requests and their deadlines are not exercised.
+        Jarvis has exactly one chat model and no intent/router/embed models.
+        Warming up at startup would add a model load and probes that can fail
+        for reasons unrelated to chat. LM Studio loads the model on the first
+        real request and the error is reported then.
         """
-        self._llm_warmup_results: dict[str, tuple[str, bool]] = {}
-
-        if _is_low_power_mode_enabled(self.cfg):
-            print("     🌱 Low power mode: LLM warmup skipped", flush=True)
-            debug_log("low power mode enabled: skipping LLM warmup", "voice")
-            return []
-
-        chat_model = str(getattr(self.cfg, "llm_chat_model", "") or "").strip()
-        # Cap warmup at 60s total: the join budget is hardcoded at 60s (see
-        # warmup-join logic below), so a longer per-thread timeout would
-        # leave daemon threads running after the deadline.
-        chat_timeout = min(
-            max(float(getattr(self.cfg, "llm_tools_timeout_sec", 8.0)), 60.0),
-            60.0,
-        )
-        judge = self._intent_judge
-        judge_model = judge.config.model if judge is not None else ""
-        shared_judge = bool(chat_model) and judge_model == chat_model
-
-        # Tool router — only warmed when the LLM selection strategy is active
-        # AND it points at a model distinct from chat/judge. Routing runs on
-        # the fast tier; resolving through the same tier helper the reply
-        # engine uses keeps warmup targeting whatever the engine will actually
-        # call. Skipping warmup for non-LLM strategies avoids loading a model
-        # that won't be used this session.
-        strategy = str(getattr(self.cfg, "tool_selection_strategy", "") or "").lower()
-        from ..llm import resolve_model, Tier
-        router_model_effective = resolve_model(self.cfg, Tier.FAST)
-        router_model = router_model_effective if strategy == "llm" else ""
-        shared_router = bool(router_model) and router_model in {chat_model, judge_model}
-
-        embed_model = str(getattr(self.cfg, "embedding_model", "") or "").strip()
-
-        threads: list[threading.Thread] = []
-
-        if chat_model:
-            def _warm_chat() -> None:
-                ok = warm_up_chat_model(self.cfg, chat_model, timeout=chat_timeout)
-                self._llm_warmup_results["chat"] = (chat_model, ok)
-                # When chat and judge share a model, one warmup covers both.
-                if shared_judge:
-                    self._llm_warmup_results["judge"] = (chat_model, ok)
-                # Router reusing chat_model is already covered.
-                if router_model and router_model == chat_model:
-                    self._llm_warmup_results["router"] = (chat_model, ok)
-
-            threads.append(threading.Thread(target=_warm_chat, daemon=True, name="warmup-chat"))
-
-        if judge is not None and not shared_judge:
-            def _warm_judge() -> None:
-                ok = judge.warm_up()
-                self._llm_warmup_results["judge"] = (judge_model, ok)
-                if router_model and router_model == judge_model:
-                    self._llm_warmup_results["router"] = (judge_model, ok)
-
-            threads.append(threading.Thread(target=_warm_judge, daemon=True, name="warmup-judge"))
-
-        if router_model and not shared_router:
-            def _warm_router() -> None:
-                ok = warm_up_chat_model(self.cfg, router_model, timeout=chat_timeout)
-                self._llm_warmup_results["router"] = (router_model, ok)
-
-            threads.append(threading.Thread(target=_warm_router, daemon=True, name="warmup-router"))
-
-        # Chat success cannot establish support for the embeddings endpoint,
-        # even when both settings happen to name the same model.
-        if embed_model:
-            def _warm_embed() -> None:
-                try:
-                    backend = get_embedding_backend(self.cfg)
-                    # Use embed() rather than warm_up() because embedding-only
-                    # models (e.g. nomic-embed-text, modernbert) are not served
-                    # on the chat endpoint — warm_up() sends a chat completion
-                    # which would fail for those models. A single-token embedding
-                    # request forces the runtime to load the model the same way.
-                    # Use the embed method's own default timeout (15s) rather than
-                    # the full chat_timeout (60s) since this probe is sub-second.
-                    embed_timeout = min(chat_timeout, 15.0)
-                    result = backend.embed("ping", embed_model, timeout_sec=embed_timeout)
-                    ok = result is not None
-                except Exception as exc:
-                    debug_log(f"embed warmup failed: {exc}", "voice")
-                    ok = False
-                self._llm_warmup_results["embed"] = (embed_model, ok)
-
-            threads.append(threading.Thread(target=_warm_embed, daemon=True, name="warmup-embed"))
-
-        for t in threads:
-            t.start()
-
-        debug_log(
-            f"LLM warmup started (chat={chat_model or 'n/a'}, "
-            f"judge={judge_model or 'n/a'}, router={router_model or 'n/a'}, "
-            f"embed={embed_model or 'n/a'}, "
-            f"shared_judge={shared_judge}, shared_router={shared_router})",
-            "voice",
-        )
-        return threads
+        self._llm_warmup_results = {}
+        debug_log("LLM warmup disabled: single on-demand chat model", "voice")
+        return []
 
     def _weather_example(self, wake_title: str) -> str:
         """Return the weather query example for the startup banner.

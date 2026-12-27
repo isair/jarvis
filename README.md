@@ -42,7 +42,7 @@ Your diary and knowledge graph stay on your computer. Speech and chat models run
 
 Linux x64 packages are built on Ubuntu 24.04.
 
-**2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp.
+**2. Choose your local models.** Jarvis uses exactly one chat model: `qwen2.5-coder-0.5b-instruct` on [LM Studio](https://lmstudio.ai). Start LM Studio's local server on `http://127.0.0.1:1234/v1`, load that model, and leave the default settings. Speech recognition uses Vosk via Home Assistant Wyoming and TTS uses Home Assistant Pico; neither runs a model on the PC. Simple system commands are handled deterministically and never call LM Studio. Embeddings are optional and off by default.
 
 **3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
 
@@ -53,18 +53,15 @@ Right-click the face or use the tray menu to open **Chat**. Text replies are sil
 <details>
 <summary><strong>Hardware and model choices</strong></summary>
 
-Memory needs depend on model size, quantisation, context length and speech recognition. Both Ollama and OpenAI-compatible setup show a memory budget; you can edit estimates for models served through an OpenAI-compatible endpoint. Smaller models trade capability for lower resource use.
+Memory needs depend on model size, quantisation, context length and speech recognition. There is one chat model and no separate fast/intent model, so setup budgets only that model plus Whisper (and optional embeddings if you enable them). Apple Silicon uses unified memory; other GPUs use dedicated VRAM. Saved model choices are preserved, and insufficient memory shows CPU fallback guidance.
 
-| Starting point | Chat model |
+| Role | Model |
 | :--- | :--- |
-| Smaller hardware | `qwen3.5:0.8b` |
-| Constrained memory | `gemma4:e2b` |
-| Default | `gemma4:e4b` |
-| Larger local setup | `qwen3.8:27b` |
-
-Budget memory for Whisper and, when different from chat, the fast model used for voice intent and tool routing. Apple Silicon uses unified memory; other GPUs use dedicated VRAM. Setup budgets chat and fast together alongside the selected Whisper model, using E2B for fast tasks when it fits or sharing E4B across both roles to save memory. Apple Silicon estimates reserve memory for macOS. Saved model choices are preserved, and insufficient memory shows CPU fallback guidance.
-
-For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/BONSAI.md).
+| Chat / planning / replies | `qwen2.5-coder-0.5b-instruct` on LM Studio |
+| Voice intent / tool routing | deterministic local code (no model) |
+| Embeddings (optional) | `nomic-embed-text`, disabled by default |
+| Speech recognition | Vosk on Home Assistant/Pi |
+| Speech synthesis | Home Assistant Pico TTS on the Pi |
 
 </details>
 
@@ -215,16 +212,16 @@ Open **Logs** from the tray. The progress card shows transfer details when avail
 </details>
 
 <details>
-<summary><strong>Warmup passed, but a request timed out</strong></summary>
+<summary><strong>The chat model is not loaded yet</strong></summary>
 
-Ollama warmup, voice and chat share a context window with tool and memory helpers to avoid reloading models mid-reply. A short probe can still succeed when a full request times out. Voice intent detection has its own deadline. Check the limit in the log and your local server's response time.
+Jarvis has one chat model and does not warm it up at startup. LM Studio loads `qwen2.5-coder-0.5b-instruct` on the first chat request; a cold load can take a few seconds. If LM Studio is stopped or the model is missing, Jarvis shows a clear error instead of a fake reply. Simple deterministic commands still work without the model.
 
 </details>
 
 <details>
 <summary><strong>The Mac gets warm, or I want lower background usage</strong></summary>
 
-Enable **Settings → Features → Low Power Mode**. It skips LLM startup warmup and shortens Ollama model residency while keeping speech recognition ready. The first model request after idle may take longer.
+Enable **Settings → Features → Low Power Mode**. It keeps speech recognition ready and avoids unnecessary background work; the single chat model still loads on demand. The first model request after idle may take longer.
 
 </details>
 

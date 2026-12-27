@@ -170,10 +170,10 @@ class TimeTool(Tool):
                 time_str = format_time_context(tz_name)
                 short_name = display.split(",")[0].strip()
                 context.user_print(f"✅ Current time in {short_name}: {time_str}")
-                return ToolExecutionResult(
-                    success=True,
-                    reply_text=f"Current time in {display}: {time_str}",
-                )
+                lang = "en" if str(getattr(context, "language", "") or "").lower().startswith("en") else "de"
+                reply = (f"Current time in {display}: {time_str}" if lang == "en"
+                         else f"Es ist {time_str} in {display}.")
+                return ToolExecutionResult(success=True, reply_text=reply)
 
             # No location — the user's own local time. Prefer the GeoIP zone
             # when available; format_time_context falls back to the OS zone.
@@ -195,10 +195,9 @@ class TimeTool(Tool):
                     tz_name = None
             time_str = format_time_context(tz_name)
             context.user_print(f"✅ Current time: {time_str}")
-            return ToolExecutionResult(
-                success=True,
-                reply_text=f"Current time: {time_str}",
-            )
+            lang = "en" if str(getattr(context, "language", "") or "").lower().startswith("en") else "de"
+            reply = f"Current time: {time_str}" if lang == "en" else f"Es ist gerade {time_str}."
+            return ToolExecutionResult(success=True, reply_text=reply)
 
         except requests.exceptions.Timeout:
             debug_log("time request timed out", "tools")

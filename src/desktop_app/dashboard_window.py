@@ -7,6 +7,7 @@ compact status panels on the sides, and an activity timeline below.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QTimer
@@ -173,6 +174,7 @@ class DashboardWindow(QWidget):
         system_items = [
             ("Microphone", "mic"), ("STT Engine", "stt"), ("LLM Model", "llm"),
             ("LM Studio", "lm"), ("TTS Engine", "tts"), ("Home Assistant", "ha"),
+            ("Intent Router", "intent"), ("Embeddings", "embed"),
             ("Jarvis Daemon", "daemon"),
         ]
         for idx, (label, key) in enumerate(system_items):
@@ -269,8 +271,15 @@ class DashboardWindow(QWidget):
             if len(detail) > 80:
                 detail = detail[:77] + "..."
             vosk_text = f"Disconnected ({detail})"
-        whisper_text = "Loaded" if whisper_loaded else "Not loaded"
-        self.set_status("stt", f"{active_engine} | Vosk: {vosk_text} | Whisper: {whisper_text}")
+        whisper_text = "Loaded" if whisper_loaded else "not loaded"
+        if str(active_engine).lower() == "whisper":
+            engine_text = "Whisper (explicit)"
+        else:
+            engine_text = "Vosk (Home Assistant)"
+        self.set_status(
+            "stt",
+            f"{engine_text} | Vosk: {vosk_text} | Whisper: {whisper_text}",
+        )
         self.ptt_label.setText(f"PTT: {ptt_state}")
 
     def set_ptt_state(self, state: str) -> None:
@@ -345,16 +354,32 @@ class DashboardWindow(QWidget):
 
     def _refresh_system_status(self) -> None:
         try:
+            import threading
+            import time
+
             from jarvis.config import load_settings
             cfg = load_settings()
             if not getattr(self, "_stt_status_override", False):
                 self.set_status("stt", str(getattr(cfg, "stt_engine", "auto")))
-            self.set_status("llm", str(getattr(cfg, "ollama_chat_model", "—") or "—"))
-            provider = str(getattr(cfg, "llm_provider", "ollama") or "ollama")
-            self.set_status("lm", "LM Studio" if provider == "openai_compatible" else "Not configured")
-            self.set_status("tts", "Enabled" if getattr(cfg, "tts_enabled", False) else "Disabled")
-            ha = str(getattr(cfg, "vosk_ha_url", "") or "").strip()
-            self.set_status("ha", "Connected" if ha else "Not configured")
+            model = str(getattr(cfg, "llm_chat_model", "") or "—")
+            self.set_status("llm", f"LM Studio | {model}")
+            self.set_status("intent", "Local deterministic")
+            self.set_status(
+                "embed",
+                "Enabled" if getattr(cfg, "embeddings_enabled", False) else "Disabled",
+            )
+            if getattr(cfg, "tts_engine", "") == "home_assistant":
+                self.set_status("tts", "Home Assistant Pico")
+            else:
+                self.set_status("tts", str(getattr(cfg, "tts_engine", "—")).replace("_", " ").title())
+            self.set_status("daemon", "Running" if hasattr(self, "_daemon_running") else "Starting")
+
+            # Probe LM Studio and Home Assistant asynchronously so the UI
+            # never blocks on a dead server. The results are applied on the
+            # Qt main thread via a zero-delay timer.
+            if not hasattr(self, "_last_live_check") or time.monotonic() - self._last_live_check > 5.0:
+                self._last_live_check = time.monotonic()
+                threading.Thread(target=self._live_status_worker, daemon=True).start()
             try:
                 import sounddevice as sd
                 inputs = [d for d in sd.query_devices() if d.get("max_input_channels", 0) > 0]
@@ -364,6 +389,42 @@ class DashboardWindow(QWidget):
             self.set_status("daemon", "Running" if hasattr(self, "_daemon_running") else "Starting")
         except Exception:
             pass
+
+    def _live_status_worker(self) -> None:
+        try:
+            import requests
+
+            from jarvis.config import load_settings
+            cfg = load_settings()
+            lm_ok = False
+            ha_ok = False
+            try:
+                base = str(getattr(cfg, "llm_base_url", "") or "").rstrip("/")
+                if base:
+                    resp = requests.get(f"{base}/models", timeout=1.5)
+                    lm_ok = resp.status_code == 200
+            except Exception:
+                lm_ok = False
+            try:
+                base = str(getattr(cfg, "home_assistant_url", "") or "").rstrip("/")
+                token_file = str(getattr(cfg, "home_assistant_token_file", "") or "")
+                if base and token_file and Path(token_file).expanduser().is_file():
+                    token = Path(token_file).expanduser().read_text().strip()
+                    resp = requests.get(
+                        f"{base}/api/",
+                        headers={"Authorization": f"Bearer {token}"},
+                        timeout=1.5,
+                    )
+                    ha_ok = resp.status_code == 200
+            except Exception:
+                ha_ok = False
+            QTimer.singleShot(0, lambda: self._apply_live_status(lm_ok, ha_ok))
+        except Exception:
+            pass
+
+    def _apply_live_status(self, lm_ok: bool, ha_ok: bool) -> None:
+        self.set_status("lm", "Connected" if lm_ok else "Disconnected")
+        self.set_status("ha", "Connected" if ha_ok else "Disconnected")
 
     def set_status(self, key: str, value: str) -> None:
         card = self.cards.get(key)

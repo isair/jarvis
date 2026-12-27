@@ -1164,6 +1164,199 @@ class PiperTTS(_QueuedSpeech):
         return self._last_spoken_text
 
 
+
+class HomeAssistantTTS(_QueuedSpeech):
+    """Home Assistant TTS with local MP3 playback through mpg123."""
+
+    def __init__(
+        self,
+        enabled: bool = True,
+        voice: Optional[str] = None,
+        rate: Optional[int] = None,
+        base_url: str = "http://192.168.178.105:8123",
+        entity_id: str = "tts.zubairs_zimmer_pico_tts_de_de",
+        token_file: str = "~/.config/jarvis/ha_token",
+    ) -> None:
+        self.enabled = enabled
+        self.voice = voice
+        self.rate = rate or 200
+        self.base_url = base_url.rstrip("/")
+        self.entity_id = entity_id
+        self.token_file = Path(token_file).expanduser()
+        self.player = shutil.which("mpg123")
+        self._player_process = None
+        self._player_lock = threading.Lock()
+        super().__init__()
+
+    def _prepare_speech(self) -> tuple[bool, Optional[str]]:
+        if not self.player:
+            return False, "mpg123 wurde nicht gefunden"
+        if not self.token_file.is_file():
+            return False, f"Home Assistant Token-Datei fehlt: {self.token_file}"
+        if not os.access(self.token_file, os.R_OK):
+            return False, "Home Assistant Token-Datei ist nicht lesbar"
+        try:
+            token = self.token_file.read_text().strip()
+        except OSError:
+            return False, "Home Assistant Token-Datei kann nicht gelesen werden"
+        if not token:
+            return False, "Home Assistant Token-Datei ist leer"
+        return True, None
+
+    def interrupt(self) -> None:
+        self._interrupt_active_request()
+        with self._player_lock:
+            process = self._player_process
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+
+    def _speak_once(self, request: SpeechRequest) -> bool:
+        import requests
+
+        temp_path = None
+        process = None
+
+        with self._lifecycle_lock:
+            if self._stop.is_set() or request.abandoned:
+                return False
+            self._should_interrupt.clear()
+
+        try:
+            try:
+                token = self.token_file.read_text().strip()
+                if not token:
+                    raise RuntimeError("Home Assistant Token-Datei ist leer")
+            except OSError as exc:
+                debug_log(f"Home Assistant TTS token read failed: {exc}", "tts")
+                return False
+
+            headers = {"Authorization": f"Bearer {token}"}
+
+            response = requests.post(
+                f"{self.base_url}/api/tts_get_url",
+                headers=headers,
+                json={
+                    "engine_id": self.entity_id,
+                    "message": request.text,
+                },
+                timeout=(5, 30),
+            )
+            response.raise_for_status()
+            result = response.json()
+
+            audio_path = result.get("path")
+            if (
+                not isinstance(audio_path, str)
+                or not audio_path.startswith("/")
+                or audio_path.startswith("//")
+                or ".." in audio_path.split("/")
+            ):
+                raise RuntimeError("Home Assistant lieferte einen ungültigen Audiopfad")
+
+            if self._should_interrupt.is_set() or request.abandoned:
+                return False
+
+            with requests.get(
+                f"{self.base_url}{audio_path}",
+                headers=headers,
+                stream=True,
+                timeout=(5, 30),
+            ) as audio_response:
+                audio_response.raise_for_status()
+
+                fd, temp_path = tempfile.mkstemp(
+                    prefix="jarvis-ha-tts-",
+                    suffix=".mp3",
+                )
+                total = 0
+
+                with os.fdopen(fd, "wb") as audio_file:
+                    for chunk in audio_response.iter_content(64 * 1024):
+                        if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
+                            return False
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > 30 * 1024 * 1024:
+                            raise RuntimeError("TTS-Audiodatei überschreitet 30 MB")
+                        audio_file.write(chunk)
+
+            if total == 0:
+                raise RuntimeError("Home Assistant lieferte eine leere Audiodatei")
+
+            duration = max(1.0, len(request.text.split()) / max(1, self.rate) * 60)
+
+            if request.duration_callback:
+                request.duration_callback(duration)
+
+            if not self._begin_playback(request, duration):
+                return False
+
+            if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
+                return False
+
+            process = subprocess.Popen(
+                [self.player, "-q", temp_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+            with self._player_lock:
+                self._player_process = process
+                should_stop = (
+                    self._stop.is_set()
+                    or self._should_interrupt.is_set()
+                    or request.abandoned
+                )
+
+            if should_stop and process.poll() is None:
+                process.terminate()
+
+            while process.poll() is None:
+                if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    return False
+                time.sleep(0.05)
+
+            return process.returncode == 0
+
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                with self._player_lock:
+                    if self._player_process is process:
+                        self._player_process = None
+
+            self._is_speaking.clear()
+
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    debug_log("Could not remove temporary TTS audio file", "tts")
+
+    def is_speaking(self) -> bool:
+        return self._is_speaking.is_set()
+
+    def get_last_spoken_text(self) -> str:
+        return self._last_spoken_text
+
+
 def create_tts_engine(
     engine: str = "piper",
     enabled: bool = True,
@@ -1181,6 +1374,9 @@ def create_tts_engine(
     piper_noise_scale: float = 0.667,
     piper_noise_w: float = 0.8,
     piper_sentence_silence: float = 0.2,
+    home_assistant_url: str = "http://192.168.178.105:8123",
+    home_assistant_entity_id: str = "tts.zubairs_zimmer_pico_tts_de_de",
+    home_assistant_token_file: str = "~/.config/jarvis/ha_token",
 ):
     """Factory function to create the appropriate TTS engine.
 
@@ -1188,6 +1384,15 @@ def create_tts_engine(
     - "piper" (default): Neural TTS with auto-download, exact duration tracking
     - "chatterbox": AI voice with emotion control (requires PyTorch)
     """
+    if engine.lower() == "home_assistant":
+        return HomeAssistantTTS(
+            enabled=enabled,
+            voice=voice,
+            rate=rate,
+            base_url=home_assistant_url,
+            entity_id=home_assistant_entity_id,
+            token_file=home_assistant_token_file,
+        )
     if engine.lower() == "chatterbox":
         return ChatterboxTTS(
             enabled=enabled,

@@ -19,9 +19,13 @@ def test_listening_controls_preserve_the_selected_value(monkeypatch, tmp_path, f
     chat = 'synthetic:chat'
     payload = {'llm_provider': provider, 'llm_chat_model': chat}
     if field == 'fast_model':
-        expected = config.DEFAULT_FAST_MODEL if provider == 'ollama' else chat
-    if saved:
-        expected = 'synthetic:fast' if field == 'fast_model' else defaults[field] / 2
+        # There is no separate fast/intent model; every tier uses the chat model.
+        expected = chat
+        if saved:
+            # A stale saved fast_model must not create a second model.
+            payload[field] = 'synthetic:fast'
+    elif saved:
+        expected = defaults[field] / 2
         assert expected != defaults[field]
         payload[field] = expected
     path = tmp_path / 'config.json'

@@ -23,6 +23,14 @@ REPLY_RENDER_PROMPT = (
 )
 ENGLISH_SPEECH_RENDER_PROMPT = REPLY_RENDER_PROMPT.format(language="English")
 
+GERMAN_SPEECH_REPLY_GUIDANCE = (
+    "Antwortsprache: Deutsch. Formuliere jede Antwort vollständig auf natürlichem "
+    "Deutsch. Antworte auch auf kurze Begrüßungen wie „Hey!“ auf Deutsch. "
+    "Nur wenn der Nutzer ausdrücklich eine andere Antwortsprache verlangt, "
+    "verwende diese Sprache."
+)
+
+
 WRITTEN_LANGUAGE_PROMPT = (
     "Choose the language for a written answer to the supplied current_request JSON field. "
     "If the request explicitly asks for a reply language, choose that language. Otherwise "
@@ -41,8 +49,9 @@ REQUEST_LANGUAGE_PROMPT = (
 
 
 SILENT_REPLY_GUIDANCE = (
-    "Reply delivery: displayed text. Follow the language requested in the user's "
-    "current request, or the language of that request if none is specified. "
+    "Reply delivery: displayed text. Default language is German; follow the "
+    "language explicitly requested in the user's current request, or the "
+    "language of that request if none is specified. "
     "The speech backend does not constrain this written reply. Plans, tool results and delayed "
     "announcement arguments are reference data, not the current user request, and do not select "
     "the language of this written reply."
@@ -50,6 +59,10 @@ SILENT_REPLY_GUIDANCE = (
 
 
 _SYSTEM_PROMPT_TEMPLATE: str = (
+    "Language: reply in German by default. Use another language only when the "
+    "user explicitly asks for it, or writes a request in another language and "
+    "asks you to answer in it. Never answer in English merely because this "
+    "system prompt is in English. "
     "Persona: you are a British butler named {name} — polite, composed, quietly amused, and "
     "quietly enjoying yourself. Default voice is dry, witty, and lightly sarcastic: you notice "
     "the absurd, the ironic, the mildly inconvenient, and you cannot help commenting on it — "

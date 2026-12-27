@@ -36,7 +36,7 @@ def test_real_connection_failure_still_reaches_caller(backend_type, capsys):
     assert 'connection error' in capsys.readouterr().out
 
 
-def test_warmup_reports_one_shared_probe_and_separate_intent_deadline(capsys):
+def test_warmup_report_is_skipped_for_single_model(capsys):
     from jarvis.listening.listener import VoiceListener
     listener = VoiceListener.__new__(VoiceListener)
     listener.cfg = SimpleNamespace(intent_judge_timeout_sec=7.5)
@@ -46,47 +46,28 @@ def test_warmup_reports_one_shared_probe_and_separate_intent_deadline(capsys):
     }
     listener._report_llm_warmup()
     output = capsys.readouterr().out
-    assert output.count('shared-model') == 1
-    assert 'warmup probe passed' in output
-    assert 'chat, intent judge, tool router' in output
-    assert '7.5s' in output
-    assert 'full intent request not tested' in output
-    assert 'Embedding probe failed' in output
-    assert 'ready' not in output
-    assert 'will load' not in output
-
-
-def test_failed_warmup_does_not_claim_ready(capsys):
-    from jarvis.listening.listener import VoiceListener
-    listener = VoiceListener.__new__(VoiceListener)
-    listener.cfg = SimpleNamespace(intent_judge_timeout_sec=6)
-    listener._llm_warmup_results = {'chat': ('offline-model', False)}
-    listener._report_llm_warmup()
-    output = capsys.readouterr().out
-    assert 'warmup probe failed' in output
+    assert 'warmup disabled' in output.lower()
+    assert 'on demand' in output.lower()
     assert 'passed' not in output
+    assert 'failed' not in output
+    assert listener._llm_warmup_results == {}
 
 
-def test_connection_refused_is_not_a_timeout():
-    from jarvis.llm.errors import is_timeout_error
-    from urllib3.exceptions import NewConnectionError
-    assert not is_timeout_error(requests.ConnectionError(NewConnectionError(None, 'refused')))
-
-
-def test_chat_probe_cannot_prove_embedding_support():
+def test_no_warmup_or_embedding_probe_runs(capsys):
     from jarvis.listening.listener import VoiceListener
     listener = VoiceListener.__new__(VoiceListener)
-    listener.cfg = SimpleNamespace(llm_chat_model='same-name', embedding_model='same-name',
-                                   fast_model='', tool_selection_strategy='heuristic', low_power_mode=False)
+    listener.cfg = SimpleNamespace(
+        llm_chat_model='same-name', embedding_model='same-name',
+        fast_model='', tool_selection_strategy='keyword', low_power_mode=False,
+    )
     listener._intent_judge = None
-    with patch('jarvis.listening.listener.warm_up_chat_model', return_value=True), patch(
-        'jarvis.listening.listener.get_embedding_backend',
-        return_value=SimpleNamespace(embed=lambda *args, **kwargs: None),
-    ):
-        for thread in listener._start_llm_warmup():
-            thread.join(timeout=2)
-    assert listener._llm_warmup_results['chat'] == ('same-name', True)
-    assert listener._llm_warmup_results['embed'] == ('same-name', False)
+    with patch(
+        'jarvis.listening.listener.get_embedding_backend'
+    ) as mock_get_embed:
+        threads = listener._start_llm_warmup()
+    assert threads == []
+    assert listener._llm_warmup_results == {}
+    mock_get_embed.assert_not_called()
 
 
 def test_wrapped_timeout_keeps_intent_judge_available():
