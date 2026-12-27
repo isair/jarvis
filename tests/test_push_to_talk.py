@@ -505,15 +505,17 @@ def test_ptt_duplicate_release_is_ignored(qapp):
 def test_daemon_creates_and_reuses_single_ptt_engine(qapp, monkeypatch):
     import jarvis.daemon as daemon_module
 
-    monkeypatch.setattr(daemon_module, "_global_stt_manager", object())
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", daemon_module.STTManager(SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    )))
     monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
         voice_control_mode="wake_word", sample_rate=16000,
     ))
     monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
-    daemon_module._create_ptt_engine(object())
+    daemon_module._create_ptt_engine(None)
     engine = daemon_module._global_ptt_engine
     assert engine is not None
-    daemon_module._create_ptt_engine(object())
+    daemon_module._create_ptt_engine(None)
     assert daemon_module._global_ptt_engine is engine
 
 
@@ -531,7 +533,9 @@ def test_daemon_missing_engine_ack_is_false(qapp, monkeypatch, capsys):
 def test_daemon_engine_init_failure_is_visible(qapp, monkeypatch):
     import jarvis.daemon as daemon_module
 
-    monkeypatch.setattr(daemon_module, "_global_stt_manager", object())
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", daemon_module.STTManager(SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    )))
     monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
         voice_control_mode="wake_word", sample_rate=16000,
     ))
@@ -594,7 +598,9 @@ def test_concurrent_ptt_init_creates_one_engine(qapp, monkeypatch):
             self.args = args
 
     monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
-    monkeypatch.setattr(daemon_module, "_global_stt_manager", object())
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", daemon_module.STTManager(SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    )))
     monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
         voice_control_mode="wake_word", sample_rate=16000,
     ))
@@ -622,13 +628,58 @@ def test_ptt_engine_waits_for_manager_and_keeps_identity(qapp, monkeypatch):
     monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
         voice_control_mode="wake_word", sample_rate=16000,
     ))
-    monkeypatch.setattr(daemon_module, "_global_stt_manager", None)
+    monkeypatch.setattr(daemon_module, "_global_cfg", None)
     assert daemon_module._ensure_ptt_engine() is None
 
-    manager = object()
+    manager = daemon_module.STTManager(SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
     monkeypatch.setattr(daemon_module, "_global_stt_manager", manager)
     engine = daemon_module._ensure_ptt_engine()
     assert engine is not None
     assert created[0][1] is manager
     assert daemon_module._ensure_ptt_engine() is engine
     assert len(created) == 1
+
+
+def test_daemon_recovers_missing_stt_manager_singleton(qapp, monkeypatch):
+    import jarvis.daemon as daemon_module
+
+    created = []
+
+    class FakeEngine:
+        def __init__(self, cfg, manager, voice, emit=None):
+            created.append((cfg, manager, voice))
+
+    monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
+    manager = daemon_module.STTManager(SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module.STTManager, "instance", classmethod(
+        lambda cls, cfg=None: manager
+    ))
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", None)
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+
+    engine = daemon_module._ensure_ptt_engine()
+    assert engine is not None
+    assert created[0][1] is manager
+    assert daemon_module._global_ptt_engine is engine
+
+
+def test_daemon_rejects_non_stt_manager(qapp, monkeypatch):
+    import jarvis.daemon as daemon_module
+
+    monkeypatch.setattr(daemon_module, "_global_stt_manager", "not a manager")
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace(
+        voice_control_mode="wake_word", sample_rate=16000,
+    ))
+    monkeypatch.setattr(daemon_module, "_global_ptt_engine", None)
+    daemon_module._create_ptt_engine(object())
+    assert daemon_module._global_ptt_engine is None

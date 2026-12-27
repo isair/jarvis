@@ -620,6 +620,23 @@ def _emit_ptt_event(event_type: str, data) -> None:
         pass
 
 
+def _log_ptt_init_state(stage: str) -> None:
+    cfg = globals().get("_global_cfg")
+    manager = globals().get("_global_stt_manager")
+    thread = globals().get("_global_voice_listener")
+    print(
+        f"  [PTT-INIT] {stage}: config={type(cfg).__name__}/"
+        f"{cfg is not None}, manager={type(manager).__name__}/"
+        f"{isinstance(manager, STTManager)}, voice_thread={type(thread).__name__}",
+        flush=True,
+    )
+    debug_log(
+        f"[PTT-INIT] {stage}: config={type(cfg).__name__} "
+        f"manager={type(manager).__name__} thread={type(thread).__name__}",
+        "ptt",
+    )
+
+
 def _create_ptt_engine(voice_thread) -> None:
     """Create the single daemon-owned PTT engine.
 
@@ -627,7 +644,7 @@ def _create_ptt_engine(voice_thread) -> None:
     The engine is stored on the daemon global so stdin handlers, status
     emissions and shutdown all use the same instance.
     """
-    global _global_ptt_engine, _last_ptt_init_error
+    global _global_ptt_engine, _last_ptt_init_error, _global_stt_manager
     if _global_ptt_engine is not None:
         print("  🟢 PTT engine already ready", flush=True)
         return
@@ -635,13 +652,37 @@ def _create_ptt_engine(voice_thread) -> None:
         if _global_ptt_engine is not None:
             print("  🟢 PTT engine already ready", flush=True)
             return
-        if _global_stt_manager is None:
-            print("  ⏳ PTT init waiting: STTManager not available", flush=True)
-            debug_log("[PTT-INIT] waiting for STTManager", "ptt")
-            return
-        if _global_cfg is None:
-            print("  ⏳ PTT init waiting: daemon config not available", flush=True)
+        _log_ptt_init_state("before engine creation")
+        if _global_cfg is None or isinstance(_global_cfg, str):
+            print("  ⏳ PTT init waiting: daemon config not available/valid", flush=True)
             debug_log("[PTT-INIT] waiting for daemon config", "ptt")
+            return
+        if _global_stt_manager is None:
+            # The manager is created during daemon startup; recover only a
+            # genuinely missing reference without creating a second manager
+            # when one already exists in the STTManager singleton.
+            try:
+                _global_stt_manager = STTManager.instance(_global_cfg)
+                print("  [PTT-INIT] recovered missing STTManager singleton", flush=True)
+            except Exception as exc:
+                print(f"  [PTT-INIT] cannot obtain STTManager: {type(exc).__name__}: {exc}", flush=True)
+                debug_log(f"[PTT-INIT] cannot obtain STTManager: {exc}", "ptt")
+                return
+        if not isinstance(_global_stt_manager, STTManager):
+            print(
+                "  [PTT-INIT] ERROR: STTManager is not an STTManager instance: "
+                f"{type(_global_stt_manager).__name__}",
+                flush=True,
+            )
+            debug_log("[PTT-INIT] STTManager has wrong type", "ptt")
+            return
+        if voice_thread is not None and not hasattr(voice_thread, "set_capture_paused"):
+            print(
+                "  [PTT-INIT] ERROR: voice_thread lacks capture control: "
+                f"{type(voice_thread).__name__}",
+                flush=True,
+            )
+            debug_log("[PTT-INIT] voice thread invalid", "ptt")
             return
 
         print("  [PTT-INIT] STTManager instance available", flush=True)
@@ -670,9 +711,9 @@ def _ensure_ptt_engine() -> Optional[PushToTalkEngine]:
     global _last_ptt_init_error
     if _global_ptt_engine is not None:
         return _global_ptt_engine
-    if _global_stt_manager is None or _global_cfg is None:
-        print("  [PTT-INIT] waiting for STTManager/config before PTT request", flush=True)
-        debug_log("[PTT-INIT] waiting for STTManager/config", "ptt")
+    if _global_cfg is None or isinstance(_global_cfg, str):
+        print("  [PTT-INIT] waiting for valid daemon config before PTT request", flush=True)
+        debug_log("[PTT-INIT] waiting for daemon config", "ptt")
         return None
     print("  [PTT-INIT] retrying initialization", flush=True)
     _create_ptt_engine(globals().get("_global_voice_listener"))
