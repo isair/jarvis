@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from jarvis.config import get_default_config
+from jarvis.listening.intent_router import arithmetic_reply, is_incomplete_input
 from jarvis.reply import engine
 from jarvis.llm import ContextOverflowError
 from jarvis.tools.types import ToolExecutionResult
@@ -104,6 +105,45 @@ def test_smalltalk_bypasses_memory_tools_planner_and_llm(text, expected):
 def test_identity_is_deterministic_and_cheap():
     reply, calls = _run("Wie heißt du?")
     assert reply == "Ich bin Jarvis."
+    assert calls == []
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Was ist 1234*56?", "1234*56 ist 69104."),
+    ("1234*56", "1234*56 ist 69104."),
+    ("Was ist 2 + 2?", "2 + 2 ist 4."),
+    ("Was ist 10 / 4?", "10 / 4 ist 2.5."),
+])
+def test_arithmetic_reply_is_deterministic(text, expected):
+    assert arithmetic_reply(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Was ist die Hauptstadt von Deutschland?",
+    "Wie viel RAM habe ich?",
+    "Was ist 1/0?",
+    "Was isst du gern?",
+])
+def test_arithmetic_helper_rejects_non_expressions(text):
+    assert arithmetic_reply(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Wie viel", "wie viel", "Wie viele", "Wie viel RAM", "Was ist",
+])
+def test_quantity_fragments_are_incomplete(text):
+    assert is_incomplete_input(text)
+
+
+def test_arithmetic_bypasses_planner_tools_and_llm():
+    reply, calls = _run("Was ist 1234*56?")
+    assert "69104" in reply
+    assert calls == []
+
+
+def test_quantity_fragment_bypasses_planner_tools_and_llm():
+    reply, calls = _run("Wie viel")
+    assert "präzisieren" in reply.lower()
     assert calls == []
 
 

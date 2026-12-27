@@ -9,6 +9,8 @@ No LLM call is made for a deterministic match.
 
 from __future__ import annotations
 
+import ast
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
@@ -208,6 +210,18 @@ def clarification_reply(text: str) -> str:
     return "Das habe ich nicht ganz verstanden. Kannst du die Anfrage präzisieren?"
 
 
+_QUANTITY_FRAGMENTS = frozenset({
+    "wie viel", "wie viele", "wie hoch", "wie lange", "wie warm",
+    "wie schnell", "was ist", "was sind", "wer ist", "wo ist",
+})
+_QUANTITY_NOUN_RE = re.compile(
+    r"^(?:wie viel|wie viele)\s+(?:ram|arbeitsspeicher|memory|cpu|"
+    r"speicherplatz|platz|storage|disk|laufwerk|speicher|festplatte|"
+    r"zeit|temperatur|netzwerk|bandbreite)$",
+    re.IGNORECASE,
+)
+
+
 def is_incomplete_input(text: str) -> bool:
     """True for fragments that cannot be turned into a complete request.
 
@@ -239,7 +253,108 @@ def is_incomplete_input(text: str) -> bool:
         r"^(?:wenn|weil|dass|denk|bitte|mal|also|na|so|halt)\b", normalised
     ):
         return True
+    if normalised in _QUANTITY_FRAGMENTS:
+        return True
+    if _QUANTITY_NOUN_RE.fullmatch(normalised):
+        return True
     return False
+
+
+_ARITHMETIC_PREFIX_RE = re.compile(
+    r"^(?:was ist|was ergibt|berechne(?: mich)?|calculate|calc)\s+(.+?)$",
+    re.IGNORECASE,
+)
+_ARITHMETIC_ALLOWED_RE = re.compile(r"^[\d\s.+\-*/%()]+$")
+_MAX_ARITHMETIC_LENGTH = 200
+_MAX_ABS_VALUE = 1e100
+_ALLOWED_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
+
+
+def _extract_arithmetic_expression(text: str) -> Optional[str]:
+    candidate = (text or "").strip()
+    if candidate.endswith("?"):
+        candidate = candidate[:-1].rstrip()
+    prefix = _ARITHMETIC_PREFIX_RE.match(candidate)
+    if prefix:
+        candidate = prefix.group(1).strip()
+    if not candidate or len(candidate) > _MAX_ARITHMETIC_LENGTH:
+        return None
+    if not _ARITHMETIC_ALLOWED_RE.fullmatch(candidate):
+        return None
+    if not re.search(r"[+\-*/%]", candidate):
+        return None
+    return candidate
+
+
+def _evaluate_arithmetic(expression: str) -> Optional[float]:
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except (SyntaxError, ValueError):
+        return None
+
+    def evaluate(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant):
+            value = node.value
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("unsupported constant")
+            if abs(value) > _MAX_ABS_VALUE:
+                raise ValueError("constant too large")
+            return value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, _ALLOWED_BINOPS):
+            left = evaluate(node.left)
+            right = evaluate(node.right)
+            if isinstance(node.op, ast.Add):
+                result = left + right
+            elif isinstance(node.op, ast.Sub):
+                result = left - right
+            elif isinstance(node.op, ast.Mult):
+                result = left * right
+            elif isinstance(node.op, ast.Div):
+                if right == 0:
+                    raise ZeroDivisionError
+                result = left / right
+            elif isinstance(node.op, ast.FloorDiv):
+                if right == 0:
+                    raise ZeroDivisionError
+                result = left // right
+            else:
+                if right == 0:
+                    raise ZeroDivisionError
+                result = left % right
+            if isinstance(result, complex) or abs(result) > _MAX_ABS_VALUE:
+                raise ValueError("result too large")
+            return result
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = evaluate(node.operand)
+            return value if isinstance(node.op, ast.UAdd) else -value
+        raise ValueError("unsupported expression")
+
+    try:
+        result = evaluate(tree)
+    except Exception:
+        return None
+    if isinstance(result, float) and (math.isnan(result) or math.isinf(result)):
+        return None
+    return result
+
+
+def _format_arithmetic(value: float) -> str:
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e16:
+        return str(int(value))
+    return f"{value:.12g}"
+
+
+def arithmetic_reply(text: str) -> Optional[str]:
+    """Return a deterministic answer for simple arithmetic expressions."""
+    expression = _extract_arithmetic_expression(text)
+    if expression is None:
+        return None
+    value = _evaluate_arithmetic(expression)
+    if value is None:
+        return None
+    return f"{expression} ist {_format_arithmetic(value)}."
 
 
 def looks_reply_only(text: str) -> bool:

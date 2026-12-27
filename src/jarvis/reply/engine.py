@@ -1380,6 +1380,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     # simple requests off LM Studio and avoids the 20s intent/planner path.
     try:
         from ..listening.intent_router import (
+            arithmetic_reply,
             clarification_reply,
             is_incomplete_input,
             looks_knowledge_chat,
@@ -1388,6 +1389,11 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         )
         with performance.section("routing"):
             _route = route_deterministic(redacted, cfg)
+            if _route is None:
+                _arithmetic = arithmetic_reply(redacted)
+                if _arithmetic is not None:
+                    _log_routing("arithmetic", "reply")
+                    return _arithmetic
         _router_available = True
     except Exception as _route_exc:
         debug_log(f"deterministic router unavailable: {_route_exc}", "planning")

@@ -221,33 +221,37 @@ def test_identity_and_system_stats_use_the_same_pipeline():
     assert outcomes == ["completed", "completed"]
 
 
-def test_arithmetic_and_normal_qwen_speak_the_full_final_answer():
+def test_arithmetic_fast_path_and_normal_qwen_speak_the_full_final_answer():
     cfg = _cfg()
     tts = SyncTTS()
     outcomes = []
+    normal_answer = "Paris ist die Hauptstadt von Frankreich."
 
-    def chat(**kwargs):
-        return {"message": {"content": "2 + 2 = 4. Das ist die kurze Erklärung."}}
+    def forbidden_chat(**kwargs):
+        raise AssertionError("LLM should not be called for deterministic arithmetic")
 
-    with patch.object(engine, "chat_with_messages", side_effect=chat):
+    with patch.object(engine, "chat_with_messages", side_effect=forbidden_chat):
         arithmetic = engine.run_reply_engine(
             db=None, cfg=cfg, tts=tts, text="2 + 2",
             dialogue_memory=None, language="de",
             on_speech_finished=lambda outcome: outcomes.append(outcome),
         )
-    assert arithmetic == "2 + 2 = 4. Das ist die kurze Erklärung."
+    assert arithmetic == "2 + 2 ist 4."
     assert _normalise(" ".join(tts.requests)) == arithmetic
     assert outcomes == ["completed"]
 
     tts.requests.clear()
-    with patch.object(engine, "chat_with_messages", side_effect=chat):
+    with patch.object(
+        engine, "chat_with_messages",
+        return_value={"message": {"content": normal_answer}},
+    ):
         normal = engine.run_reply_engine(
             db=None, cfg=cfg, tts=tts,
             text="Was ist die Hauptstadt von Frankreich?",
             dialogue_memory=None, language="de",
             on_speech_finished=lambda outcome: outcomes.append(outcome),
         )
-    assert normal == arithmetic
+    assert normal == normal_answer
     assert _normalise(" ".join(tts.requests)) == normal
     assert outcomes[-1] == "completed"
 
