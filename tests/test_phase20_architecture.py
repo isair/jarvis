@@ -257,3 +257,30 @@ def test_listener_uses_deterministic_intent_judge():
 
     judge = create_intent_judge(SimpleNamespace(wake_word="jarvis", wake_aliases=[]))
     assert isinstance(judge, DeterministicIntentJudge)
+
+def test_set_volume_get_set_and_missing_backend(monkeypatch):
+    import subprocess
+    from jarvis.tools.builtin.system_tools import SetVolumeTool
+
+    tool = SetVolumeTool()
+    monkeypatch.setattr(
+        "jarvis.tools.builtin.system_tools.shutil.which",
+        lambda name: "/usr/bin/pactl" if name == "pactl" else None,
+    )
+
+    def fake_run(args, **kwargs):
+        if args[:2] == ["pactl", "get-sink-volume"]:
+            return subprocess.CompletedProcess(args, 0, stdout="Volume: 35%\n", stderr="")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(tool, "_run_cli", fake_run)
+    assert tool.run({"action": "get"}, _ctx("de")).reply_text == "Lautstärke: 35%."
+    assert tool.run({"action": "set", "percent": 60}, _ctx("de")).reply_text == "Lautstärke auf 60% gesetzt."
+
+    monkeypatch.setattr(
+        "jarvis.tools.builtin.system_tools.shutil.which",
+        lambda name: None,
+    )
+    missing = tool.run({"action": "get"}, _ctx("de"))
+    assert missing.success is False
+    assert "Lautstärkesteuerung" in missing.error_message
