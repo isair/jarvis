@@ -119,8 +119,11 @@ def test_local_files_list_and_read(tmp_path):
 @pytest.mark.unit
 @pytest.mark.usefixtures("local_files_home")
 def test_local_files_write_append_delete():
+    from jarvis.safety import SafetySession
+
     db = DummyDB()
     cfg = DummyCfg()
+    safety = SafetySession()
     # write
     res_write = run_tool_with_retries(
         db=db,
@@ -131,6 +134,7 @@ def test_local_files_write_append_delete():
         original_prompt="",
         redacted_text="",
         max_retries=0,
+        safety_session=safety,
     )
     assert res_write.success is True
 
@@ -144,6 +148,7 @@ def test_local_files_write_append_delete():
         original_prompt="",
         redacted_text="",
         max_retries=0,
+        safety_session=safety,
     )
     assert res_append.success is True
 
@@ -157,11 +162,12 @@ def test_local_files_write_append_delete():
         original_prompt="",
         redacted_text="",
         max_retries=0,
+        safety_session=safety,
     )
     assert res_read.success is True
     assert (res_read.reply_text or "").strip() == "abcdef"
 
-    # delete
+    # delete is critical and must be confirmed in the same execution call
     res_del = run_tool_with_retries(
         db=db,
         cfg=cfg,
@@ -171,6 +177,23 @@ def test_local_files_write_append_delete():
         original_prompt="",
         redacted_text="",
         max_retries=0,
+        safety_session=safety,
+    )
+    assert res_del.success is False
+    assert res_del.result_metadata["safety"] == "confirm_required"
+    pending = safety.pending
+    assert pending is not None
+    res_del = run_tool_with_retries(
+        db=db,
+        cfg=cfg,
+        tool_name="localFiles",
+        tool_args={"operation": "delete", "path": "~/x/y.txt"},
+        system_prompt="",
+        original_prompt="",
+        redacted_text="",
+        max_retries=0,
+        safety_session=safety,
+        confirmation_token=pending.token,
     )
     assert res_del.success is True
 

@@ -13,6 +13,7 @@ from typing import Callable, Optional, TYPE_CHECKING
 from contextlib import closing
 
 from ..tools.types import ToolExecutionResult
+from ..safety import get_safety_session
 from ..tools.schema import missing_required_arguments, reply_output_schema
 from ..memory.conversation import DialogueMemory, is_tool_message
 
@@ -370,6 +371,31 @@ def _handoff_non_completion_reply(content: str) -> Optional[str]:
 
 def _indent_text(text: str, prefix: str = "  ") -> str:
     return f"\n{prefix}".join(text.splitlines())
+
+
+def _is_german_language(language: Optional[str]) -> bool:
+    return bool(language) and str(language).lower().startswith("de")
+
+
+def _localized_action_reply(reply: Optional[str], language: Optional[str]) -> str:
+    """Prefix a tool result with a short German/English confirmation."""
+    text = (reply or "").strip()
+    if text and looks_german(text):
+        return text
+    prefix = "Erledigt: " if _is_german_language(language) else "Done: "
+    return prefix + (text or ("Die Aktion wurde ausgeführt." if _is_german_language(language) else "The action was completed."))
+
+
+def _decline_reply(language: Optional[str]) -> str:
+    if _is_german_language(language):
+        return "Alles klar, ich habe nichts ausgeführt."
+    return "Understood, nothing was executed."
+
+
+def _expired_confirmation_reply(language: Optional[str]) -> str:
+    if _is_german_language(language):
+        return "Die Bestätigung ist abgelaufen. Bitte stell die Anfrage erneut und bestätige sie erneut."
+    return "That confirmation has expired. Please ask again and confirm it once more."
 
 
 def _get_tool_input_schema(
@@ -1361,6 +1387,61 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     redacted = redact(text)
     transcript_context = speech_context.render() if speech_context else ""
 
+    # Central action safety: resolve an explicit confirmation before any
+    # routing/planning/LLM work.  The pending action is bound to the exact
+    # tool and arguments that were proposed earlier in this conversation.
+    safety = get_safety_session(dialogue_memory)
+
+    def _remember_turn(user_text: str, assistant_text: str) -> None:
+        if dialogue_memory is None:
+            return
+        try:
+            dialogue_memory.add_message("user", user_text)
+            dialogue_memory.add_message("assistant", assistant_text)
+        except Exception as exc:
+            debug_log(f"dialogue memory error after confirmation: {exc}", "memory")
+
+    if safety is not None:
+        confirmation = safety.handle_turn(redacted)
+        if confirmation.status == "confirmed" and confirmation.pending is not None:
+            if cancel_event is not None and cancel_event.is_set():
+                safety.clear_pending()
+                return None
+            debug_log(
+                f"safety: executing confirmed {confirmation.pending.tool_name}",
+                "safety",
+            )
+            result = run_tool_with_retries(
+                db=db,
+                cfg=cfg,
+                tool_name=confirmation.pending.tool_name,
+                tool_args=confirmation.pending.arguments,
+                system_prompt="",
+                original_prompt=redacted,
+                redacted_text=redacted,
+                max_retries=0,
+                language=language,
+                transcript_context=transcript_context,
+                cancel_event=cancel_event,
+                safety_session=safety,
+                confirmation_token=confirmation.pending.token,
+            )
+            if result.success:
+                reply = _localized_action_reply(result.reply_text, language)
+            else:
+                reply = (result.reply_text or result.error_message
+                         or "Die Aktion konnte nicht ausgeführt werden.")
+            _remember_turn(redacted, reply)
+            return reply
+        if confirmation.status == "declined":
+            reply = _decline_reply(language)
+            _remember_turn(redacted, reply)
+            return reply
+        if confirmation.status == "expired":
+            reply = _expired_confirmation_reply(language)
+            _remember_turn(redacted, reply)
+            return reply
+
     # Concise, non-sensitive routing trace. Raw user text is never logged.
     _routing_calls = {"memory": False, "planner": False, "tools": False, "llm": False}
 
@@ -1424,6 +1505,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 language=language,
                 transcript_context=transcript_context,
                 cancel_event=cancel_event,
+                safety_session=safety,
             )
             if _result.success and _result.reply_text:
                 return _result.reply_text
@@ -2521,6 +2603,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             debug_log('timer expiry speech prepared in the request language', 'planning')
         if skill_session is not None:
             kwargs = {**kwargs, "skill_session": skill_session}
+        kwargs["safety_session"] = safety
         result = performance.measure(
             "tool_execution", run_tool_with_retries, **kwargs
         )

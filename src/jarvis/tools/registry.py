@@ -34,6 +34,7 @@ from .types import ToolExecutionResult
 from ..config import Settings
 from .external.mcp_client import MCPClient
 from ..debug import debug_log
+from ..safety import RiskLevel, SafetySession
 
 
 # Registry of all builtin tools
@@ -304,12 +305,46 @@ def run_tool_with_retries(
     transcript_context: str = "",
     cancel_event=None,
     skill_session=None,
+    safety_session: Optional[SafetySession] = None,
+    confirmation_token: Optional[str] = None,
 ) -> ToolExecutionResult:
     if cancel_event is not None and cancel_event.is_set():
         return ToolExecutionResult(False, None, error_message="Tool execution was cancelled.")
+    if safety_session is None:
+        # Direct callers that do not attach a conversation session must not
+        # bypass the gate: they get a private session, so a critical call
+        # requires a confirmation token instead of executing immediately.
+        safety_session = SafetySession()
+
     # Normalize tool name to canonical camelCase
     raw_name = (tool_name or "").strip()
     name = raw_name
+
+    # Apply the central execution gate before any built-in or MCP side effect.
+    if "__" in raw_name:
+        server_name = raw_name.split("__", 1)[0]
+        mcps_config = getattr(cfg, "mcps", {}) or {}
+        # An unconfigured server is not an executable external side effect;
+        # let the existing explicit invalid-server error path handle it.
+        risk_level = RiskLevel.CRITICAL if server_name in mcps_config else None
+    elif name in BUILTIN_TOOLS:
+        risk_level = BUILTIN_TOOLS[name].risk_for(tool_args or {})
+    else:
+        risk_level = None
+    if risk_level is not None:
+        decision = safety_session.check_tool(
+            name,
+            tool_args,
+            risk_level,
+            confirmation_token=confirmation_token,
+        )
+        if decision.status != "allowed":
+            return ToolExecutionResult(
+                False,
+                None,
+                error_message=decision.message,
+                result_metadata={"safety": decision.status},
+            )
 
     # Check if tool name is a discovered MCP tool (server__toolname format)
     if "__" in raw_name:

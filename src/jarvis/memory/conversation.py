@@ -11,6 +11,7 @@ from typing import Any, Iterator, Optional, List, Tuple, Union, Callable
 from .db import Database
 from ..llm import get_embedding_backend, get_llm_backend
 from ..debug import debug_log
+from ..safety import SafetySession
 from ..utils.redact import redact, scrub_secrets
 
 
@@ -781,6 +782,10 @@ class DialogueMemory:
         self._diary_progress: Optional[_DiarySummaryProgress] = None
         # Track the last profile used for follow-up detection
         self._last_profile: Optional[str] = None
+        # Pending critical action for this conversation.  It is intentionally
+        # in-memory and is cleared whenever the conversation is restored,
+        # cleared or rewound so a stale confirmation cannot leak across turns.
+        self._jarvis_safety_session = SafetySession()
 
     def _next_ts(self) -> float:
         """Return a strictly-monotonic timestamp.
@@ -874,6 +879,7 @@ class DialogueMemory:
             self._last_activity_time = self._last_ts
             self._tool_turns = []
             self._hot_cache = OrderedDict()
+            self._jarvis_safety_session = SafetySession()
 
     def clear(self) -> None:
         """Drop the entire conversation and its caches (new session)."""
@@ -883,6 +889,7 @@ class DialogueMemory:
             self._tool_turns = []
             self._hot_cache = OrderedDict()
             self._last_activity_time = time.time()
+            self._jarvis_safety_session = SafetySession()
 
     def rewind_before_user_message(self, user_index: int) -> bool:
         """Drop every message from the ``user_index``-th user message on.
@@ -911,6 +918,7 @@ class DialogueMemory:
             self._diary_progress = None
             self._tool_turns = []
             self._hot_cache = OrderedDict()
+            self._jarvis_safety_session = SafetySession()
             return True
 
     def record_tool_turn(self, tool_msgs: List[dict]) -> None:

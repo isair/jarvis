@@ -6,6 +6,7 @@ ensuring consistency with MCP tool format and enabling dictionary-based executio
 
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, Callable
+from ..safety import RiskLevel
 from .types import ToolExecutionResult
 
 
@@ -57,6 +58,15 @@ class Tool(ABC):
         - `run` receives validated args (per schema) and a `ToolContext` giving access to db, cfg,
             prompts, redacted_text, retry allowance, and a user_print callable.
     """
+
+    # Built-in tools default to normal.  Tools with destructive or
+    # externally unknown side effects override risk_for(); MCP/external tools
+    # are treated as critical by the registry unless explicitly proven safe.
+    risk_level = RiskLevel.NORMAL
+
+    def risk_for(self, args: Optional[Dict[str, Any]]) -> RiskLevel:
+        """Return the risk level for a concrete argument set."""
+        return self.risk_level
 
     def prepare_generation_schema(self, schema: dict) -> dict:
         """Prepare an owned model-facing copy, preserving the public input contract."""
