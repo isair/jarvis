@@ -30,6 +30,7 @@ from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input
 from ..utils.audio_diagnostics import InputSignalLevels, input_device_label
 from .wake_detection import is_wake_word_detected, is_stop_command, is_stop_command_echo
 from .transcript_buffer import TranscriptBuffer
+from .vosk_stt import VoskSTT
 from .intent_judge import (
     IntentJudge,
     _is_low_power_mode_enabled,
@@ -415,6 +416,40 @@ class _WhisperModelMemoryError(RuntimeError):
     """Local model allocation failed after file preparation."""
 
 
+def _whisper_cpu_threads(cfg) -> int:
+    """Physical-core-oriented thread count for faster-whisper on CPU.
+
+    Ryzen 5 2400G has 4 cores / 8 threads; ctranslate2 scales best with
+    physical cores. An explicit config value wins, otherwise cap the
+    logical-CPU count at four.
+    """
+    configured = getattr(cfg, "whisper_cpu_threads", None)
+    if configured:
+        try:
+            return max(1, int(configured))
+        except (TypeError, ValueError):
+            pass
+    return max(1, min(4, os.cpu_count() or 4))
+
+
+def _whisper_transcribe_kwargs(cfg, cpu_mode: bool) -> dict:
+    """Shared faster-whisper decoding options (German, app VAD/endpoint)."""
+    return {
+        "language": "de",
+        # The listener already performs endpoint/VAD segmentation. The
+        # optional Whisper VAD is off by default to avoid duplicate
+        # computation and clipped quiet starts; enable it via config if a
+        # particular microphone needs the extra guard.
+        "vad_filter": bool(getattr(cfg, "whisper_vad_filter", False)),
+        # beam_size=1 is the fast greedy decoding path; the tiny model is
+        # the accuracy/speed tradeoff chosen for this hardware.
+        "beam_size": int(getattr(cfg, "whisper_beam_size", 1) or 1),
+        "no_speech_threshold": getattr(cfg, "whisper_no_speech_threshold", 0.5),
+        "condition_on_previous_text": False,
+        "without_timestamps": cpu_mode,
+    }
+
+
 def _load_faster_whisper_model(model_name: str, *, device: str, compute_type: str,
                                cpu_threads: int):
     """Load complete local files after isolated preparation on every load path."""
@@ -469,7 +504,8 @@ class VoiceListener(threading.Thread):
 
     def __init__(self, db: "Database", cfg, tts: Optional[Any],
                  dialogue_memory: "DialogueMemory", *,
-                 on_low_confidence: Optional[Callable[[LowConfidenceEvent], None]] = None):
+                 on_low_confidence: Optional[Callable[[LowConfidenceEvent], None]] = None,
+                 stt_manager=None):
         """
         Initialise voice listener.
 
@@ -488,6 +524,7 @@ class VoiceListener(threading.Thread):
         self.cfg = cfg
         self.tts = tts
         self.dialogue_memory = dialogue_memory
+        self._stt_manager = stt_manager
         self.on_low_confidence = on_low_confidence
         self._should_stop = False
         self._capture_pause_reasons = frozenset()
@@ -498,6 +535,12 @@ class VoiceListener(threading.Thread):
         # Audio processing components
         self._whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
         self._whisper_device: Optional[str] = None  # "cpu" or "cuda" (resolved from CTranslate2)
+        self._stt_engine: str = str(getattr(cfg, "stt_engine", "vosk")).lower()
+        if self._stt_engine not in ("vosk", "whisper", "auto"):
+            self._stt_engine = "vosk"
+        self._vosk: Optional[VoskSTT] = None
+        self._vosk_available: bool = False
+        self._whisper_fallback_enabled: bool = bool(getattr(cfg, "vosk_fallback_to_whisper", True))
         self._mlx_model_repo: Optional[str] = None  # For MLX backend
         self.model: Optional[Any] = None  # WhisperModel for faster-whisper, None for MLX
         self._whisper_model_name = getattr(cfg, "whisper_model", "small")
@@ -506,7 +549,7 @@ class VoiceListener(threading.Thread):
         self._slow_transcription_warned = False
         self.transcribe_lock = threading.Lock()  # Shared lock for Whisper model access
         self._audio_q: queue.Queue = queue.Queue(maxsize=64)
-        self._transcription_jobs_q: queue.Queue = queue.Queue(maxsize=8)
+        self._transcription_jobs_q: queue.Queue = queue.Queue(maxsize=16)
         self._transcription_results_q: queue.Queue = queue.Queue(maxsize=8)
         self._transcription_worker_thread: Optional[threading.Thread] = None
         self._audio_worker_thread: Optional[threading.Thread] = None
@@ -1683,6 +1726,11 @@ class VoiceListener(threading.Thread):
 
         suffix = f" ({context})" if context else ""
         print(f"     🎤 Whisper '{model_name}' loaded on {resolved_device}{suffix}", flush=True)
+        if self._stt_manager is not None:
+            self._stt_manager.register_listener_whisper(
+                self.model, self._whisper_backend, self._whisper_device,
+                self._mlx_model_repo,
+            )
         return resolved_device
 
     def _report_llm_warmup(self) -> None:
@@ -1981,275 +2029,290 @@ class VoiceListener(threading.Thread):
         self._llm_warmup_started_at = time.time()
         self._llm_warmup_threads = self._start_llm_warmup()
 
-        # Determine and initialise Whisper backend
-        self._whisper_backend = self._determine_whisper_backend()
-        model_name = getattr(self.cfg, "whisper_model", "small")
+        if self._stt_engine == "whisper":
+            # Determine and initialise Whisper backend
+            self._whisper_backend = self._determine_whisper_backend()
+            model_name = getattr(self.cfg, "whisper_model", "small")
 
-        # Validate large-v3-turbo support for faster-whisper backend
-        if model_name == "large-v3-turbo" and self._whisper_backend != "mlx":
-            if not whisper_capabilities.is_faster_whisper_turbo_supported():
-                debug_log(
-                    "faster-whisper does not support large-v3-turbo, "
-                    "falling back to medium", "voice",
-                )
-                print(
-                    "  ⚠️  large-v3-turbo is not supported by the installed Whisper engine, "
-                    "using medium instead. Change the model in Whisper settings "
-                    "or rerun the Setup Wizard.", flush=True,
-                )
-                model_name = "medium"
+            # Validate large-v3-turbo support for faster-whisper backend
+            if model_name == "large-v3-turbo" and self._whisper_backend != "mlx":
+                if not whisper_capabilities.is_faster_whisper_turbo_supported():
+                    debug_log(
+                        "faster-whisper does not support large-v3-turbo, "
+                        "falling back to medium", "voice",
+                    )
+                    print(
+                        "  ⚠️  large-v3-turbo is not supported by the installed Whisper engine, "
+                        "using medium instead. Change the model in Whisper settings "
+                        "or rerun the Setup Wizard.", flush=True,
+                    )
+                    model_name = "medium"
 
-        if self._whisper_backend == "mlx":
-            if not MLX_WHISPER_AVAILABLE:
-                debug_log("MLX Whisper not available", "voice")
-                print("  ❌ MLX Whisper not available. Install with: pip install mlx-whisper", flush=True)
-                return
+            if self._whisper_backend == "mlx":
+                if not MLX_WHISPER_AVAILABLE:
+                    debug_log("MLX Whisper not available", "voice")
+                    print("  ❌ MLX Whisper not available. Install with: pip install mlx-whisper", flush=True)
+                    return
 
-            self._mlx_model_repo = _get_mlx_model_repo(model_name)
-            print(f"🎤 Preparing Whisper '{model_name}' (Apple Silicon GPU)...", flush=True)
+                self._mlx_model_repo = _get_mlx_model_repo(model_name)
+                print(f"🎤 Preparing Whisper '{model_name}' (Apple Silicon GPU)...", flush=True)
 
-            max_retries = 4
-            for attempt in range(max_retries + 1):
-                try:
-                    from .model_download import prepare_mlx_model
-                    # Use the same local path for warmup and subsequent transcriptions
-                    # so mlx-whisper reuses its in-memory model cache.
-                    self._mlx_model_repo = prepare_mlx_model(_get_mlx_model_repo(model_name))
-                    # Pre-load the model by doing a warmup transcription.
-                    # Use low-amplitude noise (not silence) so the decoder actually runs —
-                    # silent audio trips the no-speech short-circuit and leaves the decode
-                    # path cold, so the first real utterance still pays the full cost.
-                    if np is not None:
-                        rng = np.random.default_rng(0)
-                        warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
-                        _ = mlx_whisper.transcribe(
-                            warmup_audio,
-                            path_or_hf_repo=self._mlx_model_repo,
-                            language=None,
+                max_retries = 4
+                for attempt in range(max_retries + 1):
+                    try:
+                        from .model_download import prepare_mlx_model
+                        # Use the same local path for warmup and subsequent transcriptions
+                        # so mlx-whisper reuses its in-memory model cache.
+                        self._mlx_model_repo = prepare_mlx_model(_get_mlx_model_repo(model_name))
+                        # Pre-load the model by doing a warmup transcription.
+                        # Use low-amplitude noise (not silence) so the decoder actually runs —
+                        # silent audio trips the no-speech short-circuit and leaves the decode
+                        # path cold, so the first real utterance still pays the full cost.
+                        if np is not None:
+                            rng = np.random.default_rng(0)
+                            warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
+                            _ = mlx_whisper.transcribe(
+                                warmup_audio,
+                                path_or_hf_repo=self._mlx_model_repo,
+                                language="de",
+                            )
+                            debug_log(f"MLX Whisper model pre-loaded: repo={self._mlx_model_repo}", "voice")
+
+                        if self._stt_manager is not None:
+                            self._stt_manager.register_listener_whisper(
+                                None, "mlx", "cpu", self._mlx_model_repo,
+                            )
+                        print(f"     🎤 MLX Whisper '{model_name}' ready (Apple Silicon GPU)", flush=True)
+                        break
+                    except Exception as e:
+                        error_str = str(e).lower()
+                        is_rate_limited = (
+                            any(x in error_str for x in ["429", "too many requests", "rate limit"])
+                            or getattr(getattr(e, "response", None), "status_code", None) == 429
                         )
-                        debug_log(f"MLX Whisper model pre-loaded: repo={self._mlx_model_repo}", "voice")
-
-                    print(f"     🎤 MLX Whisper '{model_name}' ready (Apple Silicon GPU)", flush=True)
-                    break
-                except Exception as e:
-                    error_str = str(e).lower()
-                    is_rate_limited = (
-                        any(x in error_str for x in ["429", "too many requests", "rate limit"])
-                        or getattr(getattr(e, "response", None), "status_code", None) == 429
-                    )
-                    if is_rate_limited and attempt < max_retries:
-                        wait = 2 ** (attempt + 1)
-                        debug_log(f"rate limited loading MLX Whisper (attempt {attempt + 1}): {e}", "voice")
-                        print(f"  ⏳ Rate limited by HuggingFace, retrying in {wait}s ({attempt + 1}/{max_retries})...", flush=True)
-                        time.sleep(wait)
-                        continue
-                    debug_log(f"failed to initialise MLX Whisper: {e}", "voice")
-                    print(f"  ❌ Failed to initialise MLX Whisper: {e}", flush=True)
-                    if is_rate_limited:
-                        print("  💡 HuggingFace is rate limiting downloads. Please wait a few minutes and restart.", flush=True)
-                    return
-        else:
-            # faster-whisper backend
-            if not FASTER_WHISPER_AVAILABLE:
-                debug_log("faster-whisper not available", "voice")
-                print("  ❌ faster-whisper not available. Install with: pip install faster-whisper", flush=True)
-                return
-
-            device = getattr(self.cfg, "whisper_device", "auto")
-            compute = getattr(self.cfg, "whisper_compute_type", "int8")
-
-            # On Windows, probe for CUDA runtime libraries before trying to
-            # use them. faster-whisper/CTranslate2 lazily loads cuBLAS and
-            # cuDNN during transcription, so without this check a model
-            # that loaded fine on cuda will crash on the first audio chunk.
-            resolved_device, missing_libs = _probe_windows_cuda_libraries(device)
-            if missing_libs:
-                _print_cuda_unavailable_hint(missing_libs)
-            device = resolved_device
-
-            # Build list of (device, compute_type) combinations to try
-            # This handles both compute type fallbacks and CUDA -> CPU fallbacks
-            configs_to_try = []
-
-            # Start with preferred config
-            compute_types = [compute]
-            if compute == "int8":
-                compute_types.extend(["float16", "float32"])
-            elif compute == "float16":
-                compute_types.append("float32")
-
-            # Add preferred device with all compute types
-            for ct in compute_types:
-                configs_to_try.append((device, ct))
-
-            # If device is "auto" or "cuda", add CPU fallback configs
-            # This handles Windows without CUDA libraries
-            if device in ("auto", "cuda"):
-                for ct in compute_types:
-                    configs_to_try.append(("cpu", ct))
-
-            last_error = None
-            cache_recovery_attempted = False
-            used_device = device
-            used_compute = compute
-            for try_device, try_compute in configs_to_try:
-                try:
-                    cpu_threads = (os.cpu_count() or 4) if try_device in ("cpu", "auto") else 0
-                    self.model = _load_faster_whisper_model(
-                        model_name, device=try_device, compute_type=try_compute,
-                        cpu_threads=cpu_threads,
-                    )
-                    self._apply_whisper_load_success(
-                        model_name, try_device, try_compute,
-                        device, compute, cpu_threads,
-                    )
-                    used_device = try_device
-                    used_compute = try_compute
-                    last_error = None
-                    break
-                except _WhisperModelMemoryError:
-                    return
-                except Exception as e:
-                    last_error = e
-                    error_str = str(e).lower()
-
-                    # Check if this is a CUDA/GPU-related error that we should fall back from
-                    is_cuda_error = any(x in error_str for x in [
-                        "cuda", "cublas", "cudnn", "gpu", "nvidia",
-                        ".dll is not found", "library", "ctypes"
-                    ])
-                    is_compute_error = any(x in error_str for x in [
-                        "compute type", "int8", "float16"
-                    ])
-
-                    is_corrupted_cache = "unable to open file" in error_str
-                    if not is_corrupted_cache and (is_cuda_error or is_compute_error):
-                        debug_log(f"config ({try_device}, {try_compute}) failed, trying fallback: {e}", "voice")
-                        continue
-
-                    if is_corrupted_cache:
-                        if cache_recovery_attempted:
-                            debug_log("cache recovery already attempted; retaining cache for device fallback", "voice")
-                            continue
-                        cache_recovery_attempted = True
-                        debug_log(f"detected corrupted Whisper model cache: {e}", "voice")
-                        print("  ⚠️  Whisper model cache appears corrupted, attempting recovery...", flush=True)
-
-                        cache_cleared = _clear_corrupted_whisper_cache(str(e))
-                        if cache_cleared:
-                            try:
-                                print(f"     🎤 Re-downloading Whisper '{model_name}'...", flush=True)
-                                self.model = _load_faster_whisper_model(
-                                    model_name, device=try_device, compute_type=try_compute,
-                                    cpu_threads=cpu_threads,
-                                )
-                                self._apply_whisper_load_success(
-                                    model_name, try_device, try_compute,
-                                    device, compute, cpu_threads,
-                                    context="recovered",
-                                )
-                                used_device = try_device
-                                used_compute = try_compute
-                                last_error = None
-                                break
-                            except _WhisperModelMemoryError:
-                                return
-                            except Exception as retry_e:
-                                last_error = retry_e
-                                debug_log(f"retry after cache clear also failed: {retry_e}", "voice")
-                                print(f"  ❌ Failed to load Whisper model after cache recovery: {retry_e}", flush=True)
-                                print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
-                                if (isinstance(retry_e, ModelDownloadError)
-                                        and retry_e.category not in ('rate_limit', 'incomplete_download')):
-                                    return
-                                debug_log("trying next device/compute fallback config", "voice")
-                                continue
-                        else:
-                            debug_log("could not clear corrupted cache automatically", "voice")
-                            print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
-                            print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
-                            continue
-                    # Check for rate limiting (HTTP 429) — check string and response status code
-                    # (HfHubHTTPError may carry the status on .response without "429" in str(e))
-                    is_rate_limited = (
-                        (isinstance(e, ModelDownloadError) and e.category == 'rate_limit')
-                        or any(x in error_str for x in ["429", "too many requests", "rate limit"])
-                        or getattr(getattr(e, "response", None), "status_code", None) == 429
-                    )
-
-                    incomplete_download = (
-                        isinstance(e, ModelDownloadError)
-                        and e.category == 'incomplete_download'
-                    )
-                    if is_rate_limited or incomplete_download:
-                        _max_retries = 4
-                        _backoff = 2
-                        retry_reason = ('Rate limited by HuggingFace' if is_rate_limited
-                                        else 'Whisper download is incomplete')
-                        debug_log(f"retryable Whisper preparation failure: {e}", "voice")
-                        retry_succeeded = False
-                        for retry_num in range(1, _max_retries + 1):
-                            wait = _backoff ** retry_num
-                            print(f"  ⏳ {retry_reason}, retrying in {wait}s ({retry_num}/{_max_retries})...", flush=True)
+                        if is_rate_limited and attempt < max_retries:
+                            wait = 2 ** (attempt + 1)
+                            debug_log(f"rate limited loading MLX Whisper (attempt {attempt + 1}): {e}", "voice")
+                            print(f"  ⏳ Rate limited by HuggingFace, retrying in {wait}s ({attempt + 1}/{max_retries})...", flush=True)
                             time.sleep(wait)
-                            try:
-                                self.model = _load_faster_whisper_model(
-                                    model_name, device=try_device, compute_type=try_compute,
-                                    cpu_threads=cpu_threads,
-                                )
-                                self._apply_whisper_load_success(
-                                    model_name, try_device, try_compute,
-                                    device, compute, cpu_threads,
-                                    context="download retry",
-                                )
-                                used_device = try_device
-                                used_compute = try_compute
-                                last_error = None
-                                retry_succeeded = True
-                                break
-                            except _WhisperModelMemoryError:
-                                return
-                            except Exception as retry_e:
-                                debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
-                                last_error = retry_e
-                                if (isinstance(retry_e, ModelDownloadError)
-                                        and retry_e.category not in ('rate_limit', 'incomplete_download')):
-                                    print(f"  ❌ Failed to prepare Whisper model: {retry_e}", flush=True)
-                                    return
-                        if retry_succeeded:
-                            break
-                        debug_log(f"gave up after {_max_retries} download retries", "voice")
-                        print(f"  ❌ Failed to load Whisper model after {_max_retries} retries: {last_error}", flush=True)
+                            continue
+                        debug_log(f"failed to initialise MLX Whisper: {e}", "voice")
+                        print(f"  ❌ Failed to initialise MLX Whisper: {e}", flush=True)
                         if is_rate_limited:
                             print("  💡 HuggingFace is rate limiting downloads. Please wait a few minutes and restart.", flush=True)
+                        return
+            else:
+                # faster-whisper backend
+                if not FASTER_WHISPER_AVAILABLE:
+                    debug_log("faster-whisper not available", "voice")
+                    print("  ❌ faster-whisper not available. Install with: pip install faster-whisper", flush=True)
+                    return
+
+                device = getattr(self.cfg, "whisper_device", "auto")
+                compute = getattr(self.cfg, "whisper_compute_type", "int8")
+
+                # On Windows, probe for CUDA runtime libraries before trying to
+                # use them. faster-whisper/CTranslate2 lazily loads cuBLAS and
+                # cuDNN during transcription, so without this check a model
+                # that loaded fine on cuda will crash on the first audio chunk.
+                resolved_device, missing_libs = _probe_windows_cuda_libraries(device)
+                if missing_libs:
+                    _print_cuda_unavailable_hint(missing_libs)
+                device = resolved_device
+
+                # Build list of (device, compute_type) combinations to try
+                # This handles both compute type fallbacks and CUDA -> CPU fallbacks
+                configs_to_try = []
+
+                # Start with preferred config
+                compute_types = [compute]
+                if compute == "int8":
+                    compute_types.extend(["float16", "float32"])
+                elif compute == "float16":
+                    compute_types.append("float32")
+
+                # Add preferred device with all compute types
+                for ct in compute_types:
+                    configs_to_try.append((device, ct))
+
+                # If device is "auto" or "cuda", add CPU fallback configs
+                # This handles Windows without CUDA libraries
+                if device in ("auto", "cuda"):
+                    for ct in compute_types:
+                        configs_to_try.append(("cpu", ct))
+
+                last_error = None
+                cache_recovery_attempted = False
+                used_device = device
+                used_compute = compute
+                for try_device, try_compute in configs_to_try:
+                    try:
+                        cpu_threads = (_whisper_cpu_threads(self.cfg) if try_device in ("cpu", "auto") else 0)
+                        self.model = _load_faster_whisper_model(
+                            model_name, device=try_device, compute_type=try_compute,
+                            cpu_threads=cpu_threads,
+                        )
+                        self._apply_whisper_load_success(
+                            model_name, try_device, try_compute,
+                            device, compute, cpu_threads,
+                        )
+                        used_device = try_device
+                        used_compute = try_compute
+                        last_error = None
+                        break
+                    except _WhisperModelMemoryError:
+                        return
+                    except Exception as e:
+                        last_error = e
+                        error_str = str(e).lower()
+
+                        # Check if this is a CUDA/GPU-related error that we should fall back from
+                        is_cuda_error = any(x in error_str for x in [
+                            "cuda", "cublas", "cudnn", "gpu", "nvidia",
+                            ".dll is not found", "library", "ctypes"
+                        ])
+                        is_compute_error = any(x in error_str for x in [
+                            "compute type", "int8", "float16"
+                        ])
+
+                        is_corrupted_cache = "unable to open file" in error_str
+                        if not is_corrupted_cache and (is_cuda_error or is_compute_error):
+                            debug_log(f"config ({try_device}, {try_compute}) failed, trying fallback: {e}", "voice")
+                            continue
+
+                        if is_corrupted_cache:
+                            if cache_recovery_attempted:
+                                debug_log("cache recovery already attempted; retaining cache for device fallback", "voice")
+                                continue
+                            cache_recovery_attempted = True
+                            debug_log(f"detected corrupted Whisper model cache: {e}", "voice")
+                            print("  ⚠️  Whisper model cache appears corrupted, attempting recovery...", flush=True)
+
+                            cache_cleared = _clear_corrupted_whisper_cache(str(e))
+                            if cache_cleared:
+                                try:
+                                    print(f"     🎤 Re-downloading Whisper '{model_name}'...", flush=True)
+                                    self.model = _load_faster_whisper_model(
+                                        model_name, device=try_device, compute_type=try_compute,
+                                        cpu_threads=cpu_threads,
+                                    )
+                                    self._apply_whisper_load_success(
+                                        model_name, try_device, try_compute,
+                                        device, compute, cpu_threads,
+                                        context="recovered",
+                                    )
+                                    used_device = try_device
+                                    used_compute = try_compute
+                                    last_error = None
+                                    break
+                                except _WhisperModelMemoryError:
+                                    return
+                                except Exception as retry_e:
+                                    last_error = retry_e
+                                    debug_log(f"retry after cache clear also failed: {retry_e}", "voice")
+                                    print(f"  ❌ Failed to load Whisper model after cache recovery: {retry_e}", flush=True)
+                                    print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
+                                    if (isinstance(retry_e, ModelDownloadError)
+                                            and retry_e.category not in ('rate_limit', 'incomplete_download')):
+                                        return
+                                    debug_log("trying next device/compute fallback config", "voice")
+                                    continue
+                            else:
+                                debug_log("could not clear corrupted cache automatically", "voice")
+                                print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
+                                print("  💡 Try manually deleting the Whisper model cache directory and restarting", flush=True)
+                                continue
+                        # Check for rate limiting (HTTP 429) — check string and response status code
+                        # (HfHubHTTPError may carry the status on .response without "429" in str(e))
+                        is_rate_limited = (
+                            (isinstance(e, ModelDownloadError) and e.category == 'rate_limit')
+                            or any(x in error_str for x in ["429", "too many requests", "rate limit"])
+                            or getattr(getattr(e, "response", None), "status_code", None) == 429
+                        )
+
+                        incomplete_download = (
+                            isinstance(e, ModelDownloadError)
+                            and e.category == 'incomplete_download'
+                        )
+                        if is_rate_limited or incomplete_download:
+                            _max_retries = 4
+                            _backoff = 2
+                            retry_reason = ('Rate limited by HuggingFace' if is_rate_limited
+                                            else 'Whisper download is incomplete')
+                            debug_log(f"retryable Whisper preparation failure: {e}", "voice")
+                            retry_succeeded = False
+                            for retry_num in range(1, _max_retries + 1):
+                                wait = _backoff ** retry_num
+                                print(f"  ⏳ {retry_reason}, retrying in {wait}s ({retry_num}/{_max_retries})...", flush=True)
+                                time.sleep(wait)
+                                try:
+                                    self.model = _load_faster_whisper_model(
+                                        model_name, device=try_device, compute_type=try_compute,
+                                        cpu_threads=cpu_threads,
+                                    )
+                                    self._apply_whisper_load_success(
+                                        model_name, try_device, try_compute,
+                                        device, compute, cpu_threads,
+                                        context="download retry",
+                                    )
+                                    used_device = try_device
+                                    used_compute = try_compute
+                                    last_error = None
+                                    retry_succeeded = True
+                                    break
+                                except _WhisperModelMemoryError:
+                                    return
+                                except Exception as retry_e:
+                                    debug_log(f"download retry {retry_num} failed: {retry_e}", "voice")
+                                    last_error = retry_e
+                                    if (isinstance(retry_e, ModelDownloadError)
+                                            and retry_e.category not in ('rate_limit', 'incomplete_download')):
+                                        print(f"  ❌ Failed to prepare Whisper model: {retry_e}", flush=True)
+                                        return
+                            if retry_succeeded:
+                                break
+                            debug_log(f"gave up after {_max_retries} download retries", "voice")
+                            print(f"  ❌ Failed to load Whisper model after {_max_retries} retries: {last_error}", flush=True)
+                            if is_rate_limited:
+                                print("  💡 HuggingFace is rate limiting downloads. Please wait a few minutes and restart.", flush=True)
+                            else:
+                                print("  💡 Check connectivity and free disk space, then restart to resume the download.", flush=True)
+                            return
                         else:
-                            print("  💡 Check connectivity and free disk space, then restart to resume the download.", flush=True)
-                        return
-                    else:
-                        # For other errors (model not found, etc.), don't try fallbacks
-                        debug_log(f"failed to initialise faster-whisper: {e}", "voice")
-                        print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
-                        return
+                            # For other errors (model not found, etc.), don't try fallbacks
+                            debug_log(f"failed to initialise faster-whisper: {e}", "voice")
+                            print(f"  ❌ Failed to load Whisper model: {e}", flush=True)
+                            return
 
-            if last_error is not None:
-                debug_log(f"failed to initialise faster-whisper with any config: {last_error}", "voice")
-                print(f"  ❌ Failed to load Whisper model: {last_error}", flush=True)
-                return
+                if last_error is not None:
+                    debug_log(f"failed to initialise faster-whisper with any config: {last_error}", "voice")
+                    print(f"  ❌ Failed to load Whisper model: {last_error}", flush=True)
+                    return
 
-            # Warm up faster-whisper so the first real utterance doesn't pay
-            # the cold-decode cost. Use low-amplitude noise rather than pure
-            # silence — silence trips faster-whisper's no-speech short-circuit
-            # and the decoder never actually runs. Mirror the real transcribe
-            # parameters so beam search, language detection, and the timestamp
-            # path are all exercised here instead of on the user's first word.
-            if np is not None and self.model is not None:
-                try:
-                    rng = np.random.default_rng(0)
-                    warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
-                    self._decode_faster_whisper(warmup_audio)
-                    debug_log("faster-whisper warmup transcription complete", "voice")
-                except Exception as e:
-                    debug_log(f"faster-whisper warmup failed: {e}", "voice")
+                # Warm up faster-whisper so the first real utterance doesn't pay
+                # the cold-decode cost. Use low-amplitude noise rather than pure
+                # silence — silence trips faster-whisper's no-speech short-circuit
+                # and the decoder never actually runs. Mirror the real transcribe
+                # parameters so beam search, language detection, and the timestamp
+                # path are all exercised here instead of on the user's first word.
+                if np is not None and self.model is not None:
+                    try:
+                        rng = np.random.default_rng(0)
+                        warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
+                        self._decode_faster_whisper(warmup_audio)
+                        debug_log("faster-whisper warmup transcription complete", "voice")
+                    except Exception as e:
+                        debug_log(f"faster-whisper warmup failed: {e}", "voice")
+        else:
+            print("  🎤 STT: Home Assistant Vosk (Wyoming " + str(getattr(self.cfg, "vosk_wyoming_host", "")) + ":" + str(getattr(self.cfg, "vosk_wyoming_port", "")) + ")", flush=True)
+            if self._stt_manager is not None:
+                self._vosk = self._stt_manager.get_vosk(self.cfg)
+                self._stt_manager.register_vosk(self._vosk)
+            else:
+                self._vosk = VoskSTT(self.cfg)
+            self._vosk_available = True
+            self._whisper_backend = None
+            debug_log("STT engine: Home Assistant Vosk", "voice")
 
         # Wait for LLM probes before announcing "Listening!". A single
         # 60s budget is shared across
@@ -2666,7 +2729,7 @@ class VoiceListener(threading.Thread):
             self._transcription_jobs_q.put_nowait(job)
         except queue.Full:
             debug_log("transcription backlog full; utterance discarded", "voice")
-            print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)
+            print("  ⚠️  STT is behind; this utterance was not transcribed.", flush=True)
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
     def _decode_faster_whisper(self, audio):
@@ -2683,38 +2746,99 @@ class VoiceListener(threading.Thread):
                 self._whisper_cpu_recovery_attempted = True
                 debug_log(f"CUDA transcription failed; attempting CPU recovery: {error}", "voice")
                 print("  ⚠️ CUDA speech recognition failed, switching to CPU (this may be slower)", flush=True)
-                compute = getattr(self.cfg, "whisper_compute_type", "int8")
-                cpu_compute = "float32" if compute == "float32" else "int8"
-                cpu_threads = os.cpu_count() or 4
-                # Publish the replacement only after a successful load. Dictation
-                # resolves its shared model reference while holding this lock.
-                model = _load_faster_whisper_model(
-                    self._whisper_model_name, device="cpu", compute_type=cpu_compute,
-                    cpu_threads=cpu_threads,
+                # Never replace the single Whisper instance at runtime. A CUDA
+                # failure must surface instead of silently loading a second model.
+                raise RuntimeError(
+                    "CUDA Whisper transcription failed; the single Whisper instance was not reloaded"
                 )
-                self.model = model
-                self._apply_whisper_load_success(
-                    self._whisper_model_name, "cpu", cpu_compute, "cpu", cpu_compute,
-                    cpu_threads, context="runtime recovery",
-                )
-                return self._decode_faster_whisper_locked(audio)
 
     def _decode_faster_whisper_locked(self, audio):
         """Consume lazy segments before releasing the shared model lock."""
         cpu_mode = self._whisper_device == "cpu"
         segments, info = self.model.transcribe(
-            audio, language=None, vad_filter=True,
-            no_speech_threshold=self.cfg.whisper_no_speech_threshold,
-            condition_on_previous_text=False,
-            without_timestamps=cpu_mode,
+            audio, **_whisper_transcribe_kwargs(self.cfg, cpu_mode),
         )
         decoded = list(segments)
         if not decoded:
             debug_log("Whisper speech guard returned no segments", "voice")
         return decoded, info
 
+    def _ensure_whisper_loaded(self) -> bool:
+        """Lazy-load Whisper for fallback use. Returns True on success."""
+        if self._whisper_backend in ("faster-whisper", "mlx"):
+            return self.model is not None or self._whisper_backend == "mlx"
+        if not FASTER_WHISPER_AVAILABLE:
+            return False
+        try:
+            if self._stt_manager is not None:
+                self._stt_manager.get_whisper(self.cfg)
+                engine = self._stt_manager
+                self.model = engine._whisper_model
+                self._whisper_backend = engine._whisper_backend
+                self._whisper_device = engine._whisper_device
+                self._mlx_model_repo = engine._mlx_repo
+                debug_log("Whisper fallback using central STT manager", "voice")
+                print("  🎤 Whisper fallback using central STT manager", flush=True)
+                return True
+            model_name = getattr(self.cfg, "whisper_model", "tiny")
+            cpu_threads = _whisper_cpu_threads(self.cfg)
+            self.model = _load_faster_whisper_model(
+                model_name, device="cpu", compute_type="int8", cpu_threads=cpu_threads,
+            )
+            self._whisper_backend = "faster-whisper"
+            self._whisper_device = "cpu"
+            debug_log("Whisper fallback model loaded on demand", "voice")
+            print("  🎤 Whisper fallback model loaded on demand", flush=True)
+            return True
+        except Exception as exc:
+            debug_log(f"Whisper fallback load failed: {type(exc).__name__}", "voice")
+            return False
+
     def _transcribe_audio(self, audio) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
-        """Run Whisper and return filtered text, language and rejection events."""
+        """Run the configured STT engine and return text, language and events."""
+        # Primary: Home Assistant Vosk
+        if self._stt_engine in ("vosk", "auto") and self._vosk is not None:
+            import time as _time
+            # Skip Vosk if circuit breaker is active
+            if _time.monotonic() < getattr(self._vosk, "_disabled_until", 0.0):
+                debug_log("Vosk circuit breaker active, using Whisper fallback", "voice")
+                print("  ⚠️ Vosk disabled (circuit breaker), using Whisper fallback", flush=True)
+                if not self._whisper_fallback_enabled:
+                    return "", None, ()
+                if not self._ensure_whisper_loaded():
+                    return "", None, ()
+                # Fall through to Whisper path below
+            else:
+                try:
+                    text = self._vosk.transcribe(audio, sample_rate=self._samplerate)
+                    if text is None:
+                        debug_log("Vosk transcription failed (no response)", "voice")
+                        print("  ⚠️ Vosk transcription failed: no response", flush=True)
+                        # Vosk failed - fall through to Whisper fallback
+                        if self._stt_engine == "vosk" and not self._whisper_fallback_enabled:
+                            return "", None, ()
+                        if not self._ensure_whisper_loaded():
+                            return "", None, ()
+                        # Fall through to Whisper path below
+                    else:
+                        text = text.strip()
+                        if text:
+                            print(f"  🎤 STT: Home Assistant Vosk -> {text!r}", flush=True)
+                            debug_log("STT: Home Assistant Vosk", "voice")
+                            return text, str(getattr(self.cfg, "vosk_language", "de")), ()
+                        # Empty transcript is a legitimate "no speech" result
+                        debug_log("Vosk returned empty transcript (no speech)", "voice")
+                        return "", str(getattr(self.cfg, "vosk_language", "de")), ()
+                except Exception as exc:
+                    debug_log(f"Vosk transcription error: {type(exc).__name__}", "voice")
+                    print(f"  ⚠️ Vosk transcription failed: {type(exc).__name__}", flush=True)
+                    if self._stt_engine == "vosk" and not self._whisper_fallback_enabled:
+                        return "", None, ()
+                    if not self._ensure_whisper_loaded():
+                        return "", None, ()
+                    # Fall through to Whisper path below
+
+        detected = None
         detected = None
         low_confidence_events = []
         try:
@@ -2724,7 +2848,7 @@ class VoiceListener(threading.Thread):
                     result = mlx_whisper.transcribe(
                         audio,
                         path_or_hf_repo=self._mlx_model_repo,
-                        language=None,
+                        language="de",
                     )
 
                 # Capture Whisper's auto-detected language (ISO-639-1) so

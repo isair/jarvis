@@ -1,14 +1,15 @@
-"""Unit tests for the Push-to-Talk state machine and core previews."""
+"""Tests for central STT ownership and the push-to-talk key client."""
 
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from desktop_app.ai_core_widget import CORE_THEMES, CORE_THEME_CHOICES
-from desktop_app.core_previews import PREVIEW_DIR, preview_path
-from desktop_app.push_to_talk import PTTConfig, PTTState, PushToTalkController, format_pynput_key
+from desktop_app.core_previews import preview_path
+from desktop_app.push_to_talk import PTTState, PushToTalkController, format_pynput_key
 
 
 class FakeKey:
@@ -35,125 +36,42 @@ def test_format_pynput_key():
     assert format_pynput_key("char: ") == "' '"
 
 
-def test_release_during_cue_cancels_recording(qapp):
-    controller = PushToTalkController(config=PTTConfig(key="Key.ctrl_r", cue_duration_s=0.05))
-    states = []
-    controller.state_changed.connect(states.append)
+def test_ptt_key_client_sends_press_and_release(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=commands.append)
+    controller.configure("Key_Control")
     controller._on_press(FakeKey("ctrl_r"))
     assert controller.state == PTTState.CUE
+    assert commands == ["press"]
     controller._on_release(FakeKey("ctrl_r"))
-    # Give the short cue timer a chance to observe the release.
-    deadline = time.monotonic() + 1.0
-    while controller.state != PTTState.IDLE and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert commands == ["press", "release"]
     assert controller.state == PTTState.IDLE
-    assert "CUE" in states
-    assert "RECORDING" not in states
 
 
-def test_press_then_release_starts_recording_and_transcription(qapp, monkeypatch):
-    controller = PushToTalkController(
-        config=PTTConfig(key="Key.ctrl_r", cue_duration_s=0.01),
-        submit_text=lambda text: None,
-    )
-    started = {}
-    stopped = {}
-
-    def fake_begin():
-        started["called"] = True
-        controller._set_state(PTTState.RECORDING)
-
-    def fake_stop_transcribe():
-        stopped["called"] = True
-        controller._set_state(PTTState.IDLE)
-
-    monkeypatch.setattr(controller, "_begin_recording", fake_begin)
-    monkeypatch.setattr(controller, "_stop_and_transcribe", fake_stop_transcribe)
-
+def test_ptt_key_client_ignores_key_repeat(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=commands.append)
+    controller.configure("Key.ctrl_r")
     controller._on_press(FakeKey("ctrl_r"))
-    assert controller.state == PTTState.CUE
-    # Release after the cue has fired.
-    deadline = time.monotonic() + 1.0
-    while controller.state == PTTState.CUE and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert started.get("called") is True
-    controller._on_release(FakeKey("ctrl_r"))
-    assert stopped.get("called") is True
+    controller._on_press(FakeKey("ctrl_r"))  # OS repeat
+    assert commands == ["press"]
+
+
+def test_ptt_key_client_ignores_other_keys(qapp):
+    commands = []
+    controller = PushToTalkController(send_command=commands.append)
+    controller.configure("Key.space")
+    controller._on_press(FakeKey("ctrl_r"))
+    assert commands == []
     assert controller.state == PTTState.IDLE
 
 
-def test_transcription_submits_text_and_returns_to_idle(qapp):
-    received = []
-    controller = PushToTalkController(
-        config=PTTConfig(),
-        submit_text=received.append,
-    )
-    controller._transcribe = lambda audio: "hello jarvis"
-    controller._transcribe_and_submit("audio")
-    deadline = time.monotonic() + 2.0
-    while controller.state != PTTState.IDLE and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert received == ["hello jarvis"]
+def test_ptt_key_client_applies_daemon_status(qapp):
+    controller = PushToTalkController(send_command=lambda _cmd: None)
+    controller.apply_status("RECORDING")
+    assert controller.state == PTTState.RECORDING
+    controller.apply_status("IDLE")
     assert controller.state == PTTState.IDLE
-
-
-def test_empty_transcription_does_not_submit(qapp):
-    received = []
-    controller = PushToTalkController(
-        config=PTTConfig(),
-        submit_text=received.append,
-    )
-    controller._transcribe = lambda audio: "   "
-    controller._transcribe_and_submit("audio")
-    deadline = time.monotonic() + 2.0
-    while controller.state != PTTState.IDLE and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert received == []
-    assert controller.state == PTTState.IDLE
-
-
-def test_whisper_error_becomes_error_state(qapp):
-    controller = PushToTalkController(config=PTTConfig(), submit_text=lambda text: None)
-
-    def boom(_audio):
-        raise RuntimeError("model missing")
-
-    controller._transcribe = boom
-    errors = []
-    controller.error.connect(errors.append)
-    controller._transcribe_and_submit("audio")
-    deadline = time.monotonic() + 2.0
-    while controller.state != PTTState.ERROR and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert controller.state == PTTState.ERROR
-    assert errors and "model missing" in errors[0]
-
-
-def test_settings_voice_mode_and_key_persist(settings_config_path, qapp):
-    import json
-    from desktop_app.settings_window import SettingsWindow
-
-    window = SettingsWindow()
-    window._voice_widgets["mode"].setCurrentIndex(1)  # Push-to-Talk
-    window._voice_widgets["key_label"].setText("Ctrl R")
-    # Simulate a captured key through the private merged value used by the page.
-    window._merged["push_to_talk_key"] = "Key.ctrl_r"
-    window._on_save()
-
-    saved = json.loads(settings_config_path.read_text(encoding="utf-8"))
-    assert saved["voice_control_mode"] == "push_to_talk"
-    assert saved["push_to_talk_key"] == "Key.ctrl_r"
-
-
-def test_settings_default_voice_values_are_omitted(settings_config_path, qapp):
-    import json
-    from desktop_app.settings_window import SettingsWindow
-
-    window = SettingsWindow()
-    window._on_save()
-    saved = json.loads(settings_config_path.read_text(encoding="utf-8"))
-    assert "voice_control_mode" not in saved
-    assert "push_to_talk_key" not in saved
 
 
 def test_config_core_theme_aliases_and_default(tmp_path, monkeypatch):
@@ -184,16 +102,153 @@ def test_config_voice_mode_defaults(tmp_path, monkeypatch):
     assert cfg.push_to_talk_enabled is False
 
 
-def test_qt_key_fallback_mapping():
-    from PyQt6.QtCore import Qt
-    from desktop_app.push_to_talk import PushToTalkController
-    assert PushToTalkController._qt_key_to_canonical(Qt.Key.Key_Space) == "char: "
-    assert PushToTalkController._qt_key_to_canonical(Qt.Key.Key_Control) == "Key.ctrl"
-    assert PushToTalkController._qt_key_to_canonical(Qt.Key.Key_A) == "char:a"
+class FakeWhisperModel:
+    def __init__(self):
+        self.calls = 0
+
+    def transcribe(self, audio, **kwargs):
+        self.calls += 1
+        return [SimpleNamespace(text="hello "), SimpleNamespace(text="world")], None
 
 
-def test_key_normalization_accepts_ctrl_variants():
-    from desktop_app.push_to_talk import PushToTalkController
-    controller = PushToTalkController(config=PTTConfig(key="Key_Control"))
-    assert controller._key_matches_config("Key.ctrl")
-    assert not controller._key_matches_config("Key.space")
+class FakeSTTManager:
+    def __init__(self):
+        self.model = FakeWhisperModel()
+        self.transcribe_calls = 0
+
+    def transcribe_ptt(self, audio, cfg=None):
+        self.transcribe_calls += 1
+        return self.model.transcribe(audio)[0] and "hello world"
+
+
+def test_manager_reuses_single_whisper_instance():
+    from jarvis.listening.stt_manager import STTManager
+
+    STTManager.reset()
+    manager = STTManager(SimpleNamespace(stt_engine="vosk"))
+    model = FakeWhisperModel()
+    manager.register_listener_whisper(model, "faster-whisper", "cpu", None)
+    assert manager.transcribe_ptt("audio") == "hello world"
+    assert manager.transcribe_ptt("audio2") == "hello world"
+    assert model.calls == 2
+    assert manager.status()["whisper_loaded"] is True
+    assert manager.status()["whisper_owner"] == "listener"
+    STTManager.reset()
+
+
+def test_manager_rejects_second_vosk_instance():
+    from jarvis.listening.stt_manager import STTManager
+
+    STTManager.reset()
+    manager = STTManager(SimpleNamespace(stt_engine="vosk"))
+    first = object()
+    second = object()
+    manager.register_vosk(first)
+    with pytest.raises(RuntimeError):
+        manager.register_vosk(second)
+    assert manager.get_vosk() is first
+    STTManager.reset()
+
+
+def test_manager_rejects_second_whisper_instance():
+    from jarvis.listening.stt_manager import STTManager
+
+    STTManager.reset()
+    manager = STTManager(SimpleNamespace(stt_engine="vosk"))
+    manager.register_listener_whisper(FakeWhisperModel(), "faster-whisper", "cpu", None)
+    with pytest.raises(RuntimeError):
+        manager.register_listener_whisper(FakeWhisperModel(), "faster-whisper", "cpu", None)
+    STTManager.reset()
+
+
+def test_ptt_engine_release_during_cue_aborts(qapp):
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    events = []
+    engine = PushToTalkEngine(
+        SimpleNamespace(stt_engine="vosk", push_to_talk_cue_s=0.05, sample_rate=16000),
+        SimpleNamespace(),
+        voice_thread=None,
+        emit=lambda kind, data: events.append((kind, data)),
+    )
+    engine.press()
+    assert engine.state == PTTState.CUE
+    engine.release()
+    deadline = time.monotonic() + 1.0
+    while engine.state != PTTState.IDLE and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert engine.state == PTTState.IDLE
+    assert any(kind == "status" for kind, _data in events)
+
+
+def test_manager_loads_whisper_only_once(monkeypatch):
+    import sys
+    from types import ModuleType
+    import jarvis.listening.listener as listener_module
+    import jarvis.listening.model_download as model_download
+    from jarvis.listening.stt_manager import STTManager
+
+    class FakeModel:
+        instances = 0
+
+        def __init__(self, *args, **kwargs):
+            FakeModel.instances += 1
+
+        def transcribe(self, audio, **kwargs):
+            return [SimpleNamespace(text="ok")], None
+
+    monkeypatch.setattr(listener_module, "FASTER_WHISPER_AVAILABLE", True)
+    monkeypatch.setattr(model_download, "prepare_faster_whisper_model", lambda name: name)
+    monkeypatch.setitem(sys.modules, "faster_whisper", ModuleType("faster_whisper"))
+    sys.modules["faster_whisper"].WhisperModel = FakeModel
+
+    STTManager.reset()
+    manager = STTManager(SimpleNamespace(stt_engine="vosk", whisper_model="tiny",
+                                         whisper_device="cpu", whisper_compute_type="int8"))
+    manager.get_whisper()
+    manager.get_whisper()
+    assert FakeModel.instances == 1
+    assert manager.status()["whisper_owner"] == "manager"
+    STTManager.reset()
+
+
+def test_ptt_engine_transcribes_with_central_manager_and_submits(qapp, monkeypatch):
+    import numpy as np
+    from jarvis.listening.ptt_engine import PushToTalkEngine, PTTState
+
+    submitted = []
+    paused = []
+
+    class FakeVoice:
+        def set_capture_paused(self, reason, paused_flag):
+            paused.append((reason, paused_flag))
+
+    class FakeManager:
+        def transcribe_ptt(self, audio, cfg=None):
+            return "hello jarvis"
+
+    import jarvis.daemon as daemon_module
+
+    def fake_submit(text, **kwargs):
+        submitted.append(text)
+        if kwargs.get("on_complete"):
+            kwargs["on_complete"]("reply")
+
+    monkeypatch.setattr(daemon_module, "submit_text_query", fake_submit)
+
+    engine = PushToTalkEngine(
+        SimpleNamespace(stt_engine="vosk", sample_rate=16000, push_to_talk_cue_s=0.01),
+        FakeManager(),
+        voice_thread=FakeVoice(),
+        emit=lambda kind, data: None,
+    )
+    engine._pause_vosk(True)
+    engine._chunks = [np.zeros(2000, dtype=np.float32)]
+    engine.release_and_transcribe()
+    deadline = time.monotonic() + 2.0
+    while engine.state not in (PTTState.IDLE, PTTState.ERROR) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert submitted == ["hello jarvis"]
+    assert engine.state == PTTState.IDLE
+    assert ("ptt", True) in paused
+    assert ("ptt", False) in paused

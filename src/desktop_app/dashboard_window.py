@@ -63,6 +63,7 @@ class DashboardWindow(QWidget):
         self._core_theme = (core_theme or core_style or energy_core or ui_core_theme
                             or kwargs.get('ui_core') or kwargs.get('style'))
         self._daemon_running = False
+        self._stt_status_override = False
         self._last_input = "—"
         self._last_response = "—"
 
@@ -252,6 +253,14 @@ class DashboardWindow(QWidget):
             from jarvis.debug import debug_log
             debug_log(f"core selection save failed: {exc}", "gui")
 
+    def set_stt_status(self, vosk_connected: bool, whisper_loaded: bool,
+                      active_engine: str, ptt_state: str = "IDLE") -> None:
+        self._stt_status_override = True
+        vosk_text = "Connected" if vosk_connected else "Disconnected"
+        whisper_text = "Loaded" if whisper_loaded else "Not loaded"
+        self.set_status("stt", f"{active_engine} | Vosk: {vosk_text} | Whisper: {whisper_text}")
+        self.ptt_label.setText(f"PTT: {ptt_state}")
+
     def set_ptt_state(self, state: str) -> None:
         labels = {
             "IDLE": "VOICE: WAKE WORD",
@@ -308,7 +317,8 @@ class DashboardWindow(QWidget):
         try:
             from jarvis.config import load_settings
             cfg = load_settings()
-            self.set_status("stt", str(getattr(cfg, "stt_engine", "auto")))
+            if not getattr(self, "_stt_status_override", False):
+                self.set_status("stt", str(getattr(cfg, "stt_engine", "auto")))
             self.set_status("llm", str(getattr(cfg, "ollama_chat_model", "—") or "—"))
             provider = str(getattr(cfg, "llm_provider", "ollama") or "ollama")
             self.set_status("lm", "LM Studio" if provider == "openai_compatible" else "Not configured")

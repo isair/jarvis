@@ -73,7 +73,7 @@ from desktop_app.log_output import LogStream, clean_log, parse_progress
 from desktop_app.face_widget import FaceWindow
 from desktop_app.dashboard_window import DashboardWindow
 from desktop_app.push_to_talk import (
-    PushToTalkController, PTTConfig, PTTState, format_pynput_key,
+    PushToTalkController, PTTState, format_pynput_key,
 )
 from desktop_app.sounds import SoundPlayer
 from jarvis.timer_events import TIMER_ALARM_IPC_PREFIX, parse_alarm_event, alarm_event_token
@@ -1165,6 +1165,9 @@ class LogSignals(QObject):
     new_log = pyqtSignal(str)
     voice_status = pyqtSignal(object, str)
     task_event = pyqtSignal(str)
+    ptt_status = pyqtSignal(str)
+    ptt_transcript = pyqtSignal(str)
+    ptt_error = pyqtSignal(str)
 
     def dispatch_output(self, line: str) -> None:
         """Separate task protocol frames from user-facing activity lines."""
@@ -1861,12 +1864,26 @@ class JarvisSystemTray:
         # Whisper transcription run off the GUI thread.
         self._sound_player = SoundPlayer()
         self._ptt_controller = PushToTalkController(
-            config=PTTConfig(),
+            send_command=self._send_ptt_command,
             play_sound=self._sound_player.play,
         )
         self._ptt_controller.state_changed.connect(self._on_ptt_state_changed)
         self._ptt_controller.transcript_ready.connect(self._on_ptt_transcript)
         self._ptt_controller.error.connect(self._on_ptt_error)
+        try:
+            self.log_signals.ptt_status.connect(self._on_ptt_daemon_status)
+            self.log_signals.ptt_transcript.connect(self._on_ptt_daemon_transcript)
+            self.log_signals.ptt_error.connect(self._on_ptt_daemon_error)
+        except Exception:
+            pass
+        try:
+            from jarvis.config import load_settings
+            _cfg = load_settings()
+            self._ptt_controller.configure(
+                str(getattr(_cfg, "push_to_talk_key", "Key_Control") or "Key_Control")
+            )
+        except Exception:
+            self._ptt_controller.configure("Key_Control")
         self._refresh_ptt_mode()
 
         # Create dictation history window (hidden by default)
@@ -2514,6 +2531,77 @@ class JarvisSystemTray:
         except Exception:
             pass
 
+    def _send_ptt_command(self, command: str) -> None:
+        """Forward a PTT key event to the daemon (or in-process engine)."""
+        try:
+            from jarvis.daemon import PTT_PRESS_IPC_PREFIX, PTT_RELEASE_IPC_PREFIX
+            if self.is_bundled:
+                from jarvis.daemon import _global_ptt_engine
+                engine = _global_ptt_engine
+                if engine is not None:
+                    if command == "press":
+                        engine.press()
+                    else:
+                        engine.release()
+                    return
+            if self.daemon_process is not None and self.daemon_process.stdin is not None:
+                prefix = PTT_PRESS_IPC_PREFIX if command == "press" else PTT_RELEASE_IPC_PREFIX
+                self.daemon_process.stdin.write(prefix + "\n")
+                self.daemon_process.stdin.flush()
+        except Exception as exc:
+            debug_log(f"PTT command failed: {exc}", "voice")
+
+    def _on_ptt_daemon_status(self, line: str) -> None:
+        try:
+            import json
+            from jarvis.daemon import PTT_STATUS_IPC_PREFIX
+            payload = json.loads(line[len(PTT_STATUS_IPC_PREFIX):])
+            state = str(payload.get("state", "IDLE"))
+            self._ptt_controller.apply_status(state)
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.append_activity(f"PTT: {state}")
+        except Exception as exc:
+            debug_log(f"PTT status parse failed: {exc}", "voice")
+
+    def _on_ptt_daemon_transcript(self, line: str) -> None:
+        try:
+            import json
+            from jarvis.daemon import PTT_TRANSCRIPT_IPC_PREFIX
+            payload = json.loads(line[len(PTT_TRANSCRIPT_IPC_PREFIX):])
+            text = str(payload.get("text", ""))
+            self._ptt_controller.apply_transcript(text)
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.append_activity(f"PTT transcript: {text[:120]}")
+        except Exception as exc:
+            debug_log(f"PTT transcript parse failed: {exc}", "voice")
+
+    def _on_ptt_daemon_error(self, line: str) -> None:
+        try:
+            import json
+            from jarvis.daemon import PTT_ERROR_IPC_PREFIX
+            payload = json.loads(line[len(PTT_ERROR_IPC_PREFIX):])
+            message = str(payload.get("message", "PTT error"))
+            self._ptt_controller.apply_error(message)
+        except Exception:
+            pass
+
+    def _refresh_stt_status(self) -> None:
+        try:
+            from jarvis.daemon import _global_stt_manager
+            manager = _global_stt_manager
+            if manager is None:
+                return
+            status = manager.status()
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.set_stt_status(
+                    status.get("vosk_connected", False),
+                    status.get("whisper_loaded", False),
+                    status.get("active_engine", "vosk"),
+                    getattr(self.dashboard_window.ptt_label, "text", "").replace("PTT: ", "") or "IDLE",
+                )
+        except Exception:
+            pass
+
     def _refresh_ptt_mode(self) -> None:
         """Reconcile the controller with the persisted speech mode."""
         try:
@@ -2536,6 +2624,10 @@ class JarvisSystemTray:
         # Keep the PTT key listener in sync with the last saved settings.
         try:
             self._refresh_ptt_mode()
+        except Exception:
+            pass
+        try:
+            self._refresh_stt_status()
         except Exception:
             pass
         try:
@@ -3022,7 +3114,10 @@ class JarvisSystemTray:
         if not self.daemon_process or not self.daemon_process.stdout:
             return
 
-        from jarvis.daemon import CHAT_IPC_PREFIX, VOICE_STATUS_IPC_PREFIX
+        from jarvis.daemon import (
+            CHAT_IPC_PREFIX, VOICE_STATUS_IPC_PREFIX,
+            PTT_STATUS_IPC_PREFIX, PTT_TRANSCRIPT_IPC_PREFIX, PTT_ERROR_IPC_PREFIX,
+        )
         from jarvis.tasks import TASK_EVENT_PREFIX
         process = self.daemon_process
 
@@ -3044,6 +3139,12 @@ class JarvisSystemTray:
                     self._chat_ipc_signals.line_received.emit(line)
                 elif line.startswith(VOICE_STATUS_IPC_PREFIX):
                     self.log_signals.voice_status.emit(process, line)
+                elif line.startswith(PTT_STATUS_IPC_PREFIX):
+                    self.log_signals.ptt_status.emit(line)
+                elif line.startswith(PTT_TRANSCRIPT_IPC_PREFIX):
+                    self.log_signals.ptt_transcript.emit(line)
+                elif line.startswith(PTT_ERROR_IPC_PREFIX):
+                    self.log_signals.ptt_error.emit(line)
                 elif line.startswith(TASK_EVENT_PREFIX):
                     self.log_signals.task_event.emit(line)
                 if _should_emit_as_log(line):

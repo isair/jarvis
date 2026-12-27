@@ -34,6 +34,8 @@ from .output.tts import create_tts_engine
 from .tools.registry import initialize_mcp_tools
 from .debug import debug_log
 from .listening.listener import VoiceListener
+from .listening.stt_manager import STTManager
+from .listening.ptt_engine import PushToTalkEngine, PTTState
 from .utils.location import get_location_context, is_location_available
 
 
@@ -48,6 +50,10 @@ def _start_tts_engine(tts) -> None:
     else:
         print("  ⚠️ Speech output unavailable. Check the voice model settings and restart Jarvis.", flush=True)
 
+
+# Central STT registry: exactly one Vosk and one Whisper instance.
+_global_stt_manager: Optional[STTManager] = None
+_global_ptt_engine: Optional[PushToTalkEngine] = None
 
 # Global instances for coordination between modules
 _global_dialogue_memory: Optional[DialogueMemory] = None
@@ -105,6 +111,11 @@ CHAT_REWIND_IPC_PREFIX = "__CHAT_REWIND__:"
 CHAT_RESTORE_IPC_PREFIX = "__CHAT_RESTORE__:"
 VOICE_PAUSE_IPC_PREFIX = "__VOICE_PAUSE__:"
 VOICE_STATUS_IPC_PREFIX = "__VOICE_STATUS__:"
+PTT_PRESS_IPC_PREFIX = "__PTT_PRESS__:"
+PTT_RELEASE_IPC_PREFIX = "__PTT_RELEASE__:"
+PTT_STATUS_IPC_PREFIX = "__PTT_STATUS__:"
+PTT_TRANSCRIPT_IPC_PREFIX = "__PTT_TRANSCRIPT__:"
+PTT_ERROR_IPC_PREFIX = "__PTT_ERROR__:"
 
 
 def set_voice_listening_paused(paused: bool) -> Optional[bool]:
@@ -141,6 +152,12 @@ def handle_voice_pause_stdin_line(line: str) -> bool:
 def request_stop() -> None:
     """Request the daemon to stop gracefully."""
     global _global_stop_requested
+    engine = _global_ptt_engine
+    if engine is not None:
+        try:
+            engine.shutdown()
+        except Exception:
+            pass
     _global_stop_requested = True
 
 
@@ -494,6 +511,51 @@ def submit_text_query(
         _chat_cancel_event = None
         _chat_query_lock.release()
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
+
+
+def handle_ptt_press_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_PRESS_IPC_PREFIX):
+        return False
+    engine = _global_ptt_engine
+    if engine is not None:
+        engine.press()
+    return True
+
+
+def handle_ptt_release_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_RELEASE_IPC_PREFIX):
+        return False
+    engine = _global_ptt_engine
+    if engine is not None:
+        engine.release()
+    return True
+
+
+def _emit_ptt_event(event_type: str, data) -> None:
+    """Emit a PTT status/transcript/error event to the desktop app."""
+    try:
+        prefix = {
+            "status": PTT_STATUS_IPC_PREFIX,
+            "transcript": PTT_TRANSCRIPT_IPC_PREFIX,
+            "error": PTT_ERROR_IPC_PREFIX,
+        }.get(event_type)
+        if prefix is None:
+            return
+        print(f"{prefix}{json.dumps(data, ensure_ascii=False)}", flush=True)
+    except Exception:
+        pass
+
+
+def _create_ptt_engine(voice_thread) -> None:
+    global _global_ptt_engine
+    if _global_stt_manager is None:
+        return
+    _global_ptt_engine = PushToTalkEngine(
+        _global_cfg,
+        _global_stt_manager,
+        voice_thread,
+        emit=_emit_ptt_event,
+    )
 
 
 def handle_chat_query_stdin_line(line: str) -> bool:
@@ -1065,6 +1127,19 @@ def _run_daemon(smoke_test: bool = False) -> None:
         piper_noise_scale=cfg.tts_piper_noise_scale,
         piper_noise_w=cfg.tts_piper_noise_w,
         piper_sentence_silence=cfg.tts_piper_sentence_silence,
+        # Home Assistant parameters
+        home_assistant_url=getattr(
+            cfg, "tts_home_assistant_url",
+            "http://192.168.178.105:8123",
+        ),
+        home_assistant_entity_id=getattr(
+            cfg, "tts_home_assistant_entity_id",
+            "tts.zubairs_zimmer_pico_tts_de_de",
+        ),
+        home_assistant_token_file=getattr(
+            cfg, "tts_home_assistant_token_file",
+            "~/.config/jarvis/ha_token",
+        ),
     )
     _global_tts_engine = tts  # Expose for face widget speaking animation
     _start_tts_engine(tts)
@@ -1075,12 +1150,15 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     # Initialize voice listening (only if dependencies available)
     print("🎤 Preparing speech recognition in the background...", flush=True)
+    _global_stt_manager = STTManager(cfg)
     voice_thread: Optional[threading.Thread] = None
     voice_thread = VoiceListener(
         db, cfg, tts, _global_dialogue_memory,
+        stt_manager=_global_stt_manager,
     )
     voice_thread.start()
     _global_voice_listener = voice_thread
+    _create_ptt_engine(voice_thread)
 
     # Initialize dictation engine (hold-to-dictate)
     dictation = None
@@ -1231,6 +1309,10 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 # Chat query-in (subprocess mode). Returns False for any other
                 # line, which we silently ignore.
                 if handle_voice_pause_stdin_line(stripped):
+                    continue
+                if handle_ptt_press_stdin_line(stripped):
+                    continue
+                if handle_ptt_release_stdin_line(stripped):
                     continue
                 if handle_chat_cancel_stdin_line(stripped):
                     continue
