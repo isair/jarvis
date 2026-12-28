@@ -232,67 +232,66 @@ class RGBStateManager:
             cyan = RGBColor(0x00, 0xCF, 0xFF)
             cyan_dim = RGBColor(0x00, 0x60, 0x80)
 
-            speed = 0.55
-            t = (phase * speed) % 2.0
-            def ease(x):
-                x = max(0.0, min(1.0, x))
-                return x * x * (3 - 2 * x)
-            ball_pos = ease(t) if t < 1.0 else 1.0 - ease(t - 1.0)
+            orb1 = 0.5 + 0.42 * math.sin(phase * 0.7)
+            orb2 = 0.5 + 0.32 * math.sin(phase * 0.5 + 1.3)
+            orb3 = 0.5 + 0.38 * math.sin(phase * 0.9 + 2.7)
+            orbs = [(orb1, 0.065), (orb2, 0.045), (orb3, 0.04)]
+            orb_colors = [ball_white, accent, cyan]
 
-            bounce_pulse = 0.0
-            edge_dist = min(ball_pos, 1.0 - ball_pos)
-            if edge_dist < 0.06:
-                bounce_pulse = max(0.0, 1.0 - edge_dist / 0.06)
-
-            trail_positions = []
-            direction = 1 if t < 1.0 else -1
-            for k in range(6):
-                tp = ball_pos - (k + 1) * 0.035 * direction
+            trails = []
+            for op, _ in orbs:
+                tp = op - 0.04 * (1 if math.cos(phase * 0.7) >= 0 else -1)
                 tp = max(0.0, min(1.0, tp))
-                trail_positions.append((tp, 1.0 - k / 6.0))
+                trails.append(tp)
 
-            impulse_phase = (phase * 0.3) % 1.0
-            impulse_active = impulse_phase < 0.15
-            impulse_center = 0.25 + 0.5 * (1 if int(phase) % 2 == 0 else 0)
-            impulse_radius = 0.08 + impulse_phase * 0.3
-            impulse_strength = (1.0 - impulse_phase / 0.15) if impulse_active else 0.0
+            meet = 0.0
+            if abs(orb1 - orb2) < 0.08:
+                meet = max(meet, 1.0 - abs(orb1 - orb2) / 0.08)
+            if abs(orb1 - orb3) < 0.08:
+                meet = max(meet, 1.0 - abs(orb1 - orb3) / 0.08)
+            if abs(orb2 - orb3) < 0.08:
+                meet = max(meet, 1.0 - abs(orb2 - orb3) / 0.08)
 
-            spark_positions = [(phase * 0.4 + k * 0.271) % 1.0 for k in range(4)]
+            impulse_phase = (phase * 0.25) % 1.0
+            impulse_active = impulse_phase < 0.12
+            impulse_center = 0.2 + 0.6 * (0.5 + 0.5 * math.sin(phase * 0.17))
+            impulse_radius = 0.1
+            impulse_strength = (1.0 - impulse_phase / 0.12) if impulse_active else 0.0
 
             for index in range(count):
                 pos = index / max(1, count - 1)
 
-                r = int(core.r * 0.12 * global_scale)
-                g = int(core.g * 0.12 * global_scale)
-                b = int(core.b * 0.12 * global_scale)
+                r = int(core.r * 0.10 * global_scale)
+                g = int(core.g * 0.10 * global_scale)
+                b = int(core.b * 0.10 * global_scale)
 
-                ball_dist = abs(pos - ball_pos)
-                ball_radius = 0.05
-                if ball_dist < ball_radius:
-                    bf = (1.0 - (ball_dist / ball_radius)) ** 2
-                    bs = bf * global_scale
-                    r = min(255, r + int(ball_white.r * bs))
-                    g = min(255, g + int(ball_white.g * bs))
-                    b = min(255, b + int(ball_white.b * bs))
+                for (op, radius), col in zip(orbs, orb_colors):
+                    od = abs(pos - op)
+                    if od < radius:
+                        of_ = (1.0 - (od / radius)) ** 2
+                        os_ = of_ * global_scale
+                        r = min(255, r + int(col.r * os_))
+                        g = min(255, g + int(col.g * os_))
+                        b = min(255, b + int(col.b * os_))
 
-                for tp, tfactor in trail_positions:
+                for tp in trails:
                     td = abs(pos - tp)
-                    if td < 0.04:
-                        tr = (1.0 - (td / 0.04)) ** 2 * tfactor * 0.7
+                    if td < 0.06:
+                        tr = (1.0 - (td / 0.06)) ** 2 * 0.5
                         ts = tr * global_scale
-                        r = min(255, r + int(cyan.r * ts))
-                        g = min(255, g + int(cyan.g * ts))
-                        b = min(255, b + int(cyan.b * ts))
+                        r = min(255, r + int(cyan_dim.r * ts))
+                        g = min(255, g + int(cyan_dim.g * ts))
+                        b = min(255, b + int(cyan_dim.b * ts))
 
-                if bounce_pulse > 0:
-                    edge = 0.0 if ball_pos < 0.5 else 1.0
-                    pdist = abs(pos - edge)
-                    if pdist < 0.15:
-                        pf = (1.0 - (pdist / 0.15)) ** 2 * bounce_pulse
-                        ps = pf * global_scale
-                        r = min(255, r + int(accent.r * ps))
-                        g = min(255, g + int(accent.g * ps))
-                        b = min(255, b + int(accent.b * ps))
+                if meet > 0:
+                    mid = (orb1 + orb2) / 2.0
+                    md = abs(pos - mid)
+                    if md < 0.12:
+                        mf = (1.0 - (md / 0.12)) ** 2 * meet
+                        ms = mf * global_scale
+                        r = min(255, r + int(ball_white.r * ms))
+                        g = min(255, g + int(ball_white.g * ms))
+                        b = min(255, b + int(ball_white.b * ms))
 
                 if impulse_active:
                     idist = abs(pos - impulse_center)
@@ -303,28 +302,15 @@ class RGBStateManager:
                         g = min(255, g + int(cyan_dim.g * is_))
                         b = min(255, b + int(cyan_dim.b * is_))
 
-                spark = 0.0
-                for sp in spark_positions:
-                    sd = abs(pos - sp)
-                    if sd < 0.02:
-                        spark = max(spark, (1.0 - sd / 0.02) * 0.6)
-                if spark > 0:
-                    sf = spark * global_scale
-                    r = min(255, r + int(accent.r * sf))
-                    g = min(255, g + int(accent.g * sf))
-                    b = min(255, b + int(accent.b * sf))
-
                 colors.append(RGBColor(r, g, b))
             return colors
 
         if state == JarvisRGBState.LISTENING:
             core = self._base_color
-            red_core = RGBColor(0xFF, 0x20, 0x20)
             red_bright = RGBColor(0xFF, 0x00, 0x00)
             red_mid = RGBColor(0xCC, 0x00, 0x00)
             red_dark = RGBColor(0x66, 0x00, 0x00)
 
-            # Optional mic level (0..1), fallback to time-based pulse.
             mic = None
             try:
                 mic = _read_mic_level(max_age_s=0.75)
@@ -332,49 +318,38 @@ class RGBStateManager:
                 mic = None
             mic_factor = 1.0
             if mic is not None:
-                mic_factor = 0.7 + 0.3 * max(0.0, min(1.0, float(mic)))
+                mic_factor = 0.75 + 0.25 * max(0.0, min(1.0, float(mic)))
 
-            # Slow calm pulses (multiple overlapping rings).
             for index in range(count):
                 pos = index / max(1, count - 1)
                 dist = abs(pos - 0.5)
 
-                # Dimmed core background (~8%).
-                r = int(core.r * 0.08 * global_scale)
-                g = int(core.g * 0.08 * global_scale)
-                b = int(core.b * 0.08 * global_scale)
+                r = int(core.r * 0.07 * global_scale)
+                g = int(core.g * 0.07 * global_scale)
+                b = int(core.b * 0.07 * global_scale)
 
-                # Three slow expanding rings from center.
                 pulse_sum = 0.0
                 for k in range(3):
-                    ring_phase = (phase * 0.45 + k * 0.33) % 1.0
-                    ring_radius = 0.05 + ring_phase * 0.55
+                    ring_phase = (phase * 0.9 + k * 0.33) % 1.0
+                    ring_radius = 0.06 + ring_phase * 0.5
                     if dist < ring_radius:
                         falloff = 1.0 - (dist / max(1e-6, ring_radius))
-                        falloff = falloff ** 1.6
-                        pulse_sum += falloff * (1.0 - ring_phase) * 0.55
+                        falloff = falloff ** 1.4
+                        pulse_sum += falloff * (1.0 - ring_phase) * 0.6
 
-                # Gentle breathing of the core.
-                breathe = 0.5 + 0.5 * math.sin(phase * math.tau * 0.35)
-                pulse_sum += 0.15 * breathe
+                breathe = 0.5 + 0.5 * math.sin(phase * math.tau * 0.6)
+                pulse_sum += 0.2 * breathe
 
                 pulse_sum = min(1.0, pulse_sum * mic_factor)
-                # Red gradient: center bright red, edges dark red.
-                if dist < 0.35:
-                    blend = 1.0 - (dist / 0.35)
-                    rr = int(red_bright.r * (0.4 + 0.6 * blend) * pulse_sum * global_scale)
-                    gg = 0
-                    bb = 0
-                else:
-                    rr = int(red_mid.r * pulse_sum * 0.6 * global_scale)
-                    gg = 0
-                    bb = 0
-                r = min(255, r + rr)
-                g = min(255, g + gg)
-                b = min(255, b + bb)
 
-                # Subtle dark-red tail.
-                tail = max(0.0, 1.0 - dist * 1.4) * 0.15 * global_scale
+                if dist < 0.3:
+                    blend = 1.0 - (dist / 0.3)
+                    rr = int(red_bright.r * (0.5 + 0.5 * blend) * pulse_sum * global_scale)
+                else:
+                    rr = int(red_mid.r * pulse_sum * 0.7 * global_scale)
+                r = min(255, r + rr)
+
+                tail = max(0.0, 1.0 - dist * 1.5) * 0.12 * global_scale
                 r = min(255, r + int(red_dark.r * tail))
 
                 colors.append(RGBColor(r, g, b))
