@@ -41,6 +41,12 @@ def _request(method: str, url: str, **kwargs):
                 bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
                 if bundle:
                     kwargs["verify"] = bundle
+            # Prevent stale connection reuse: LM Studio may close idle
+            # connections, causing intermittent ConnectionError on reuse.
+            headers = kwargs.get("headers", {})
+            if isinstance(headers, dict):
+                headers.setdefault("Connection", "close")
+                kwargs["headers"] = headers
         with session.request(method, url, **kwargs) as response:
             yield response
 

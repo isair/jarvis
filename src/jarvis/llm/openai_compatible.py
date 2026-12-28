@@ -27,9 +27,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 import json
-import os
 import re
 import time
+import uuid
+
 import requests
 
 from ..debug import debug_log
@@ -529,6 +530,8 @@ class OpenAICompatibleBackend(LLMBackend):
 
         deadline = time.monotonic() + timeout_sec
         self.last_error = None
+        request_id = uuid.uuid4().hex[:8]
+        debug_log(f"LLM-REQ {request_id} started endpoint={self._base_url} model={chat_model} timeout={timeout_sec:g}s", "llm")
         attempt = 0
         while attempt < 2:
             remaining = timeout_sec if attempt == 0 else deadline - time.monotonic()
@@ -577,6 +580,7 @@ class OpenAICompatibleBackend(LLMBackend):
                     self._base_url, chat_model, 200, normalised,
                     time.monotonic() - attempt_started,
                 )
+                debug_log(f"LLM-REQ {request_id} completed endpoint={self._base_url} model={chat_model} content={len(normalised.get('message', {}).get('content', '') or '')} reasoning={len(normalised.get('message', {}).get('reasoning_content', '') or '')} elapsed={time.monotonic() - attempt_started:.2f}s", "llm")
                 return normalised
             except requests.exceptions.HTTPError as exc:
                 status = exc.response.status_code if exc.response is not None else None
@@ -680,6 +684,7 @@ class OpenAICompatibleBackend(LLMBackend):
                                 else "connection_error"),
                     detail=_describe_connection_error(exc),
                 )
+                debug_log(f"LLM-REQ {request_id} failed endpoint={self._base_url} model={chat_model} error=connection", "llm")
                 # ConnectionError messages embed the configured URL via the
                 # underlying urllib3 exception, which can leak account-bearing
                 # query strings to stdout. Print only the failure mode and

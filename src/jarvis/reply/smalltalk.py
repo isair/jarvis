@@ -22,21 +22,8 @@ _GREETINGS = frozenset({
 })
 
 _SMALLTALK = frozenset({
-    # Health / state questions. Normalisation folds umlauts, so the
-    # folded forms ("laeuft", "schoen") match the spoken variants.
-    "wie geht es dir", "wie geht dir", "wie gehts dir", "wie gehts",
-    "wie geht's dir", "wie geht's", "wie gehst du", "wie laeuft's", "wie laeuft es",
-    "wie geht es ihnen", "how are you", "how do you do",
-    "how is it going", "how are things", "how is everything",
-    "wie war dein tag", "how was your day",
-    # Pleasantries / conversational openers.
-    "schoen dich zu hoeren", "freut mich", "mir auch",
-    # Activity / identity questions.
-    "was machst du gerade", "was tust du gerade", "was machst du",
-    "what are you doing", "what do you do",
-    "wer bist du", "who are you", "wie heisst du", "what is your name",
-    "what can you do", "was kannst du",
-    # Thanks and closings.
+    # Thanks and closings only. Conversational questions (health, identity,
+    # capability) are routed to Qwen for a real AI reply.
     "danke", "danke schoen", "vielen dank", "danke viel", "merci",
     "thanks", "thank you", "thank you very much",
     "bis spaeter", "goodbye", "bye", "tschuss", "tschuess",
@@ -134,18 +121,8 @@ _GOODBYE = frozenset({
 
 
 def _core_reply(phrase: str, assistant_name: str) -> str | None:
-    if phrase in _HOW_ARE_YOU:
-        return "Danke der Nachfrage — mir geht es gut. Und dir?"
     if phrase in _THANKS:
         return "Gerne! Wenn du noch etwas brauchst, sag einfach Bescheid."
-    if phrase in _ACTIVITY:
-        return "Ich warte auf deine nächste Anfrage und bin bereit zu helfen."
-    if phrase in _PLEASANT:
-        return "Ganz gleichzeitig! Schön, dich zu hören."
-    if phrase in _IDENTITY:
-        return f"Ich bin {assistant_name}, dein Assistent. Wie kann ich dir helfen?"
-    if phrase in _CAPABILITY:
-        return "Ich kann dir bei Fragen, Wetter, Uhrzeit, Suchen und Erinnern helfen."
     if phrase in _GOODBYE:
         return "Auf Wiedersehen! Bis bald."
     return None

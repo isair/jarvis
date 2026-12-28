@@ -360,27 +360,35 @@ def _strip_meta_reply(content: str) -> str | None:
     return content
 
 
-def _salvage_partial_response(text: str) -> str | None:
-    """Extract the last readable sentence from reasoning or malformed output.
+_META_LANGUAGE_RE = re.compile(
+    r"(?i)\b(the user|I need to|let me|I should|analysis|think about|consider)\b"
+)
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
-    Small models sometimes spend their token budget on reasoning and leave
-    only a fragment in ``content``. This helper pulls the longest sentence
-    (≥10 chars) from the tail of the text, preferring German sentences.
-    Returns None when nothing usable is found.
+
+def _salvage_partial_response(text: str) -> str | None:
+    """Extract a safe, user-facing sentence from reasoning or malformed output.
+
+    reasoning_content is NOT a finished answer. Only salvage when the text
+    contains a clearly completed, user-facing sentence (≥20 chars, ends with
+    punctuation, no meta-language, no think blocks).
     """
     if not text or not text.strip():
         return None
-    # Try to find sentences ending with . ! or ?
-    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
-    candidates = [s.strip() for s in sentences if len(s.strip()) >= 10]
-    if not candidates:
-        # Fall back to the last 200 chars
-        tail = text.strip()[-200:].strip()
-        if len(tail) >= 10:
-            return tail
+    # Reject if it contains think blocks or meta-language
+    if _THINK_BLOCK_RE.search(text):
         return None
-    # Prefer the last candidate (most likely the final answer)
-    return candidates[-1]
+    if _META_LANGUAGE_RE.search(text):
+        return None
+    # Try to find complete sentences ending with . ! or ?
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    candidates = [s.strip() for s in sentences if len(s.strip()) >= 20]
+    # Filter out candidates with meta-language
+    safe = [c for c in candidates if not _META_LANGUAGE_RE.search(c)]
+    if not safe:
+        return None
+    # Prefer the last safe sentence
+    return safe[-1]
     """True when the model explicitly reports that an action failed.
 
     Such a reply is honest and must not be replaced by an execution blocker
