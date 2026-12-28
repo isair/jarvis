@@ -101,7 +101,7 @@ class EnergyCoreWindow(QWidget):
         try:
             from desktop_app.core_previews import get_preview, ensure_previews
             ensure_previews()
-            from PyQt6.QtGui import QIcon, QPixmap
+            from PyQt6.QtGui import QIcon
             for key, info in CORE_THEMES.items():
                 icon = QIcon()
                 p = get_preview(key)
