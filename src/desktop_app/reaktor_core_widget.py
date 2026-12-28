@@ -408,7 +408,7 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Triangle segments
+        # Triangle segments with depth
         for i in range(3):
             a = self._a1 + i * TAU / 3
             pen = QPen(primary, 2)
@@ -424,14 +424,24 @@ class ReaktorCoreWidget(QWidget):
             pen.setStyle(Qt.PenStyle.DashLine)
             painter.setPen(pen)
             painter.drawEllipse(QPointF(cx, cy), R * r, R * r)
-        # Core glow
-        glow = QRadialGradient(cx, cy, R * 2)
-        gc = QColor(self._core_color); gc.setAlpha(120)
+        # Energy channels (lines between triangle vertices)
+        for i in range(3):
+            a = self._a1 + i * TAU / 3
+            pen = QPen(primary, 1.5)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * R * 1.2, cy + math.sin(a) * R * 1.2))
+        # Inner glow core
+        glow = QRadialGradient(cx, cy, R * 0.8)
+        gc = QColor(self._core_color); gc.setAlpha(180)
         glow.setColorAt(0, gc)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
         glow.setColorAt(1, gc2)
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), R * 2, R * 2)
+        painter.drawEllipse(QPointF(cx, cy), R * 0.8, R * 0.8)
+        # Outer ring highlight
+        pen = QPen(QColor(255, 255, 255, 40), 1)
+        painter.setPen(pen)
+        painter.drawEllipse(QPointF(cx, cy), R * 1.3, R * 1.3)
 
     def draw_plasma(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         """Plasma Core: organic clouds and energy veins."""
@@ -443,7 +453,7 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Plasma clouds
+        # Organic plasma clouds
         for i in range(5):
             a = self._a1 * 0.5 + i * TAU / 5
             r = R * (0.5 + 0.3 * math.sin(self._elapsed + i))
@@ -462,6 +472,23 @@ class ReaktorCoreWidget(QWidget):
             pen = QPen(primary, 1)
             painter.setPen(pen)
             painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * R * 1.5, cy + math.sin(a) * R * 1.5))
+        # Plasma filaments
+        for i in range(6):
+            a = self._a1 + i * TAU / 6
+            r = R * 0.6
+            pen = QPen(primary, 2)
+            painter.setPen(pen)
+            painter.drawArc(QRectF(cx - r, cy - r, r * 2, r * 2),
+                           int(a * 180 / math.pi * 16), int(120 * 16))
+        # Core glow
+        glow = QRadialGradient(cx, cy, R * 0.9)
+        gc = QColor(self._core_color); gc.setAlpha(200)
+        glow.setColorAt(0, gc)
+        gc2 = QColor(self._core_color); gc2.setAlpha(0)
+        glow.setColorAt(0.6, gc2)
+        glow.setColorAt(1, gc2)
+        painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(cx, cy), R * 0.9, R * 0.9)
 
     def draw_lightning(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         """Lightning Core: electric arcs and bolts."""
