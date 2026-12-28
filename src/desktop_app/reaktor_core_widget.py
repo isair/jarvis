@@ -18,6 +18,9 @@ from PyQt6.QtWidgets import QWidget
 
 from jarvis.activity import JarvisState, get_jarvis_state
 from jarvis.core_themes import resolve_core_theme as _resolve_core_theme
+from jarvis.mic_level import read_mic_level
+
+TAU = math.pi * 2
 
 _UI_AUDIO_LEVEL: float = 0.0
 
