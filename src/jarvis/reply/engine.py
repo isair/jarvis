@@ -62,8 +62,8 @@ _CONTEXT_RESPONSE_RESERVE = 512
 _CONTEXT_BUDGET = max(3072, CHAT_CONTEXT_TOKENS - _CONTEXT_RESPONSE_RESERVE)
 _MAX_PROMPT_TOOLS = 8
 _MAX_MEMORY_CHARS = 6000
-_MAX_RECENT_MESSAGES = 8
-_MAX_RECENT_CONTENT_CHARS = 2000
+_MAX_RECENT_MESSAGES = 4
+_MAX_RECENT_CONTENT_CHARS = 1000
 _CONTEXT_OVERFLOW_REPLY = (
     "Die Anfrage ist zu lang für den verfügbaren Kontext. "
     "Bitte kürze sie oder teile sie in Teilen."
@@ -360,35 +360,8 @@ def _strip_meta_reply(content: str) -> str | None:
     return content
 
 
-_META_LANGUAGE_RE = re.compile(
-    r"(?i)\b(the user|I need to|let me|I should|analysis|think about|consider)\b"
-)
-_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
-
-def _salvage_partial_response(text: str) -> str | None:
-    """Extract a safe, user-facing sentence from reasoning or malformed output.
-
-    reasoning_content is NOT a finished answer. Only salvage when the text
-    contains a clearly completed, user-facing sentence (≥20 chars, ends with
-    punctuation, no meta-language, no think blocks).
-    """
-    if not text or not text.strip():
-        return None
-    # Reject if it contains think blocks or meta-language
-    if _THINK_BLOCK_RE.search(text):
-        return None
-    if _META_LANGUAGE_RE.search(text):
-        return None
-    # Try to find complete sentences ending with . ! or ?
-    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
-    candidates = [s.strip() for s in sentences if len(s.strip()) >= 20]
-    # Filter out candidates with meta-language
-    safe = [c for c in candidates if not _META_LANGUAGE_RE.search(c)]
-    if not safe:
-        return None
-    # Prefer the last safe sentence
-    return safe[-1]
+def _reads_as_failure_reply(content: str) -> bool:
     """True when the model explicitly reports that an action failed.
 
     Such a reply is honest and must not be replaced by an execution blocker
@@ -1774,7 +1747,10 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     elif _is_greeting:
         # Do not let a small model or stale router cache invent tools for greetings.
         routed_tools = []
-        debug_log("simple greeting detected: skipping tool router and router cache", "planning")
+        action_plan = ["Reply to the user."]
+        _plan_precomputed = True
+        _reply_only_no_tools = True
+        debug_log("simple greeting detected: skipping tool router, planner and router cache", "planning")
     elif isinstance(_cached_routed, list):
         routed_tools = [name for name in _cached_routed if name in _full_catalog_names]
         debug_log("tool router served from hot-window cache", "planning")
@@ -3425,15 +3401,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             msg = llm_resp["message"]
             if isinstance(msg, dict) and "thinking" in msg:
                 thinking = msg.get("thinking", "")
-            # Qwen3 sometimes puts the answer in reasoning_content even
-            # when thinking is disabled. Salvage the last sentence.
-            if not content:
-                reasoning = msg.get("reasoning_content") if isinstance(msg, dict) else None
-                if isinstance(reasoning, str) and reasoning.strip():
-                    salvaged = _salvage_partial_response(reasoning)
-                    if salvaged:
-                        content = salvaged
-                        debug_log(f"  🔄 Salvaged from reasoning_content: '{content[:120]}'", "planning")
+        # Phase 62.1: never turn reasoning_content into a user-facing answer.
+        # Internal reasoning is discarded; an empty content triggers the
+        # existing empty-response recovery / honest fallback path instead.
 
         # Debug: log what we got from the LLM
         if content:
@@ -4036,17 +4006,8 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 "planning",
             )
             reply = last_candidate_reply
-        else:
-            # Last resort: try salvaging from any reasoning content in messages
-            for msg in reversed(messages[user_msg_index + 1:]):
-                if isinstance(msg, dict) and msg.get("role") == "assistant":
-                    reasoning = msg.get("thinking") or msg.get("reasoning_content")
-                    if isinstance(reasoning, str):
-                        salvaged = _salvage_partial_response(reasoning)
-                        if salvaged:
-                            reply = salvaged
-                            debug_log("salvaged reply from stored reasoning", "planning")
-                            break
+        # Phase 62.1: no reasoning_content salvage — only real content is
+        # delivered. An empty reply falls through to the honest fallback.
     if not reply or not reply.strip():
         reply = "Ich bin mir nicht sicher. Kannst du das anders formulieren?"
         debug_log("no reply generated, returning fallback message", "planning")

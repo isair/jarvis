@@ -265,8 +265,34 @@ Only skip the lookup if you can state concrete facts about the exact entity (tit
     + TOOL_ARGUMENT_GUIDANCE)
 
 
-# Repeat the constraints twice for better instruction-following in small models
-TOOL_CONSTRAINTS_SMALL = _TOOL_CONSTRAINTS_BASE + "\n\n" + _TOOL_CONSTRAINTS_BASE
+# Compact constraints for small models (Phase 62.1): the full catalogue is
+# already provided by the tool definitions. A short, focused constraint set
+# keeps the total prompt under ~4 KB so the 0.6B model has room to answer.
+TOOL_CONSTRAINTS_SMALL = (
+    "ACTION REQUESTS: When the user asks for an action (open, navigate, send, "
+    "look up, play, fetch data), scan your tools and call the matching one. "
+    "Never refuse before checking; if nothing fits, call toolSearchTool. "
+    "A false refusal is the worst possible reply.\n\n"
+    "GREETING HANDLING: When the user's message is a greeting or casual social "
+    "phrase (whatever language), respond directly and warmly WITHOUT calling any "
+    "tools. Never add a canned greeting or ask 'how can I help'.\n\n"
+    "WEATHER AND CURRENT CONDITIONS: When the user brings up weather, climate, "
+    "temperature or current conditions (question, statement or contextual remark), "
+    "call getWeather immediately in the same turn. Do not offer an opinion or a "
+    "generic pleasantry before calling the tool; your training data has no live "
+    "readings.\n\n"
+    "USER INSTRUCTIONS: When the user gives behaviour instructions (units, "
+    "brevity, language, tone), acknowledge and answer directly WITHOUT calling tools.\n\n"
+    "UNKNOWN NAMED ENTITIES: For a specific named thing (film, book, song, game, "
+    "product, person, place) call webSearch silently in the same turn. Do not "
+    "announce or offer to search. Never invent cast, plot, year, authors or specs "
+    "from prior knowledge.\n\n"
+    "After a tool result: use the facts it contains to answer the original "
+    "question. Tool results are YOUR data, not a new user message. "
+    "If a fact you need is missing, call another tool instead of guessing.\n\n"
+    + _AUTO_DERIVED_ARGUMENT_GUIDANCE
+    + TOOL_ARGUMENT_GUIDANCE
+)
 
 
 # =============================================================================

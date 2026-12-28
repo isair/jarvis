@@ -129,69 +129,42 @@ def _core_reply(phrase: str, assistant_name: str) -> str | None:
 
 
 def smalltalk_reply(text: str, assistant_name: str = "Jarvis") -> str | None:
-    """Return a natural German reply for common social turns, else None.
+    """Return a deterministic reply for closings and thanks, else None.
 
-    This is a deliberate small template layer for the local 0.5B model: the
-    most frequent greetings/thanks/health questions are short enough that a
-    stable German reply is better than a plausible but awkward generation.
-    Anything not listed falls through to the normal reply-only LLM path.
+    Phase 62.1: greetings are no longer answered here — they go to Qwen for a
+    natural, varied answer. Only closings and acknowledgements stay canned so
+    the user gets an immediate short reply without an LLM call.
     """
     phrase = _normalise(text)
     if not phrase:
         return None
     name = (assistant_name or "Jarvis").strip() or "Jarvis"
 
-    # Repeated greeting/full phrase ("Hallo! Hallo!").
+    # Repeated phrase normalization (e.g. "tschüss tschüss")
     words = phrase.split()
     if len(words) >= 2 and len(words) % 2 == 0:
         middle = len(words) // 2
         if words[:middle] == words[middle:]:
             phrase = " ".join(words[:middle])
 
-    # Greeting optionally followed by another social turn.
-    for greeting in sorted(_GREETINGS, key=len, reverse=True):
-        if phrase == greeting:
-            return _GREETING_LINES.get(
-                greeting, "Hallo! Schön, dich zu hören. Wie kann ich dir helfen?"
-            )
-        prefix = greeting + " "
-        if phrase.startswith(prefix):
-            rest = phrase[len(prefix):]
-            if rest in _SMALLTALK or rest in _GREETINGS:
-                line = _GREETING_LINES.get(greeting, "Hallo!")
-                if rest in _HOW_ARE_YOU:
-                    return f"{line} Danke der Nachfrage — mir geht es gut. Und dir?"
-                if rest in _THANKS:
-                    return f"{line} Gerne! Wenn du noch etwas brauchst, sag einfach Bescheid."
-                if rest in _ACTIVITY:
-                    return f"{line} Ich warte auf deine nächste Anfrage und bin bereit zu helfen."
-                if rest in _PLEASANT:
-                    return f"{line} Ganz gleichzeitig! Schön, dich zu hören."
-                if rest in _IDENTITY:
-                    return f"{line} Ich bin {name}, dein Assistent. Wie kann ich dir helfen?"
-                if rest in _CAPABILITY:
-                    return f"{line} Ich kann dir bei Fragen, Wetter, Uhrzeit, Suchen und Erinnern helfen."
-                if rest in _GOODBYE:
-                    return f"{line} Auf Wiedersehen! Bis bald."
-
     return _core_reply(phrase, name)
 
 
 def is_smalltalk(text: str) -> bool:
-    """Return True when *text* is a complete social turn with no task intent."""
+    """Return True only for deterministic closings and thanks.
+
+    Phase 62.1: greetings ("hallo", "hi", "guten morgen", ...) must reach
+    Qwen for a natural, varied answer — no canned greeting lines. Only
+    closings and acknowledgements remain deterministic so the user gets an
+    immediate "Auf Wiedersehen" without burning an LLM call.
+    """
     phrase = _normalise(text)
     if not phrase:
         return False
-    if _is_smalltalk_phrase(phrase):
-        return True
-
-    # Repeated greetings, including a repeated full phrase ("Hallo! Hallo!")
-    # and a repeated question ("Hallo wie geht's dir. Hallo wie geht's dir?").
+    # Repeated phrase normalization (e.g. "tschüss tschüss")
     words = phrase.split()
     if len(words) >= 2 and len(words) % 2 == 0:
         middle = len(words) // 2
         if words[:middle] == words[middle:]:
-            return _is_smalltalk_phrase(" ".join(words[:middle]))
-    if len(words) >= 2 and len(set(words)) == 1 and words[0] in _GREETINGS:
-        return True
-    return False
+            phrase = " ".join(words[:middle])
+    return phrase in _SMALLTALK
