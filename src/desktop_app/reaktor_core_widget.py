@@ -167,6 +167,11 @@ class ReaktorCoreWidget(QWidget):
             draw_fn = self.draw_reactor
         draw_fn(painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params)
 
+    def _core_qcolor(self, alpha=255):
+        c = QColor(self._core_color)
+        c.setAlpha(alpha)
+        return c
+
     def draw_reactor(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
