@@ -123,6 +123,34 @@ Jarvis can drive RGB keyboards and mice through OpenRGB's official local SDK. En
 
 The RGB status row shows the connection, device count, active state, base colour and errors. Use the test-colour button to preview a colour and the reconnect button to re-detect devices after OpenRGB restarts. RGB is optional: if OpenRGB is unavailable, Jarvis continues without it, and lighting never blocks the interface, audio or push-to-talk. Support depends on OpenRGB and the device firmware; Jarvis does not install udev rules or change saved device profiles.
 
+Run the read-only diagnostic to see exactly what the SDK server exposes:
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/diagnose_openrgb.py --host 127.0.0.1 --port 6742
+```
+
+It prints the device count and each device's manufacturer, zones, LED count and supported modes. It exits 0 when both target devices are present, 2 when a target is missing, and 1 when the server is unreachable. It never writes colors or changes profiles.
+
+<details>
+<summary>OpenRGB sees only the GPU or not the keyboard/mouse</summary>
+
+The Flatpak grants `devices=all`, but the host user and the sandbox still need udev access to the USB/HID nodes. OpenRGB 1.1's generated rules do not include the ROCCAT `1e7d:2e2c` or HyperX `0951:16be` devices, so the official rules alone may not be enough. Jarvis does not install udev rules. If you want to add them, run these commands yourself (they require sudo):
+
+```bash
+sudo mkdir -p /etc/udev/rules.d
+sudo sh -c 'flatpak run org.openrgb.OpenRGB --print-udev-rules > /etc/udev/rules.d/60-openrgb.rules'
+sudo tee /etc/udev/rules.d/99-openrgb-target-devices.rules >/dev/null <<'EOF'
+# Jarvis/OpenRGB: HyperX Alloy Elite RGB and ROCCAT Kone AIMO 16K
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="16be", TAG+="uaccess"
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1e7d", ATTRS{idProduct}=="2e2c", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+Then reconnect the devices (or reboot), restart OpenRGB with `flatpak run org.openrgb.OpenRGB --server` or the GUI's server setting, and run the diagnostic again. If the devices still do not appear, check that `flatpak info --show-permissions org.openrgb.OpenRGB` includes `devices=all`, that `lsusb` shows both devices, and that `/dev/hidraw*` and `/dev/bus/usb/...` have an ACL or group permission for your user. A root-owned node without an ACL means the udev rule did not apply. Jarvis remains optional and continues without the target devices if they stay unavailable.
+</details>
+
 ### A quiet companion to voice
 
 Open Chat for silent replies in the same conversation. **Pause Voice Listening** stops room transcription during meetings while chat and dictation stay available.
