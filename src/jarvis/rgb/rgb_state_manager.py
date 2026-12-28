@@ -335,8 +335,8 @@ class RGBStateManager:
             if mic is not None:
                 mic_factor = 0.7 + 0.3 * max(0.0, min(1.0, float(mic)))
 
-            # Moving wave center (bidirectional, slow enough to see).
-            wave_cycle = (phase * 0.78) % 2.0
+            # Moving wave center (bidirectional, 25-35% faster than before).
+            wave_cycle = (phase * 1.0) % 2.0
             wave_center = wave_cycle if wave_cycle < 1.0 else 2.0 - wave_cycle
 
             for index in range(count):
