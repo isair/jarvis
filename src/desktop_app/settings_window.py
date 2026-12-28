@@ -312,6 +312,9 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("push_to_talk_enabled", "Push-to-Talk Enabled",
       "Enable push-to-talk mode",
       "voice_control", "bool")
+    f("push_to_talk_global", "Global Push-to-Talk",
+      "Use a system-wide hotkey when supported (Wayland may fall back to focused capture)",
+      "voice_control", "bool")
 
     # --- Appearance / Theme ---
     f("ui_theme", "Theme", "Application color theme",
