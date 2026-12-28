@@ -31,9 +31,13 @@ from jarvis.performance import COMPONENTS, _default_store_path
 
 HUD_STYLESHEET = """
 QFrame#statusCard {
-    background: #10131a;
-    border: 1px solid #27272a;
-    border-radius: 16px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #131720, stop:1 #0b0e14);
+    border: 1px solid rgba(245, 158, 11, 0.18);
+    border-radius: 18px;
+}
+QFrame#statusCard:hover {
+    border: 1px solid rgba(245, 158, 11, 0.32);
 }
 QFrame#statusCard[status="ok"] { border: 1px solid rgba(34, 197, 94, 0.42); }
 QFrame#statusCard[status="active"] { border: 1px solid rgba(245, 158, 11, 0.48); }
@@ -55,14 +59,16 @@ QFrame#statusCard[status="error"] QLabel#statusValue { color: #f87171; }
 QFrame#statusCard[status="idle"] QLabel#statusValue { color: #cbd5e1; }
 
 QFrame#performancePanel {
-    background: #0d1017;
-    border: 1px solid #22262e;
-    border-radius: 16px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #10141d, stop:1 #080a0f);
+    border: 1px solid rgba(245, 158, 11, 0.16);
+    border-radius: 18px;
 }
 QFrame#systemPanel {
-    background: #0d1017;
-    border: 1px solid #22262e;
-    border-radius: 16px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #10141d, stop:1 #080a0f);
+    border: 1px solid rgba(245, 158, 11, 0.16);
+    border-radius: 18px;
 }
 QFrame#systemTile {
     background: #11151d;
