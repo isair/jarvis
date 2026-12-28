@@ -53,8 +53,8 @@ class PushToTalkEngine:
         # Optional RGB callback: receives (jarvis_state_str). Called on
         # state transitions when the RGB manager is active.
         self._rgb_callback = rgb_callback
-        self._state = PTTState.IDLE
         self._lock = threading.RLock()
+        self._state = PTTState.IDLE
         self._held = threading.Event()
         self._stream = None
         self._chunks = []
@@ -185,7 +185,7 @@ class PushToTalkEngine:
             self._recording_started = False
             self._speech_pending = False
             # The cue starts immediately; the daemon must not delay it.
-            self._state = PTTState.ACTIVATION_SOUND
+            self._set_state(PTTState.ACTIVATION_SOUND)
         debug_log("[PTT-ENGINE] press accepted; activation cue started", "ptt")
         self._emit("status", {"state": PTTState.ACTIVATION_SOUND.value})
         self._pause_vosk("ptt", True)
@@ -205,14 +205,14 @@ class PushToTalkEngine:
                 if self._activation_timer is not None:
                     self._activation_timer.cancel()
                     self._activation_timer = None
-                self._state = PTTState.IDLE
+                self._set_state(PTTState.IDLE)
                 abort = True
             elif state == PTTState.RECORDING:
                 self._recording_started = False
-                self._state = PTTState.DEACTIVATION_SOUND
+                self._set_state(PTTState.DEACTIVATION_SOUND)
                 recording = True
             elif state == PTTState.ERROR:
-                self._state = PTTState.IDLE
+                self._set_state(PTTState.IDLE)
                 recovered = True
         if abort:
             debug_log("[PTT-ENGINE] key released during activation cue; aborted", "ptt")
@@ -244,7 +244,7 @@ class PushToTalkEngine:
         with self._lock:
             if self._state != PTTState.ACTIVATION_SOUND:
                 return
-            self._state = PTTState.IDLE
+            self._set_state(PTTState.IDLE)
         debug_log("[PTT-ENGINE] activation cue was not confirmed; aborted", "ptt")
         self._emit("status", {"state": PTTState.IDLE.value})
         self._resume_vosk_for_mode()
@@ -257,7 +257,7 @@ class PushToTalkEngine:
                 if self._activation_timer is not None:
                     self._activation_timer.cancel()
                     self._activation_timer = None
-                self._state = PTTState.RECORDING
+                self._set_state(PTTState.RECORDING)
             debug_log("[PTT-ENGINE] activation cue finished; recording", "ptt")
             self._start_recording()
         elif phase == "deactivation":
@@ -267,7 +267,7 @@ class PushToTalkEngine:
                 if self._confirm_timer is not None:
                     self._confirm_timer.cancel()
                     self._confirm_timer = None
-                self._state = PTTState.TRANSCRIBING
+                self._set_state(PTTState.TRANSCRIBING)
             debug_log("[PTT-ENGINE] deactivation cue finished; transcription started", "ptt")
             self._transcribe_and_submit()
 
@@ -275,7 +275,7 @@ class PushToTalkEngine:
         with self._lock:
             if self._state != PTTState.DEACTIVATION_SOUND:
                 return
-            self._state = PTTState.TRANSCRIBING
+            self._set_state(PTTState.TRANSCRIBING)
         debug_log("[PTT-ENGINE] deactivation cue was not confirmed; transcribing anyway", "ptt")
         self._transcribe_and_submit()
 
@@ -299,7 +299,7 @@ class PushToTalkEngine:
             self._stream.start()
             self._ensure_performance().start_phase("ptt_recording")
             with self._lock:
-                self._state = PTTState.RECORDING
+                self._set_state(PTTState.RECORDING)
             debug_log("[PTT-ENGINE] recording started", "ptt")
             self._emit("status", {"state": PTTState.RECORDING.value})
         except Exception as exc:
