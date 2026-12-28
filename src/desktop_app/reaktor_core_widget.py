@@ -114,6 +114,11 @@ class ReaktorCoreWidget(QWidget):
         self._a1 += dt * (0.18 + speed_think + speed_speak * 0.3)
         self._a2 -= dt * (0.3 + speed_think * 1.3 + speed_speak * 0.5)
         self._a3 += dt * (0.9 + speed_think * 2.5 + level * 2)
+        # Phase 63: skip repaint work when the widget is not visible (window
+        # hidden/minimised). The timer keeps running (cheap), the paint does
+        # not. When shown again the next tick paints immediately.
+        if not self.isVisible():
+            return
         now = time.monotonic()
         if now - getattr(self, "_last_paint", 0.0) >= 1.0 / 30.0:
             self._last_paint = now
@@ -187,26 +192,14 @@ class ReaktorCoreWidget(QWidget):
 
     def draw_reactor(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         """Classic Amber: Premium master reactor (reference design)."""
-        # Classic Amber is the master design - identical to original, untouched.
-        # Other cores use their own draw_* methods with variant-specific effects.
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = self.width(), self.height()
-        cx, cy = w / 2, h / 2
-        R = min(w, h) * 0.30
+        # paintEvent already created the QPainter and computed the state
+        # values (level/think/speak/listen/pulse). Do not recreate the painter
+        # or re-read the mic — this was a duplicate work per frame (Phase 63).
         st = self._state
         is_thinking = (st == JarvisState.THINKING)
         is_speaking = (st == JarvisState.SPEAKING)
         is_listening = (st == JarvisState.LISTENING)
         is_error = (st == JarvisState.IDLE and False)
-        # audio level
-        level = 0.0
-        try:
-            ml = read_mic_level(max_age_s=0.75)
-            if ml is not None:
-                level = float(ml)
-        except Exception:
-            level = 0.0
         think = 1.0 if is_thinking else 0.0
         speak = 1.0 if is_speaking else 0.0
         listen = 1.0 if is_listening else 0.0
