@@ -928,6 +928,19 @@ class SettingsWindow(QDialog):
         self._voice_widgets["global_capture"] = global_capture
         ptt_layout.addWidget(global_capture)
 
+        global_status = QLabel("Global capture: checking...")
+        global_status.setWordWrap(True)
+        global_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self._voice_widgets["global_status"] = global_status
+        _glob = bool(self._merged.get("push_to_talk_global_capture", True))
+        global_status.setText(
+            "Global capture: enabled (XDG portal / KGlobalAccel when supported; "
+            "otherwise focused capture)"
+            if _glob else
+            "Global capture: disabled (focused capture only)"
+        )
+        ptt_layout.addWidget(global_status)
+
         whisper_label = QLabel("Whisper: checking...")
         whisper_label.setWordWrap(True)
         self._voice_widgets["whisper_label"] = whisper_label

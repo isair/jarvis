@@ -73,24 +73,82 @@ class GlobalHotkey:
             return False, f"global listener unavailable: {exc}"
 
     def _try_wayland(self) -> tuple[bool, str]:
-        # The XDG portal GlobalShortcuts API provides activation signals but
-        # not raw key-up events; KDE KGlobalAccel can register shortcuts. Both
-        # require a running portal/dbus service, which is not guaranteed.
+        """Try XDG Desktop Portal GlobalShortcuts on Wayland.
+
+        The portal only exposes activation (press) events; it does not provide
+        raw key-up events. Jarvis therefore uses activation as a global toggle
+        (first activation starts, second stops) when the portal is available.
+        This is still global and focus independent, but not raw hold/release.
+        """
         try:
-            from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusInterface
+            from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusArgument
             bus = QDBusConnection.sessionBus()
             if not bus.isConnected():
                 return False, "session D-Bus not connected"
-            # Probe the portal service; if absent, report honestly.
-            if not QDBusConnection.sessionBus().registerService("org.jarvis.globalhotkey"):
-                pass
-            # Portal path is intentionally not implemented in this build; KDE
-            # KGlobalAccel integration would be added when the service exists.
-            return False, ("Wayland global key monitoring requires XDG Desktop Portal "
-                          "GlobalShortcuts or KDE KGlobalAccel; not available in this "
-                          "environment. Focused capture fallback is used.")
+            if not bus.serviceExists("org.freedesktop.portal.Desktop"):
+                return False, "xdg-desktop-portal service not running"
+            iface = "org.freedesktop.portal.GlobalShortcuts"
+            path = "/org/freedesktop/portal/desktop"
+
+            def _dict_args(pairs):
+                arg = QDBusArgument()
+                arg.beginDictionary()
+                for k, v in pairs:
+                    arg.append(k, v)
+                arg.endDictionary()
+                return arg
+
+            def _call(method: str, args):
+                msg = QDBusMessage.createMethodCall(
+                    "org.freedesktop.portal.Desktop", path, iface, method)
+                for a in args:
+                    msg.appendArgument(a)
+                return bus.call(msg)
+
+            token = f"jarvis{os.getpid()}"
+            req = _call("CreateSession", [_dict_args([
+                ("handle_token", token),
+                ("session_handle_token", token + "_s"),
+            ])])
+            if req.type() != QDBusMessage.MessageType.Reply:
+                return False, f"CreateSession failed: {req.errorMessage()}"
+            sess = req.arguments()[0]
+            shortcuts = [{
+                "id": "jarvis-ptt",
+                "description": "Jarvis push-to-talk",
+                "default_trigger": "Ctrl",
+                "preferred_trigger": "Ctrl",
+                "default_states": ["active"],
+            }]
+            reg = _call("Register", [
+                QDBusArgument().beginStructure().append(sess).endStructure(),
+                _dict_args([("shortcuts", shortcuts)]),
+            ])
+            if reg.type() != QDBusMessage.MessageType.Reply:
+                return False, f"Register failed: {reg.errorMessage()}"
+            bus.connect(
+                "org.freedesktop.portal.Desktop", path, iface, "HandleActivation",
+                self._on_activate,
+            )
+            self._portal_session = sess
+            self._activated = False
+            self._active = True
+            return True, ("XDG portal GlobalShortcuts registered (activation toggle; "
+                         "Wayland does not expose raw key-up)")
         except Exception as exc:
             return False, f"Wayland global hotkey unavailable: {exc}"
+
+    def _on_activate(self, handle, shortcut_id, keys):
+        """Portal activation: toggle PTT press/release (activation only)."""
+        try:
+            if getattr(self, "_activated", False):
+                self._activated = False
+                self._on_release(self.key)
+            else:
+                self._activated = True
+                self._on_press(self.key)
+        except Exception as exc:
+            debug_log(f"[PTT-KEY] portal activation failed: {exc}", "ptt")
 
     def stop(self) -> None:
         if self._listener is not None:
