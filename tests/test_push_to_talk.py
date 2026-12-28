@@ -684,7 +684,7 @@ def test_ptt_engine_waits_for_manager_and_keeps_identity(qapp, monkeypatch):
     created = []
 
     class FakeEngine:
-        def __init__(self, cfg, manager, voice, emit=None, tts=None):
+        def __init__(self, cfg, manager, voice, emit=None, tts=None, rgb_callback=None):
             created.append((cfg, manager, voice))
 
     monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
@@ -715,7 +715,7 @@ def test_daemon_recovers_missing_stt_manager_singleton(qapp, monkeypatch):
     created = []
 
     class FakeEngine:
-        def __init__(self, cfg, manager, voice, emit=None, tts=None):
+        def __init__(self, cfg, manager, voice, emit=None, tts=None, rgb_callback=None):
             created.append((cfg, manager, voice))
 
     monkeypatch.setattr(daemon_module, "PushToTalkEngine", FakeEngine)
@@ -962,7 +962,7 @@ def test_create_ptt_engine_passes_shared_tts(qapp, monkeypatch):
     created = {}
 
     class FakeEngine:
-        def __init__(self, cfg, manager, voice, emit=None, tts=None):
+        def __init__(self, cfg, manager, voice, emit=None, tts=None, rgb_callback=None):
             created.update(cfg=cfg, manager=manager, voice=voice, emit=emit, tts=tts)
 
     manager = daemon_module.STTManager(SimpleNamespace(

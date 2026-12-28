@@ -67,6 +67,7 @@ def _make_ptt(tts):
     ptt._stream = None
     ptt._chunks = []
     ptt._recording_started = False
+    ptt._rgb_callback = None
     return ptt
 
 
