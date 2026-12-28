@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget, QComboBox,
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QFont, QPixmap
 
 from desktop_app.reaktor_core_widget import ReaktorCoreWidget
 from desktop_app.themes import apply_theme
@@ -97,8 +97,22 @@ class EnergyCoreWindow(QWidget):
         selector_label.setObjectName("ecInfo")
         selector_row.addWidget(selector_label)
         self.core_selector = QComboBox()
-        for key, info in CORE_THEMES.items():
-            self.core_selector.addItem(info["name"], key)
+        self.core_selector.setIconSize(QPixmap(32, 32).size())
+        try:
+            from desktop_app.core_previews import get_preview, ensure_previews
+            ensure_previews()
+            from PyQt6.QtGui import QIcon, QPixmap
+            for key, info in CORE_THEMES.items():
+                icon = QIcon()
+                p = get_preview(key)
+                if p:
+                    pix = QPixmap(p)
+                    if not pix.isNull():
+                        icon = QIcon(pix.scaled(32, 32, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                self.core_selector.addItem(icon, info["name"], key)
+        except Exception:
+            for key, info in CORE_THEMES.items():
+                self.core_selector.addItem(info["name"], key)
         self.core_selector.setCurrentIndex(
             self.core_selector.findData(resolve_core_theme(self._core_theme))
         )
@@ -175,6 +189,9 @@ class EnergyCoreWindow(QWidget):
 
     def apply_core_theme(self, core_theme):
         self._core_theme = core_theme
+        idx = self.core_selector.findData(resolve_core_theme(core_theme))
+        if idx >= 0:
+            self.core_selector.setCurrentIndex(idx)
         if hasattr(self.core, "apply_core_theme"):
             self.core.apply_core_theme(core_theme)
 
