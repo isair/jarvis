@@ -398,13 +398,16 @@ class AICoreWidget(QWidget):
 
         # --- Concentric energy rings (more, varied) ---
         rings = [
-            (0.97, 0.5, 1, 1.2, 18),
-            (0.86, -1.0, -1, 1.0, 10),
-            (0.74, 1.7, 1, 1.4, 14),
-            (0.62, -2.2, -1, 0.9, 8),
-            (0.50, 2.6, 1, 1.1, 12),
-            (0.38, -3.0, -1, 0.8, 6),
-            (0.26, 3.6, 1, 0.7, 8),
+            (0.98, 0.4, 1, 1.0, 24),
+            (0.93, -0.9, -1, 0.9, 16),
+            (0.87, 1.5, 1, 1.3, 20),
+            (0.80, -2.0, -1, 0.8, 12),
+            (0.73, 2.4, 1, 1.2, 18),
+            (0.65, -2.8, -1, 0.7, 10),
+            (0.56, 3.2, 1, 1.1, 16),
+            (0.47, -3.6, -1, 0.6, 8),
+            (0.38, 4.0, 1, 0.9, 14),
+            (0.28, -4.4, -1, 0.5, 6),
         ]
         for radius_frac, base_speed, direction, width, segments in rings:
             rr = r * radius_frac
@@ -647,6 +650,33 @@ class AICoreWidget(QWidget):
         painter.setPen(pen)
         painter.setOpacity(0.55 + 0.45 * activation)
         painter.drawEllipse(QPointF(cx, cy), core_r * 2.6, core_r * 2.6)
+        painter.setOpacity(1.0)
+
+        # Inner energy layer (flowing light)
+        for i in range(3):
+            layer_r = core_r * (1.4 + 0.3 * i)
+            layer_alpha = int(60 + 40 * activation)
+            layer_color = QColor(secondary)
+            layer_color.setAlpha(layer_alpha)
+            pen2 = QPen(layer_color, 0.8)
+            painter.setPen(pen2)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setOpacity(0.4 + 0.3 * activation)
+            painter.drawEllipse(QPointF(cx, cy), layer_r, layer_r)
+        painter.setOpacity(1.0)
+
+        # Rotating energy spokes
+        for i in range(6):
+            angle = self._elapsed * 1.2 + i * math.tau / 6
+            sx = cx + math.cos(angle) * core_r * 3.0
+            sy = cy + math.sin(angle) * core_r * 3.0
+            ex = cx + math.cos(angle) * core_r * 5.0
+            ey = cy + math.sin(angle) * core_r * 5.0
+            spoke_color = QColor(primary)
+            spoke_color.setAlpha(int(80 + 40 * activation))
+            pen3 = QPen(spoke_color, 0.6)
+            painter.setPen(pen3)
+            painter.drawLine(QPointF(sx, sy), QPointF(ex, ey))
         painter.setOpacity(1.0)
 
         # Core solid with radial gradient
