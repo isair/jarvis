@@ -587,6 +587,9 @@ def submit_text_query(
             if cancel_event.is_set() or reply is None:
                 status = "cancelled"
                 reply = None
+            elif reply == "Meine KI-Verbindung ist gerade nicht verfügbar.":
+                status = "failed"
+                error_type = "LLMServerError"
             else:
                 outcome = record.speech_outcome or (
                     "completed" if tts_enabled else "disabled"
@@ -1644,9 +1647,14 @@ def _run_daemon(smoke_test: bool = False) -> None:
     print(f"📦 Jarvis {version} ({release_channel})", flush=True)
 
     cfg = load_settings()
+    from .config import get_config_path
+    print(f"📋 Config file: {get_config_path()}", flush=True)
+    print(f"🧠 Using chat model: {cfg.llm_chat_model}", flush=True)
+    print(f"🔗 LLM base URL: {cfg.llm_base_url}", flush=True)
     from .tools.builtin.timer import initialise_timer_manager
     timer_manager = initialise_timer_manager()
     db = Database(cfg.db_path, cfg.sqlite_vss_path)
+
     # Expose cfg + db so the text-chat submission path shares the same store
     # and config as the voice listener (one conversation, one config).
     global _global_cfg, _global_db
@@ -1655,7 +1663,6 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     debug_log("daemon started", "jarvis")
     print("✓ Daemon started", flush=True)
-    print(f"🧠 Using chat model: {cfg.llm_chat_model}", flush=True)
     stt_engine = str(getattr(cfg, "stt_engine", "vosk") or "vosk").lower()
     if stt_engine == "whisper":
         print(f"🎤 Using whisper model: {cfg.whisper_model}", flush=True)

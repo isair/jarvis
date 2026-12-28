@@ -111,8 +111,41 @@ def test_configuration_path_precedence_and_home_notation(tmp_path, monkeypatch, 
     if xdg:
         base = tmp_path / "xdg"
         monkeypatch.setenv("XDG_CONFIG_HOME", str(base))
+        # Isolate the legacy fallback so this test asserts XDG precedence.
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
     else:
         base = Path.home() / ".config"
         monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     expected = Path(override).expanduser() if override else base / "jarvis" / "config.json"
     assert get_config_path() == expected
+
+
+def test_missing_xdg_config_falls_back_to_legacy(tmp_path, monkeypatch):
+    from jarvis.config import get_config_path
+
+    home = tmp_path / "home"
+    legacy = home / ".config" / "jarvis" / "config.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("JARVIS_CONFIG_PATH", raising=False)
+
+    assert get_config_path() == legacy
+
+
+def test_existing_xdg_config_wins_over_legacy(tmp_path, monkeypatch):
+    from jarvis.config import get_config_path
+
+    home = tmp_path / "home"
+    legacy = home / ".config" / "jarvis" / "config.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("{}", encoding="utf-8")
+    xdg_config = tmp_path / "xdg" / "jarvis" / "config.json"
+    xdg_config.parent.mkdir(parents=True)
+    xdg_config.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("JARVIS_CONFIG_PATH", raising=False)
+
+    assert get_config_path() == xdg_config

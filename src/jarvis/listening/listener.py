@@ -1290,13 +1290,20 @@ class VoiceListener(threading.Thread):
             self._stop_thinking_tune()
             if not self._transcription_is_current(generation):
                 debug_log('Discarded voice reply after generation invalidation', 'voice')
-                status = _status_from_outcome() if reply is not None else "cancelled"
-                _finish_perf(status)
+                if reply == "Meine KI-Verbindung ist gerade nicht verfügbar.":
+                    status = "failed"
+                else:
+                    status = _status_from_outcome() if reply is not None else "cancelled"
+                _finish_perf(status, "LLMServerError" if reply == "Meine KI-Verbindung ist gerade nicht verfügbar." else None)
                 return
             # The engine owns speech now: it played the complete reply and
             # invoked _finish_speech (or returned without speech when disabled).
-            status = _status_from_outcome() if reply is not None else "cancelled"
-            _finish_perf(status)
+            if reply == "Meine KI-Verbindung ist gerade nicht verfügbar.":
+                status = "failed"
+                _finish_perf(status, "LLMServerError")
+            else:
+                status = _status_from_outcome() if reply is not None else "cancelled"
+                _finish_perf(status)
         finally:
             if not finalized:
                 _finish_perf(status, error_type)

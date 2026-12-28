@@ -307,7 +307,7 @@ def test_normal_text_request_is_minimal(llm_server):
     assert result is not None
     assert result["message"]["content"] == "ok"
     assert len(llm_server.requests) == 1
-    assert set(llm_server.requests[0]) == {"model", "messages", "stream"}
+    assert set(llm_server.requests[0]) == {"model", "messages", "stream", "chat_template_kwargs"}
 
 
 def test_unsupported_options_are_not_sent(llm_server):

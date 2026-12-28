@@ -334,13 +334,25 @@ def is_voice_debug_enabled() -> bool:
 
 
 def get_config_path() -> Path:
-    """Select the explicit override or normal per-user configuration file."""
+    """Select the explicit override or normal per-user configuration file.
+
+    Precedence: ``JARVIS_CONFIG_PATH``, then the XDG config, then the
+    legacy ``~/.config/jarvis/config.json``. When ``XDG_CONFIG_HOME`` points
+    at a root that has no ``jarvis/config.json`` (for example a sandboxed
+    terminal) while the long-standing legacy config exists, use the legacy
+    file instead of silently falling back to built-in defaults on the wrong
+    endpoint. An explicit XDG config always wins.
+    """
     override = os.environ.get("JARVIS_CONFIG_PATH")
     if override:
         return Path(override).expanduser()
     xdg = os.environ.get("XDG_CONFIG_HOME")
     if xdg:
-        return Path(xdg) / "jarvis" / "config.json"
+        xdg_path = Path(xdg) / "jarvis" / "config.json"
+        legacy_path = Path.home() / ".config" / "jarvis" / "config.json"
+        if not xdg_path.exists() and legacy_path.exists():
+            return legacy_path
+        return xdg_path
     return Path.home() / ".config" / "jarvis" / "config.json"
 
 

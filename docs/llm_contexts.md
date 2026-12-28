@@ -83,9 +83,24 @@ profile fixes temperature at zero, controls the reasoning template uniformly,
 retains output caps and records explicit timeout overrides. The rewrite
 control is evaluation-only; raw-context data flow matches the reply path.
 
-> **Backend abstraction.** Every context below routes through [`jarvis.llm`](../src/jarvis/llm/factory.py) via `get_llm_backend(cfg)` / `get_embedding_backend(cfg)`. Picking `llm_provider: openai_compatible` swaps the wire shape end-to-end without touching call sites. The active chat model is read directly from `cfg.llm_chat_model` (the `Settings` field that always carries the resolved value, populated by config-load from `ollama_chat_model` when the provider-aware key is left empty).
+**LLM outage handling (Phase 52).** When the configured chat backend cannot be
+reached (connection refused, timeout, DNS failure, HTTP 5xx, invalid response
+format) the reply engine raises ``LLMServerError`` from ``chat_with_messages``
+instead of returning ``None``. ``run_reply_engine`` catches it and returns the
+single German message ``Meine KI-Verbindung ist gerade nicht verfügbar.`` so
+the user never receives a fabricated answer or a fake transcription error.
+Connection errors and HTTP 429/5xx are retried once; timeouts and 4xx (other
+than the capability probes) are not. The OpenAI-compatible backend sets
+``last_error`` and logs endpoint/model/status/error type without URLs, keys or
+private prompt content. PTT and chat state machines follow their normal terminal
+path; no extra LLM request is issued.
 
-**Ollama reasoning controls.** Across direct, streaming and agentic chat contexts, canonical GPT-OSS models receive `think: "low"` for a false thinking flag and `think: "high"` for a true flag. Explicit named `think` overrides are preserved. GPT-OSS reasoning cannot be switched off. Other models retain their boolean controls; context prompts, tiers, deadlines and token caps are unchanged by this translation.
+**OpenAI-compatible thinking control (Phase 52).** The OpenAI-compatible backend sends
+``chat_template_kwargs: {"enable_thinking": false}`` by default so Qwen3 (and other
+reasoning models) do not emit long ``reasoning_content`` blocks that dominate
+latency. Callers that need reasoning pass ``thinking=True``. Servers that reject
+the field (HTTP 400) drop it and retry once; the capability is not cached
+because the field is harmless to omit.
 
 ---
 

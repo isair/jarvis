@@ -36,6 +36,7 @@ from ..llm import (
     Tier,
     ToolsNotSupportedError,
 )
+from ..llm.backend import LLMServerError
 from ..performance import PerformanceRecord
 
 
@@ -67,6 +68,9 @@ _CONTEXT_OVERFLOW_REPLY = (
     "Die Anfrage ist zu lang für den verfügbaren Kontext. "
     "Bitte kürze sie oder teile sie in Teilen."
 )
+
+LLM_UNAVAILABLE_REPLY = "Meine KI-Verbindung ist gerade nicht verfügbar."
+LLM_UNAVAILABLE_ERROR_TYPE = "LLMServerError"
 
 
 def _prompt_tool_names(names, extra=None):
@@ -152,13 +156,33 @@ def chat_with_messages(cfg, messages, *, timeout_sec=30.0, extra_options=None,
     to capture every chat call rather than reaching into the backend ABC.
     """
     backend = get_llm_backend(cfg)
-    return backend.chat(
-        cfg.llm_chat_model, messages,
-        timeout_sec=timeout_sec,
-        extra_options=extra_options,
-        tools=tools,
-        thinking=thinking,
-    )
+    try:
+        response = backend.chat(
+            cfg.llm_chat_model, messages,
+            timeout_sec=timeout_sec,
+            extra_options=extra_options,
+            tools=tools,
+            thinking=thinking,
+        )
+    except Exception as exc:
+        last_error = getattr(backend, "last_error", None)
+        if last_error is not None:
+            raise last_error
+        # Ollama bubbles connection errors directly; convert them so the
+        # reply engine can surface one clear message instead of crashing.
+        if "connection" in type(exc).__name__.lower() or "connection" in str(exc).lower():
+            raise LLMServerError(
+                "LLM connection failed",
+                endpoint=getattr(backend, "base_url", ""),
+                model=cfg.llm_chat_model,
+                error_type=type(exc).__name__,
+                detail=str(exc)[:200],
+            ) from exc
+        raise
+    last_error = getattr(backend, "last_error", None)
+    if last_error is not None:
+        raise last_error
+    return response
 from .delivery import (
     looks_german,
     render_english_speech,
@@ -4085,6 +4109,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             performance.finish("cancelled")
         return None
 
+    llm_error = False
     try:
         reply = _run_reply_engine_impl(
             db, cfg, tts, text, dialogue_memory,
@@ -4094,50 +4119,20 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             spoken_output=spoken_output,
             performance=performance,
         )
-        if reply is None:
-            if owns_performance:
-                performance.finish("cancelled")
-            return None
-        if cancel_event is not None and cancel_event.is_set():
-            # Do not speak a reply that was cancelled while it was being generated.
-            if owns_performance:
-                performance.finish("cancelled")
-            return None
-
-        performance.mark_text_ready(reply)
-        try:
-            if not quiet and not getattr(cfg, "voice_debug", False):
-                print(f"\n🤖 Jarvis\n  {_indent_text(reply)}\n", flush=True)
-            elif not quiet:
-                print(f"\n[jarvis]\n  {_indent_text(reply)}\n", flush=True)
-        except Exception as exc:
-            debug_log(f"reply formatting failed: {exc}", "planning")
-
-        outcome = "disabled"
-        if tts is not None and getattr(tts, "enabled", False):
-            from ..output.tts import speak_full_reply
-            outcome = speak_full_reply(
-                tts, reply,
-                on_speech_started=on_speech_started,
-                on_speech_finished=on_speech_finished,
-                cancellation_event=cancel_event,
-                performance=performance,
-            )
-            if outcome != "completed":
-                debug_log(f"Speech outcome: {outcome}", "tts")
-        performance.speech_outcome = outcome
-
-        if owns_performance:
-            if outcome in ("cancelled", "interrupted"):
-                final_status = "cancelled"
-            elif outcome == "partial":
-                final_status = "partial"
-            elif outcome in ("failed", "empty"):
-                final_status = "failed"
-            else:
-                final_status = "completed"
-            performance.finish(final_status)
-        return reply
+    except LLMServerError as exc:
+        # A transport/HTTP/protocol failure is an outage, not an empty or
+        # misunderstood answer. Surface one clear message and keep the PTT
+        # /chat state machine on its normal terminal path.
+        llm_error = True
+        performance.status = "failed"
+        performance.error_type = LLM_UNAVAILABLE_ERROR_TYPE
+        debug_log(
+            f"LLM unavailable: endpoint={exc.endpoint} model={exc.model} "
+            f"status={exc.status} error={exc.error_type} detail={exc.detail}",
+            "llm",
+        )
+        print(f"  ❌ {LLM_UNAVAILABLE_REPLY}", flush=True)
+        reply = LLM_UNAVAILABLE_REPLY
     except Exception as exc:
         if owns_performance:
             performance.finish("failed", type(exc).__name__)
@@ -4145,3 +4140,50 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             performance.status = "failed"
             performance.error_type = type(exc).__name__
         raise
+
+    if reply is None:
+        if owns_performance:
+            performance.finish("cancelled")
+        return None
+    if cancel_event is not None and cancel_event.is_set():
+        # Do not speak a reply that was cancelled while it was being generated.
+        if owns_performance:
+            performance.finish("cancelled")
+        return None
+
+    performance.mark_text_ready(reply)
+    try:
+        if not quiet and not getattr(cfg, "voice_debug", False):
+            print(f"\n🤖 Jarvis\n  {_indent_text(reply)}\n", flush=True)
+        elif not quiet:
+            print(f"\n[jarvis]\n  {_indent_text(reply)}\n", flush=True)
+    except Exception as exc:
+        debug_log(f"reply formatting failed: {exc}", "planning")
+
+    outcome = "disabled"
+    if tts is not None and getattr(tts, "enabled", False):
+        from ..output.tts import speak_full_reply
+        outcome = speak_full_reply(
+            tts, reply,
+            on_speech_started=on_speech_started,
+            on_speech_finished=on_speech_finished,
+            cancellation_event=cancel_event,
+            performance=performance,
+        )
+        if outcome != "completed":
+            debug_log(f"Speech outcome: {outcome}", "tts")
+    performance.speech_outcome = outcome
+
+    if owns_performance:
+        if llm_error:
+            final_status = "failed"
+        elif outcome in ("cancelled", "interrupted"):
+            final_status = "cancelled"
+        elif outcome == "partial":
+            final_status = "partial"
+        elif outcome in ("failed", "empty"):
+            final_status = "failed"
+        else:
+            final_status = "completed"
+        performance.finish(final_status)
+    return reply
