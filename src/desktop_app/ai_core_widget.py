@@ -624,10 +624,10 @@ class AICoreWidget(QWidget):
         # Transparent energy layers (concentric)
         for layer in (4.0, 3.0, 2.2):
             layer_grad = QRadialGradient(cx, cy, core_r * layer)
-            lc = QColor(secondary)
-            lc.setAlpha(int(40 + 30 * activation))
+            lc = QColor(primary)
+            lc.setAlpha(int(30 + 25 * activation))
             layer_grad.setColorAt(0, lc)
-            lc2 = QColor(secondary)
+            lc2 = QColor(primary)
             lc2.setAlpha(0)
             layer_grad.setColorAt(1, lc2)
             painter.setBrush(layer_grad)
