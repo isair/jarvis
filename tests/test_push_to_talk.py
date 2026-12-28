@@ -928,6 +928,45 @@ def test_submit_text_query_uses_shared_tts_and_speech_callbacks(qapp, monkeypatc
     assert completed == ["hello there"]
 
 
+def test_submit_text_query_defaults_drive_rgb_speech_states(qapp, monkeypatch):
+    """Without caller speech callbacks the high-level lifecycle drives RGB."""
+    import threading
+
+    import jarvis.daemon as daemon_module
+    from jarvis.reply import engine as engine_module
+    from jarvis.rgb import JarvisRGBState
+
+    states = []
+    done = threading.Event()
+
+    class FakeTTS:
+        enabled = True
+        device = "default"
+
+    class FakeRGBManager:
+        def set_state(self, state):
+            states.append(state)
+
+    def fake_run(**kwargs):
+        kwargs["on_speech_started"]()
+        kwargs["on_speech_finished"]("completed")
+        return "hello there"
+
+    monkeypatch.setattr(engine_module, "run_reply_engine", fake_run)
+    monkeypatch.setattr(daemon_module, "_global_tts_engine", FakeTTS())
+    monkeypatch.setattr(daemon_module, "_global_rgb_manager", FakeRGBManager())
+    monkeypatch.setattr(daemon_module, "_global_cfg", SimpleNamespace())
+    monkeypatch.setattr(daemon_module, "_global_db", object())
+    monkeypatch.setattr(daemon_module, "_global_dialogue_memory", object())
+
+    daemon_module.submit_text_query(
+        "hello",
+        on_complete=lambda reply: done.set(),
+    )
+    assert done.wait(2.0)
+    assert states == [JarvisRGBState.SPEAKING, JarvisRGBState.IDLE]
+
+
 def test_submit_text_query_without_tts_does_not_speak(qapp, monkeypatch):
     import threading
 

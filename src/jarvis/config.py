@@ -136,6 +136,16 @@ class Settings:
     tts_piper_noise_w: float  # Phoneme width variation
     tts_piper_sentence_silence: float  # Post-sentence silence in seconds
 
+    # OpenRGB Peripheral Lighting
+    rgb_enabled: bool
+    rgb_host: str
+    rgb_port: int
+    rgb_devices: list[str]
+    rgb_brightness: int
+    rgb_animation_speed: float
+    rgb_audio_reaction: bool
+    rgb_test_mode: bool
+
     # Voice Input & Audio
     voice_device: str | None
     sample_rate: int
@@ -1092,6 +1102,16 @@ def load_settings() -> Settings:
         tts_piper_noise_scale=tts_piper_noise_scale,
         tts_piper_noise_w=tts_piper_noise_w,
         tts_piper_sentence_silence=tts_piper_sentence_silence,
+
+        # OpenRGB Peripheral Lighting
+        rgb_enabled=bool(merged.get("rgb_enabled", False)),
+        rgb_host=str(merged.get("rgb_host", "127.0.0.1")),
+        rgb_port=int(merged.get("rgb_port", 6742)),
+        rgb_devices=_ensure_list(merged.get("rgb_devices") or []),
+        rgb_brightness=int(merged.get("rgb_brightness", 80)),
+        rgb_animation_speed=float(merged.get("rgb_animation_speed", 1.0)),
+        rgb_audio_reaction=bool(merged.get("rgb_audio_reaction", True)),
+        rgb_test_mode=bool(merged.get("rgb_test_mode", False)),
 
         # Voice Input & Audio
         voice_device=voice_device,

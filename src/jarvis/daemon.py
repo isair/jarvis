@@ -404,6 +404,27 @@ def cancel_active_chat_query() -> None:
         debug_log("chat query cancellation requested", "chat")
 
 
+def _set_rgb_speech_state(state_name: str) -> None:
+    """Switch the RGB manager to a speech state, ignoring disabled RGB."""
+    manager = globals().get("_global_rgb_manager")
+    if manager is None:
+        return
+    try:
+        from .rgb import JarvisRGBState
+        manager.set_state(getattr(JarvisRGBState, state_name))
+    except Exception as exc:
+        debug_log(f"RGB speech state failed: {exc}", "rgb")
+
+
+def _with_rgb_speech_state(callback, state_name: str):
+    """Wrap a speech callback so RGB follows the high-level lifecycle."""
+    def _wrapped(*args, **kwargs):
+        _set_rgb_speech_state(state_name)
+        if callback is not None:
+            return callback(*args, **kwargs)
+    return _wrapped
+
+
 def submit_text_query(
     text: str,
     *,
@@ -533,9 +554,17 @@ def submit_text_query(
             speech_finished = on_speech_finished
             if tts_enabled:
                 if speech_started is None:
-                    speech_started = _default_speech_started
+                    # Preserve caller-provided callbacks (tests/voice paths)
+                    # and wrap only the internal defaults so RGB follows the
+                    # high-level reply lifecycle. Engine-level playback
+                    # callbacks remain installed separately as well.
+                    speech_started = _with_rgb_speech_state(
+                        _default_speech_started, "SPEAKING"
+                    )
                 if speech_finished is None:
-                    speech_finished = _default_speech_finished
+                    speech_finished = _with_rgb_speech_state(
+                        _default_speech_finished, "IDLE"
+                    )
 
             reply = run_reply_engine(
                 db=db,
