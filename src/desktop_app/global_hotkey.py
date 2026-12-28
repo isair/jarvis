@@ -13,6 +13,7 @@ path; the daemon still owns audio.
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 from typing import Callable, Optional
 
@@ -81,6 +82,24 @@ class GlobalHotkey:
         KDE-native component/compositor protocol; the portal path cannot
         provide key-up.
         """
+        # Prefer the native KGlobalAccel helper when built and available.
+        helper_path = os.environ.get("JARVIS_KGLOBALACCEL_HELPER", "")
+        if not helper_path:
+            candidate = shutil.which("jarvis_kglobalaccel_helper")
+            helper_path = candidate or ""
+        if helper_path:
+            try:
+                from desktop_app.kglobalaccel_helper_client import KGlobalAccelHelperClient
+                client = KGlobalAccelHelperClient(
+                    helper_path, self._on_press, self._on_release)
+                ok, reason = client.start()
+                if ok:
+                    self._helper = client
+                    self._active = True
+                    return True, reason
+                debug_log(f"[PTT-KEY] helper unavailable: {reason}", "ptt")
+            except Exception as exc:
+                debug_log(f"[PTT-KEY] helper error: {exc}", "ptt")
         try:
             from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusArgument
             bus = QDBusConnection.sessionBus()
@@ -152,6 +171,13 @@ class GlobalHotkey:
             debug_log(f"[PTT-KEY] portal activation failed: {exc}", "ptt")
 
     def stop(self) -> None:
+        helper = getattr(self, "_helper", None)
+        if helper is not None:
+            try:
+                helper.stop()
+            except Exception:
+                pass
+            self._helper = None
         if self._listener is not None:
             try:
                 self._listener.stop()

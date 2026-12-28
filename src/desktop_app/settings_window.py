@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -947,8 +948,14 @@ class SettingsWindow(QDialog):
         if not _glob:
             _txt = "Global capture: disabled (focused capture only)"
         elif "wayland" in _plat:
-            _txt = ("Global: Toggle aktiv (XDG portal, single-key toggle; "
-                    "Wayland has no raw key-up for hold-to-talk)")
+            _helper = os.environ.get("JARVIS_KGLOBALACCEL_HELPER") or shutil.which("jarvis_kglobalaccel_helper")
+            if _helper:
+                _txt = "Global: Hold-to-Talk aktiv (native KGlobalAccel helper)"
+            else:
+                _txt = ("Global: Toggle aktiv (XDG portal, single-key toggle; "
+                        "native helper not built; Wayland has no raw key-up)")
+        elif os.environ.get("JARVIS_KGLOBALACCEL_HELPER") or shutil.which("jarvis_kglobalaccel_helper"):
+            _txt = "Global: Hold-to-Talk aktiv (native KGlobalAccel helper)"
         else:
             _txt = "Global: Hold-to-Talk aktiv (X11 global key listener)"
         global_status.setText(_txt)
