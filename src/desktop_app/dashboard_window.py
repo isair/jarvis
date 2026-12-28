@@ -814,33 +814,79 @@ class DashboardWindow(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(10)
 
-        # Title row
-        title_row = QHBoxLayout()
+        # ── Header ────────────────────────────────────────────────────────
+        header = QHBoxLayout()
+        header.setSpacing(12)
         title = QLabel("JARVIS")
-        title.setStyleSheet("font-size: 26px; font-weight: 900; letter-spacing: 6px; color: #fbbf24;")
-        title_row.addWidget(title)
-        title_row.addStretch()
+        title.setStyleSheet("font-size: 24px; font-weight: 900; letter-spacing: 6px; color: #fbbf24;")
+        header.addWidget(title)
         self.status_label = QLabel("● ONLINE")
         self.status_label.setStyleSheet("font-size: 12px; font-weight: 600; color: #22c55e;")
-        title_row.addWidget(self.status_label)
+        header.addWidget(self.status_label)
+        header.addStretch()
         self.time_label = QLabel("")
         self.time_label.setStyleSheet("font-size: 12px; color: #94a3b8;")
-        title_row.addWidget(self.time_label)
+        header.addWidget(self.time_label)
         self.ptt_label = QLabel("VOICE: WAKE WORD")
         self.ptt_label.setStyleSheet("font-size: 11px; font-weight: 600; color: #fbbf24;")
-        title_row.addWidget(self.ptt_label)
+        header.addWidget(self.ptt_label)
         cores_btn = QPushButton("⚡ Cores")
         cores_btn.setToolTip("Compare and select an energy core")
         cores_btn.clicked.connect(self._open_core_selection)
-        title_row.addWidget(cores_btn)
-        root.addLayout(title_row)
+        header.addWidget(cores_btn)
+        root.addLayout(header)
 
-        # Four compact status cards.
+        # ── Main three-column area ────────────────────────────────────────
+        main = QHBoxLayout()
+        main.setSpacing(12)
+
+        # Left column: system panel
+        left_col = QVBoxLayout()
+        left_col.setSpacing(8)
+        self.system_panel = SystemPanel()
+        left_col.addWidget(self.system_panel, 1)
+        main.addLayout(left_col, 1)
+
+        # Center column: energy core + state
+        center_col = QVBoxLayout()
+        center_col.setSpacing(6)
+        self.core = AICoreWidget(
+            theme=self._theme, accent=self._accent,
+            core_theme=self._core_theme,
+        )
+        center_col.addWidget(self.core, 1)
+        self.state_label = QLabel("IDLE")
+        self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.state_label.setStyleSheet(
+            "font-size: 15px; font-weight: 700; letter-spacing: 3px;"
+        )
+        center_col.addWidget(self.state_label, 0, Qt.AlignmentFlag.AlignCenter)
+        self.status_msg = QLabel("SYSTEM READY")
+        self.status_msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_msg.setStyleSheet(
+            "font-size: 11px; color: #64748b; letter-spacing: 2px;"
+        )
+        center_col.addWidget(self.status_msg, 0, Qt.AlignmentFlag.AlignCenter)
+        main.addLayout(center_col, 3)
+
+        # Right column: performance panel
+        right_col = QVBoxLayout()
+        right_col.setSpacing(8)
+        self.performance_panel = PerformancePanel(self._performance_path)
+        self.performance_panel.details_button.clicked.connect(
+            self._show_performance_details
+        )
+        right_col.addWidget(self.performance_panel, 1)
+        main.addLayout(right_col, 1)
+
+        root.addLayout(main, 1)
+
+        # ── Status cards row ──────────────────────────────────────────────
         status_row = QHBoxLayout()
-        status_row.setSpacing(12)
+        status_row.setSpacing(10)
         self.status_cards: dict[str, StatusCard] = {}
         cards = [
             ("microphone", "🎤", "Microphone"),
@@ -853,40 +899,6 @@ class DashboardWindow(QWidget):
             self.status_cards[key] = card
             status_row.addWidget(card, 1)
         root.addLayout(status_row)
-
-        # Compact hardware strip. It is separate from the status cards so
-        # errors and live activity remain visually distinct.
-        self.system_panel = SystemPanel()
-        root.addWidget(self.system_panel)
-
-        # Central AI core: it gets all remaining space and is never overlaid.
-        middle = QVBoxLayout()
-        middle.setSpacing(6)
-        self.core = AICoreWidget(
-            theme=self._theme, accent=self._accent,
-            core_theme=self._core_theme,
-        )
-        middle.addWidget(self.core, 1)
-        self.state_label = QLabel("IDLE")
-        self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.state_label.setStyleSheet(
-            "font-size: 15px; font-weight: 700; letter-spacing: 3px;"
-        )
-        middle.addWidget(self.state_label, 0, Qt.AlignmentFlag.AlignCenter)
-        self.status_msg = QLabel("SYSTEM READY")
-        self.status_msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_msg.setStyleSheet(
-            "font-size: 11px; color: #64748b; letter-spacing: 2px;"
-        )
-        middle.addWidget(self.status_msg, 0, Qt.AlignmentFlag.AlignCenter)
-        root.addLayout(middle, 1)
-
-        # Compact live performance display.
-        self.performance_panel = PerformancePanel(self._performance_path)
-        self.performance_panel.details_button.clicked.connect(
-            self._show_performance_details
-        )
-        root.addWidget(self.performance_panel)
 
     # ── status cards ────────────────────────────────────────────────────
     def _update_status_cards(self, state: Any = None) -> None:
