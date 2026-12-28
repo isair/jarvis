@@ -603,7 +603,7 @@ class AICoreWidget(QWidget):
         core_glow.setColorAt(1, cg2)
         painter.setBrush(core_glow)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), core_r * 6.5, core_r * 6.5)
+        painter.drawEllipse(QPointF(cx, cy), core_r * 7.2, core_r * 7.2)
 
         # Secondary glow ring
         sec_glow = QRadialGradient(cx, cy, core_r * 3.5)
