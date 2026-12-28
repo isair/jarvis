@@ -686,22 +686,70 @@ class ReaktorCoreWidget(QWidget):
         c.setAlpha(alpha)
         return c
 
-    def draw_aura(self, painter, cx, cy, R, color_hex, layers=3):
-        """Draw a large multi-layer additive aura around the core."""
+    def draw_aura(self, painter, cx, cy, R, color_hex, layers=5):
+        """Draw a large cinematic multi-layer additive aura around the core."""
         for i in range(layers):
-            r = R * (1.5 + i * 0.8)
+            r = R * (1.8 + i * 1.0)
             glow = QRadialGradient(cx, cy, r)
             c = QColor(color_hex)
-            c.setAlpha(int((0.15 - i * 0.04) * 255))
+            c.setAlpha(int((0.20 - i * 0.03) * 255))
             glow.setColorAt(0, c)
             c2 = QColor(color_hex)
             c2.setAlpha(0)
+            glow.setColorAt(0.6, c2)
             glow.setColorAt(1, c2)
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             painter.setBrush(glow)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(cx, cy), r, r)
+        # Inner bright core glow
+        inner_glow = QRadialGradient(cx, cy, R * 1.2)
+        c = QColor(color_hex)
+        c.setAlpha(180)
+        inner_glow.setColorAt(0, c)
+        c2 = QColor(color_hex)
+        c2.setAlpha(0)
+        inner_glow.setColorAt(0.5, c2)
+        inner_glow.setColorAt(1, c2)
+        painter.setBrush(inner_glow)
+        painter.drawEllipse(QPointF(cx, cy), R * 1.2, R * 1.2)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+    def draw_depth_rings(self, painter, cx, cy, R, color_hex, count=5, rotation=0.0):
+        """Draw concentric depth rings with metallic shading."""
+        for i in range(count):
+            r = R * (0.3 + i * 0.15)
+            pen = QPen(QColor(0, 0, 0, 80), 3)
+            painter.setPen(pen)
+            painter.drawEllipse(QPointF(cx + 2, cy + 2), r, r)
+            pen = QPen(QColor(color_hex), 1.5)
+            painter.setPen(pen)
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+            pen = QPen(QColor(255, 255, 255, 60), 0.5)
+            painter.setPen(pen)
+            painter.drawArc(QRectF(cx - r, cy - r, r * 2, r * 2),
+                           int((rotation + i * 0.5) * 180 / math.pi * 16),
+                           int(60 * 16))
+
+    def draw_particles(self, painter, cx, cy, R, color_hex, count=20, speed=1.0, inward=False):
+        """Draw animated energy particles."""
+        for i in range(count):
+            if inward:
+                t = (self._elapsed * speed * 0.3 + i * 0.05) % 1.0
+                r = R * (1.5 - t * 1.2)
+            else:
+                t = (self._elapsed * speed * 0.2 + i * 0.05) % 1.0
+                r = R * (0.3 + t * 1.2)
+            a = self._a1 * 0.5 + i * TAU / count
+            x = cx + math.cos(a) * r
+            y = cy + math.sin(a) * r
+            size = 1 + (i % 3)
+            alpha = int(200 * (1.0 - abs(t - 0.5) * 2))
+            c = QColor(color_hex)
+            c.setAlpha(max(20, alpha))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(c)
+            painter.drawEllipse(QPointF(x, y), size, size)
 
     def apply_theme(self, theme, accent):
         if accent:
