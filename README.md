@@ -117,6 +117,12 @@ Choose models, tune speech recognition, configure tools and enable Low Power Mod
   <img src="docs/img/settings-window.png" alt="Jarvis Settings with a category sidebar and speech recognition controls" width="900">
 </p>
 
+### Peripheral lighting (OpenRGB)
+
+Jarvis can drive RGB keyboards and mice through OpenRGB's official local SDK. Enable **OpenRGB Integration** in **Settings → Features**, set the host and port (defaults `127.0.0.1` and `6742`), and start OpenRGB with its server enabled. Jarvis detects devices by their real names and uses the active Jarvis core theme for colour; SPEAKING follows the actual TTS audio, THINKING and LISTENING use their own effects, IDLE breathes, and ERROR is solid red before returning to the previous state when Jarvis shuts down.
+
+The RGB status row shows the connection, device count, active state, base colour and errors. Use the test-colour button to preview a colour and the reconnect button to re-detect devices after OpenRGB restarts. RGB is optional: if OpenRGB is unavailable, Jarvis continues without it, and lighting never blocks the interface, audio or push-to-talk. Support depends on OpenRGB and the device firmware; Jarvis does not install udev rules or change saved device profiles.
+
 ### A quiet companion to voice
 
 Open Chat for silent replies in the same conversation. **Pause Voice Listening** stops room transcription during meetings while chat and dictation stay available.
