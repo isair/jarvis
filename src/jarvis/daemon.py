@@ -1252,6 +1252,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
     global _warm_profile_graph_listener
     global _global_voice_listener
     global _global_rgb_manager
+    global _rgb_audio_visualizer
 
     # The lock prevents contenders from resetting a stopping runtime.
     _global_stop_requested = False
@@ -1446,33 +1447,11 @@ def _run_daemon(smoke_test: bool = False) -> None:
     _global_tts_engine = tts  # Expose for face widget speaking animation
     _start_tts_engine(tts)
 
-    # --- OpenRGB TTS audio integration ---
-    if _rgb_audio_visualizer is not None and _global_rgb_manager is not None:
-        try:
-            def _on_speech_start(request, duration):
-                """TTS playback started -> SPEAKING state + start audio monitor."""
-                if _global_rgb_manager is not None:
-                    _global_rgb_manager.set_state(JarvisRGBState.SPEAKING)
-                # Audio visualizer monitors the pulse output; RMS updates
-                # flow through update_audio_level.
-
-            def _on_speech_end(request, outcome):
-                """TTS playback finished -> back to IDLE."""
-                if _global_rgb_manager is not None:
-                    _global_rgb_manager.set_state(JarvisRGBState.IDLE)
-
-            # _QueuedSpeech.set_playback_callbacks expects two callables
-            # matching _PlaybackStart/_PlaybackEnd signatures.
-            if hasattr(tts, "set_playback_callbacks"):
-                tts.set_playback_callbacks(_on_speech_start, _on_speech_end)
-        except Exception as exc:
-            debug_log(f"RGB TTS audio callback setup failed: {exc}", "rgb")
-
     _global_task_manager = _create_task_service(db, cfg, _global_dialogue_memory)
     if _global_task_manager is not None:
         print("📋 Task service ready", flush=True)
 
-    # --- OpenRGB RGB integration ---
+    # --- OpenRGB RGB integration (must init before TTS audio callbacks) ---
     _global_rgb_manager = None
     _rgb_audio_visualizer = None
     try:
@@ -1512,6 +1491,26 @@ def _run_daemon(smoke_test: bool = False) -> None:
         _rgb_audio_visualizer = None
         print(f"  ⚠️ OpenRGB RGB unavailable: {type(exc).__name__}: {exc}", flush=True)
         debug_log(f"OpenRGB RGB init failed: {exc}", "rgb")
+
+    # --- OpenRGB TTS audio integration (after RGB init) ---
+    if _rgb_audio_visualizer is not None and _global_rgb_manager is not None:
+        try:
+            def _on_speech_start(request, duration):
+                """TTS playback started -> SPEAKING state."""
+                if _global_rgb_manager is not None:
+                    _global_rgb_manager.set_state(JarvisRGBState.SPEAKING)
+
+            def _on_speech_end(request, outcome):
+                """TTS playback finished -> back to IDLE."""
+                if _global_rgb_manager is not None:
+                    _global_rgb_manager.set_state(JarvisRGBState.IDLE)
+
+            # _QueuedSpeech.set_playback_callbacks expects two callables
+            # matching _PlaybackStart/_PlaybackEnd signatures.
+            if hasattr(tts, "set_playback_callbacks"):
+                tts.set_playback_callbacks(_on_speech_start, _on_speech_end)
+        except Exception as exc:
+            debug_log(f"RGB TTS audio callback setup failed: {exc}", "rgb")
 
     # Initialize voice listening (only if dependencies available)
     print("🎤 Preparing speech recognition in the background...", flush=True)
