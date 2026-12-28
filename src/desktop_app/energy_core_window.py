@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFont
 
-from desktop_app.ai_core_widget import AICoreWidget
+from desktop_app.reaktor_core_widget import ReaktorCoreWidget
 from desktop_app.themes import apply_theme
 from jarvis.activity import JarvisState, get_jarvis_state
 
@@ -61,7 +61,7 @@ class EnergyCoreWindow(QWidget):
         header.addWidget(self.state_label)
         root.addLayout(header)
 
-        self.core = AICoreWidget(
+        self.core = ReaktorCoreWidget(
             theme=self._theme, accent=self._accent, core_theme=self._core_theme,
         )
         root.addWidget(self.core, 1)

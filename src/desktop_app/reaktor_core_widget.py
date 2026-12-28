@@ -1,0 +1,287 @@
+"""Reaktor-style energy core inspired by FreeJarvis V3 (PolyForm Noncommercial).
+
+Implemented independently in PyQt6. Visual structure mirrors the reference
+reactor theme: layered rings, 10 outer coils driven by audio level, three
+counter-rotating middle arcs, 24 inner segments, orbiting sparks and a
+bright core. Colors derive from the configured Jarvis core color.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+
+from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF
+from PyQt6.QtGui import QColor, QPen, QPainter, QRadialGradient
+from PyQt6.QtWidgets import QWidget
+
+from jarvis.activity import JarvisState, get_jarvis_state
+from jarvis.mic_level import read_mic_level
+
+
+TAU = math.pi * 2
+
+
+class ReaktorCoreWidget(QWidget):
+    def __init__(self, parent=None, theme=None, accent=None, core_theme=None,
+                 core_color: str = "#f87171", **kwargs):
+        super().__init__(parent)
+        self.setMinimumSize(320, 320)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAutoFillBackground(False)
+        self.setSizePolicy(self.sizePolicy().Policy.Expanding,
+                           self.sizePolicy().Policy.Expanding)
+        self._core_color = core_color
+        self._accent = accent or core_color
+        self._state = JarvisState.IDLE
+        self._elapsed = 0.0
+        self._last = time.monotonic()
+        self._a1 = 0.0
+        self._a2 = 0.0
+        self._a3 = 0.0
+        self._sparks = []
+        random.seed(42)
+        for _ in range(90):
+            self._sparks.append({
+                "a": random.random() * TAU,
+                "r": 0.3 + random.random() * 1.1,
+                "v": 0.1 + random.random() * 0.4,
+                "p": random.random() * TAU,
+            })
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def _tick(self):
+        now = time.monotonic()
+        dt = max(0.0, min(0.05, now - self._last))
+        self._last = now
+        self._elapsed += dt
+        try:
+            st = get_jarvis_state().state
+        except Exception:
+            st = self._state
+        self._state = st
+        is_thinking = (st == JarvisState.THINKING)
+        is_speaking = (st == JarvisState.SPEAKING)
+        is_listening = (st == JarvisState.LISTENING)
+        level = 0.0
+        try:
+            ml = read_mic_level(max_age_s=0.75)
+            if ml is not None:
+                level = float(ml)
+        except Exception:
+            level = 0.0
+        speed_think = 1.6 if is_thinking else (0.3 if is_speaking else 0.0)
+        speed_speak = 0.5 if is_speaking else 0.0
+        self._a1 += dt * (0.18 + speed_think + speed_speak * 0.3)
+        self._a2 -= dt * (0.3 + speed_think * 1.3 + speed_speak * 0.5)
+        self._a3 += dt * (0.9 + speed_think * 2.5 + level * 2)
+        self.update()
+
+    def _core_qcolor(self, alpha=255):
+        c = QColor(self._core_color)
+        c.setAlpha(alpha)
+        return c
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        cx, cy = w / 2, h / 2
+        R = min(w, h) * 0.23
+        st = self._state
+        is_thinking = (st == JarvisState.THINKING)
+        is_speaking = (st == JarvisState.SPEAKING)
+        is_listening = (st == JarvisState.LISTENING)
+        is_error = (st == JarvisState.IDLE and False)
+        # audio level
+        level = 0.0
+        try:
+            ml = read_mic_level(max_age_s=0.75)
+            if ml is not None:
+                level = float(ml)
+        except Exception:
+            level = 0.0
+        think = 1.0 if is_thinking else 0.0
+        speak = 1.0 if is_speaking else 0.0
+        listen = 1.0 if is_listening else 0.0
+        pulse = 1.0 + 0.03 * math.sin(self._elapsed * math.tau * 0.5)
+
+        # background
+        bg = QRadialGradient(cx, cy, max(w, h) * 0.75)
+        bg.setColorAt(0, QColor("#06222d"))
+        bg.setColorAt(0.5, QColor("#030e14"))
+        bg.setColorAt(1, QColor("#010406"))
+        painter.fillRect(0, 0, w, h, bg)
+
+        br = R * pulse
+        primary = self._core_qcolor(255)
+        # lighter composite via global alpha manual
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        # core glow
+        glow = QRadialGradient(cx, cy, br * 3.6)
+        gc = QColor(self._core_color); gc.setAlpha(int((0.32 + level * 0.3) * 255))
+        glow.setColorAt(0, gc)
+        gc2 = QColor(self._core_color); gc2.setAlpha(0)
+        glow.setColorAt(1, gc2)
+        painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(cx, cy), br * 3.6, br * 3.6)
+
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        NS = 10
+        on_color = (220, 250, 255)
+        # outer ring coils
+        for i in range(NS):
+            a = self._a1 + i / NS * TAU
+            seg_start = a + 0.05
+            seg_end = a + TAU / NS - 0.05
+            lit = 1.0 if (level * 1.25 > ((i * 3) % NS) / NS) else 0.0
+            gl = 0.22 + 0.55 * lit + 0.15 * (math.sin(self._elapsed * 2 + i) ** 2)
+            # arc r*1.0
+            pen = QPen(QColor(60, 200, 255, int((0.1 + 0.16 * lit) * 255)), br * 0.17)
+            painter.setPen(pen); painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawArc(QRectF(cx - br, cy - br, br * 2, br * 2),
+                           int(seg_start * 180 / math.pi * 16), int((seg_end - seg_start) * 180 / math.pi * 16))
+            pen2 = QPen(QColor(*on_color, int(gl * 255)), 2)
+            painter.setPen(pen2)
+            painter.drawArc(QRectF(cx - br * 1.085, cy - br * 1.085, br * 2.17, br * 2.17),
+                           int(seg_start * 180 / math.pi * 16), int((seg_end - seg_start) * 180 / math.pi * 16))
+            painter.drawArc(QRectF(cx - br * 0.915, cy - br * 0.915, br * 1.83, br * 1.83),
+                           int(seg_start * 180 / math.pi * 16), int((seg_end - seg_start) * 180 / math.pi * 16))
+            # connectors
+            for e in (0.05, TAU / NS - 0.05):
+                ang = a + e
+                pen3 = QPen(QColor(*on_color, int(gl * 255)), 2)
+                painter.setPen(pen3)
+                painter.drawLine(
+                    QPointF(cx + math.cos(ang) * br * 0.915, cy + math.sin(ang) * br * 0.915),
+                    QPointF(cx + math.cos(ang) * br * 1.085, cy + math.sin(ang) * br * 1.085),
+                )
+            # inner lines
+            for k in range(1, 5):
+                aa = seg_start + k * (TAU / NS - 0.1) / 5
+                pen4 = QPen(QColor(120, 225, 255, int((0.14 + 0.3 * lit) * 255)), 1)
+                painter.setPen(pen4)
+                painter.drawLine(
+                    QPointF(cx + math.cos(aa) * br * 0.94, cy + math.sin(aa) * br * 0.94),
+                    QPointF(cx + math.cos(aa) * br * 1.06, cy + math.sin(aa) * br * 1.06),
+                )
+
+        # outer circle
+        pen = QPen(QColor(120, 225, 255, int(0.22 * 255)), 1)
+        painter.setPen(pen)
+        painter.drawEllipse(QPointF(cx, cy), br * 1.2, br * 1.2)
+
+        # tick marks
+        for i in range(72):
+            a = -self._a1 * 0.5 + i / 72 * TAU
+            tick_len = 0.03 if (i % 6) else 0.07
+            alpha = 0.25 if (i % 6) else 0.6
+            pen = QPen(QColor(140, 230, 255, int(alpha * 255)), 1)
+            painter.setPen(pen)
+            painter.drawLine(
+                QPointF(cx + math.cos(a) * br * 1.2, cy + math.sin(a) * br * 1.2),
+                QPointF(cx + math.cos(a) * br * (1.2 + tick_len), cy + math.sin(a) * br * (1.2 + tick_len)),
+            )
+
+        # middle ring: 3 arcs counter-rotating
+        for i in range(3):
+            a = self._a2 + i * TAU / 3
+            end_a = a + 1.5
+            pen = QPen(QColor(70, 210, 255, int((0.3 + level * 0.3) * 255)), br * 0.05)
+            painter.setPen(pen)
+            painter.drawArc(QRectF(cx - br * 0.72, cy - br * 0.72, br * 1.44, br * 1.44),
+                           int(a * 180 / math.pi * 16), int(1.5 * 180 / math.pi * 16))
+            pen2 = QPen(QColor(220, 250, 255, int(0.8 * 255)), 1.5)
+            painter.setPen(pen2)
+            painter.drawArc(QRectF(cx - br * 0.72, cy - br * 0.72, br * 1.44, br * 1.44),
+                           int(a * 180 / math.pi * 16), int(1.5 * 180 / math.pi * 16))
+            # glow at end
+            gx = cx + math.cos(end_a) * br * 0.72
+            gy = cy + math.sin(end_a) * br * 0.72
+            g = QRadialGradient(gx, gy, 12 + level * 10)
+            gc = QColor(220, 250, 255, int(0.9 * 255))
+            g.setColorAt(0, gc)
+            gc2 = QColor(220, 250, 255, 0)
+            g.setColorAt(1, gc2)
+            painter.setBrush(g); painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(gx, gy), 12 + level * 10, 12 + level * 10)
+
+        pen = QPen(QColor(120, 225, 255, int(0.3 * 255)), 1)
+        painter.setPen(pen)
+        painter.drawEllipse(QPointF(cx, cy), br * 0.6, br * 0.6)
+
+        # inner ring: 24 segments
+        for i in range(24):
+            a = self._a3 + i / 24 * TAU
+            if i % 4 == 3:
+                continue
+            alpha = 0.25 + level * 0.5 * (math.sin(self._elapsed * 10 + i) ** 2) + think * 0.2
+            pen = QPen(QColor(150, 238, 255, int(alpha * 255)), br * 0.07)
+            painter.setPen(pen)
+            painter.drawArc(QRectF(cx - br * 0.47, cy - br * 0.47, br * 0.94, br * 0.94),
+                           int(a * 180 / math.pi * 16), int((TAU / 24 - 0.05) * 180 / math.pi * 16))
+
+        # spokes
+        for i in range(6):
+            a = self._a1 * 2 + i * TAU / 6
+            pen = QPen(QColor(150, 238, 255, int((0.3 + level * 0.4) * 255)), 1.5)
+            painter.setPen(pen)
+            painter.drawLine(
+                QPointF(cx + math.cos(a) * br * 0.26, cy + math.sin(a) * br * 0.26),
+                QPointF(cx + math.cos(a) * br * 0.42, cy + math.sin(a) * br * 0.42),
+            )
+
+        # sparks
+        spark_col = QColor(190, 245, 255)
+        for q in self._sparks:
+            rr = ((q["r"] + self._elapsed * q["v"] * (0.4 + level * 2)) % 1.1) + 0.25
+            alpha = 0.5 * math.sin((rr - 0.25) / 1.1 * math.pi) * (0.4 + level)
+            if alpha <= 0:
+                continue
+            sx = cx + math.cos(q["a"] + self._elapsed * 0.1) * br * rr
+            sy = cy + math.sin(q["a"] + self._elapsed * 0.1) * br * rr
+            sc = QColor(spark_col); sc.setAlpha(int(alpha * 255))
+            painter.setBrush(sc); painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(sx, sy), 3.5, 3.5)
+
+        # core
+        core_r = br * (0.24 + level * 0.12 + 0.05 * (1 if is_speaking else 0))
+        core_glow = QRadialGradient(cx, cy, core_r * 4.6)
+        gc = QColor(self._core_color); gc.setAlpha(int((0.75 + level * 0.25) * 255))
+        core_glow.setColorAt(0, gc)
+        gc2 = QColor(self._core_color); gc2.setAlpha(0)
+        core_glow.setColorAt(1, gc2)
+        painter.setBrush(core_glow); painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(cx, cy), core_r * 4.6, core_r * 4.6)
+
+        core_glow2 = QRadialGradient(cx, cy, core_r * 2)
+        gc = QColor(235, 252, 255, 255)
+        core_glow2.setColorAt(0, gc)
+        gc2 = QColor(235, 252, 255, 0)
+        core_glow2.setColorAt(1, gc2)
+        painter.setBrush(core_glow2)
+        painter.drawEllipse(QPointF(cx, cy), core_r * 2, core_r * 2)
+
+        pen = QPen(QColor(255, 255, 255, int(0.9 * 255)), 2)
+        painter.setPen(pen); painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(cx, cy), core_r, core_r)
+
+        if listen > 0.3:
+            pen = QPen(QColor(170, 240, 255, int(((listen - 0.3) * 0.4 + level * 0.5) * 255)), 1.5)
+            painter.setPen(pen)
+            painter.drawEllipse(QPointF(cx, cy), br * (1.36 + level * 0.2), br * (1.36 + level * 0.2))
+
+        painter.setOpacity(1.0)
+
+    def apply_theme(self, theme, accent):
+        if accent:
+            self._core_color = accent
+            self._accent = accent
+
+    def apply_core_theme(self, core_theme):
+        pass
