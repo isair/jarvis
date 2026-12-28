@@ -56,7 +56,7 @@ class ReaktorCoreWidget(QWidget):
         super().__init__(parent)
         self.setMinimumSize(320, 320)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAutoFillBackground(False)
+        self.setMouseTracking(True)
         self.setSizePolicy(self.sizePolicy().Policy.Expanding,
                            self.sizePolicy().Policy.Expanding)
         self._core_color = core_color
@@ -78,6 +78,7 @@ class ReaktorCoreWidget(QWidget):
                 "v": 0.1 + random.random() * 0.4,
                 "p": random.random() * TAU,
             })
+        self._hovered = False
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
@@ -500,7 +501,7 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Electric arcs
+        # Main electric arcs (6 primary bolts)
         for i in range(6):
             a1 = self._a1 + i * TAU / 6
             a2 = a1 + 0.5 + 0.3 * math.sin(self._elapsed * 3 + i)
@@ -514,7 +515,33 @@ class ReaktorCoreWidget(QWidget):
             painter.setPen(pen)
             for j in range(len(pts)-1):
                 painter.drawLine(pts[j], pts[j+1])
-        # Core
+        # Secondary branches
+        for i in range(6):
+            a = self._a1 + i * TAU / 6 + 0.3
+            pen = QPen(primary, 1)
+            painter.setPen(pen)
+            for j in range(3):
+                r1 = R * (0.5 + j * 0.3)
+                r2 = R * (0.5 + (j+1) * 0.3)
+                x1 = cx + math.cos(a) * r1
+                y1 = cy + math.sin(a) * r1
+                x2 = cx + math.cos(a + 0.2) * r2
+                y2 = cy + math.sin(a + 0.2) * r2
+                painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+        # Electric nodes
+        for i in range(6):
+            a = self._a1 + i * TAU / 6
+            r = R * 1.2
+            x = cx + math.cos(a) * r
+            y = cy + math.sin(a) * r
+            glow = QRadialGradient(x, y, 8)
+            gc = QColor(self._core_color); gc.setAlpha(200)
+            glow.setColorAt(0, gc)
+            gc2 = QColor(self._core_color); gc2.setAlpha(0)
+            glow.setColorAt(1, gc2)
+            painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(x, y), 8, 8)
+        # Core glow
         glow = QRadialGradient(cx, cy, R * 1.5)
         gc = QColor(self._core_color); gc.setAlpha(180)
         glow.setColorAt(0, gc)
@@ -728,7 +755,15 @@ class ReaktorCoreWidget(QWidget):
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(cx, cy), R * 0.3, R * 0.3)
 
-    def _core_qcolor(self, alpha=255):
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
         c = QColor(self._core_color)
         c.setAlpha(alpha)
         return c
