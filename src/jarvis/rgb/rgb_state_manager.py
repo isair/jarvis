@@ -117,6 +117,8 @@ class RGBStateManager:
         self._device_log_times: dict[int, float] = {}
         self._audio_log_time = 0.0
         self._state_entered_at = time.monotonic()
+        self._frame_counter = 0
+        self._write_count = 0
 
     # ------------------------------------------------------------------
     # Public state/color API
@@ -307,9 +309,8 @@ class RGBStateManager:
 
         if state == JarvisRGBState.LISTENING:
             core = self._base_color
-            red_bright = RGBColor(0xFF, 0x00, 0x00)
+            red_bright = RGBColor(0xFF, 0x20, 0x20)
             red_mid = RGBColor(0xCC, 0x00, 0x00)
-            red_dark = RGBColor(0x66, 0x00, 0x00)
 
             mic = None
             try:
@@ -318,39 +319,38 @@ class RGBStateManager:
                 mic = None
             mic_factor = 1.0
             if mic is not None:
-                mic_factor = 0.75 + 0.25 * max(0.0, min(1.0, float(mic)))
+                mic_factor = 0.7 + 0.3 * max(0.0, min(1.0, float(mic)))
+
+            # Moving wave center (bidirectional, slow enough to see).
+            wave_cycle = (phase * 0.6) % 2.0
+            wave_center = wave_cycle if wave_cycle < 1.0 else 2.0 - wave_cycle
 
             for index in range(count):
                 pos = index / max(1, count - 1)
-                dist = abs(pos - 0.5)
 
-                r = int(core.r * 0.07 * global_scale)
-                g = int(core.g * 0.07 * global_scale)
-                b = int(core.b * 0.07 * global_scale)
+                # Very dim core background.
+                r = int(core.r * 0.05 * global_scale)
+                g = int(core.g * 0.05 * global_scale)
+                b = int(core.b * 0.05 * global_scale)
 
-                pulse_sum = 0.0
-                for k in range(3):
-                    ring_phase = (phase * 0.9 + k * 0.33) % 1.0
-                    ring_radius = 0.06 + ring_phase * 0.5
-                    if dist < ring_radius:
-                        falloff = 1.0 - (dist / max(1e-6, ring_radius))
-                        falloff = falloff ** 1.4
-                        pulse_sum += falloff * (1.0 - ring_phase) * 0.6
+                # Primary bright wave.
+                d = abs(pos - wave_center)
+                w = max(0.0, 1.0 - d * 1.6)
+                w = w * w
+                intensity = w * 0.95 * mic_factor * global_scale
+                r = min(255, r + int(red_bright.r * intensity))
+                # keep g,b low (red only)
 
-                breathe = 0.5 + 0.5 * math.sin(phase * math.tau * 0.6)
-                pulse_sum += 0.2 * breathe
+                # Secondary softer wave offset.
+                w2 = max(0.0, 1.0 - abs(pos - ((wave_center + 0.35) % 1.0)) * 2.0)
+                w2 = w2 * w2 * 0.4
+                r = min(255, r + int(red_mid.r * w2 * global_scale))
 
-                pulse_sum = min(1.0, pulse_sum * mic_factor)
-
-                if dist < 0.3:
-                    blend = 1.0 - (dist / 0.3)
-                    rr = int(red_bright.r * (0.5 + 0.5 * blend) * pulse_sum * global_scale)
-                else:
-                    rr = int(red_mid.r * pulse_sum * 0.7 * global_scale)
-                r = min(255, r + rr)
-
-                tail = max(0.0, 1.0 - dist * 1.5) * 0.12 * global_scale
-                r = min(255, r + int(red_dark.r * tail))
+                # Center core pulse.
+                center_dist = abs(pos - 0.5)
+                if center_dist < 0.12:
+                    cp = (1.0 - center_dist / 0.12) * (0.5 + 0.5 * math.sin(phase * math.tau * 0.8)) * mic_factor
+                    r = min(255, r + int(red_bright.r * cp * global_scale))
 
                 colors.append(RGBColor(r, g, b))
             return colors
@@ -387,16 +387,7 @@ class RGBStateManager:
                 colors = self._device_colors(device, state)
                 if colors:
                     self._last_colors[device.id] = colors
-                    # Per-frame writes are intentionally not read back: the
-                    # network server can be momentarily busy, and a read-back
-                    # on every 30 FPS frame would cause avoidable timeouts.
-                    # Verification happens periodically below.
                     self._client.set_leds(device, colors, verify=False)
-                    now_log = time.monotonic()
-                    last = self._device_log_times.get(device.id, 0.0)
-                    if now_log - last >= 0.25:
-                        self._device_log_times[device.id] = now_log
-                        print(f"[RGB-DEVICE] {device.name} updated", flush=True)
             except Exception as exc:
                 self._last_error = f"{device.name}: {exc}"
                 logger.warning("RGB write failed for %s: %s", device.name, exc)
