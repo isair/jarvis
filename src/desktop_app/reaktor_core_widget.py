@@ -59,9 +59,10 @@ class ReaktorCoreWidget(QWidget):
         self.setMouseTracking(True)
         self.setSizePolicy(self.sizePolicy().Policy.Expanding,
                            self.sizePolicy().Policy.Expanding)
-        self._core_color = core_color
-        self._accent = accent or core_color
         self._core_theme_name = _resolve_core_theme(core_theme) if core_theme else "classic_amber"
+        from jarvis.core_themes import core_hex as _core_hex
+        self._core_color = _core_hex(self._core_theme_name)
+        self._accent = accent or self._core_color
         self._render_style = _STYLE_MAP.get(self._core_theme_name, "reactor")
         self._state = JarvisState.IDLE
         self._elapsed = 0.0
@@ -436,10 +437,22 @@ class ReaktorCoreWidget(QWidget):
             pen = QPen(primary, 1.5)
             painter.setPen(pen)
             painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * R * 1.2, cy + math.sin(a) * R * 1.2))
-        # Inner glow core
+        # Secondary triangle (rotated)
+        for i in range(3):
+            a = self._a1 * 1.5 + i * TAU / 3
+            pen = QPen(primary, 1)
+            painter.setPen(pen)
+            pts = []
+            for j in range(3):
+                ang = a + j * TAU / 3
+                pts.append(QPointF(cx + math.cos(ang) * R * 0.9, cy + math.sin(ang) * R * 0.9))
+            painter.drawPolygon(pts[0], pts[1], pts[2])
+        # Inner glow core - bright center
         glow = QRadialGradient(cx, cy, R * 0.8)
-        gc = QColor(self._core_color); gc.setAlpha(180)
+        gc = QColor(255, 255, 255); gc.setAlpha(150)
         glow.setColorAt(0, gc)
+        gc_mid = QColor(self._core_color); gc_mid.setAlpha(180)
+        glow.setColorAt(0.3, gc_mid)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
         glow.setColorAt(1, gc2)
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
@@ -735,14 +748,24 @@ class ReaktorCoreWidget(QWidget):
             glow.setColorAt(1, gc2)
             painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(x, y), R * 0.3, R * 0.3)
-        # Core
+        # Core - bright white-hot center with golden edge
         glow = QRadialGradient(cx, cy, R)
-        gc = QColor(self._core_color); gc.setAlpha(255)
+        gc = QColor(255, 255, 255); gc.setAlpha(220)
         glow.setColorAt(0, gc)
+        gc_mid = QColor(self._core_color); gc_mid.setAlpha(200)
+        glow.setColorAt(0.4, gc_mid)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
-        glow.setColorAt(0.6, gc2)
+        glow.setColorAt(1, gc2)
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(cx, cy), R, R)
+        # Inner dark sunspot for detail
+        spot = QRadialGradient(cx, cy, R * 0.35)
+        sp = QColor(180, 120, 20); sp.setAlpha(150)
+        spot.setColorAt(0, sp)
+        sp2 = QColor(self._core_color); sp2.setAlpha(0)
+        spot.setColorAt(1, sp2)
+        painter.setBrush(spot)
+        painter.drawEllipse(QPointF(cx, cy), R * 0.35, R * 0.35)
 
     def draw_void(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         """Void Core: dark center with inward-pulling particles and distorted rings."""
