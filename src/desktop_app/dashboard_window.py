@@ -51,7 +51,7 @@ QFrame#statusCard QLabel#statusName {
     color: #94a3b8; font-size: 10px; font-weight: 700; letter-spacing: 1.2px;
 }
 QFrame#statusCard QLabel#statusValue {
-    color: #f4f4f5; font-size: 13px; font-weight: 700;
+    color: #f8fafc; font-size: 15px; font-weight: 700;
 }
 QFrame#statusCard[status="ok"] QLabel#statusValue { color: #4ade80; }
 QFrame#statusCard[status="active"] QLabel#statusValue { color: #fbbf24; }
@@ -79,7 +79,7 @@ QLabel#systemLabel {
     color: #71717a; font-size: 9px; font-weight: 700; letter-spacing: 1px;
 }
 QLabel#systemValue {
-    color: #f4f4f5; font-size: 14px; font-weight: 700;
+    color: #f8fafc; font-size: 16px; font-weight: 700;
 }
 QFrame#perfStat {
     background: #11151d;
@@ -90,7 +90,7 @@ QLabel#perfLabel {
     color: #71717a; font-size: 9px; font-weight: 700; letter-spacing: 1px;
 }
 QLabel#perfValue {
-    color: #f4f4f5; font-size: 15px; font-weight: 700;
+    color: #f8fafc; font-size: 16px; font-weight: 700;
 }
 QFrame#performancePanel QLabel#perfNote {
     color: #71717a; font-size: 10px;
@@ -155,13 +155,13 @@ class StatusCard(QFrame):
         self._name_label = QLabel(name)
         self._name_label.setObjectName("statusName")
         self._name_label.setStyleSheet(
-            "font-size: 10px; font-weight: 700; letter-spacing: 1.2px;"
+            "font-size: 11px; font-weight: 600; letter-spacing: 0.8px;"
             " color: #94a3b8;"
         )
         self._status_label = QLabel("-")
         self._status_label.setObjectName("statusValue")
         self._status_label.setStyleSheet(
-            "font-size: 13px; font-weight: 700; color: #cbd5e1;"
+            "font-size: 15px; font-weight: 700; color: #f4f4f5;"
         )
         text_col.addWidget(self._name_label)
         text_col.addWidget(self._status_label)
