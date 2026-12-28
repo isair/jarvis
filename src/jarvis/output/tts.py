@@ -818,6 +818,10 @@ class _QueuedSpeech:
         self._active_request: Optional[SpeechRequest] = None
         self._preparation_started_at = 0.0
         self._playback_callbacks: tuple[Optional[_PlaybackStart], Optional[_PlaybackEnd]] = (None, None)
+        # Actual TTS audio level for the RGB visualizer (0.0-1.0).
+        self._audio_level = 0.0
+        self._audio_level_provider = None
+        self._audio_error: Optional[str] = None
 
     def preparing_request_at(self, capture_time: float) -> Optional[SpeechRequest]:
         """Identify still-active speech whose synthesis overlaps this capture."""
@@ -835,6 +839,37 @@ class _QueuedSpeech:
         """Observe future playback, retaining the matching termination callback."""
         with self._lifecycle_lock:
             self._playback_callbacks = started, finished
+
+    def set_audio_level_provider(self, provider) -> None:
+        """Receive the actual TTS RMS level (0.0-1.0) during playback."""
+        self._audio_level_provider = provider
+
+    def get_audio_level(self) -> float:
+        """Return the latest actual TTS audio level (0.0-1.0)."""
+        return self._audio_level
+
+    def get_audio_error(self) -> Optional[str]:
+        """Return the last audio-envelope error, if any."""
+        return self._audio_error
+
+    def _publish_audio_level(self, level: float) -> None:
+        self._audio_level = max(0.0, min(1.0, float(level)))
+        if self._audio_level_provider is not None:
+            try:
+                self._audio_level_provider(self._audio_level)
+            except Exception:
+                pass
+
+    def _update_audio_from_envelope(self, envelope: list[float],
+                                   duration: float, elapsed: float) -> None:
+        if not envelope:
+            if self._audio_error is None:
+                self._audio_error = "TTS audio envelope unavailable"
+            self._publish_audio_level(0.0)
+            return
+        self._audio_error = None
+        from jarvis.rgb.tts_audio import level_at
+        self._publish_audio_level(level_at(envelope, duration, elapsed))
 
     def _begin_playback(self, request: SpeechRequest, duration: float) -> bool:
         with self._lifecycle_lock:
@@ -860,7 +895,8 @@ class _QueuedSpeech:
         callback = request._playback_callbacks[0]
         if callback is not None:
             _call_speech_callback(callback, (request, duration), 'playback start')
-        return not self._stop.is_set() and not request.abandoned
+        result = not self._stop.is_set() and not request.abandoned
+        return result
 
     def start(self) -> None:
         with self._lifecycle_lock:
@@ -1105,6 +1141,8 @@ class ChatterboxTTS(_QueuedSpeech):
                 warnings.warn("Chatterbox TTS not available, skipping speech synthesis")
                 return False
 
+            self._publish_audio_level(0.0)
+
             # Generate audio using Chatterbox
             import tempfile
             import pygame
@@ -1125,6 +1163,18 @@ class ChatterboxTTS(_QueuedSpeech):
             exact_duration = wav.shape[-1] / self._model.sr
             debug_log(f"Chatterbox TTS synthesis complete: {exact_duration:.2f}s", "tts")
 
+            # Build an envelope from the actual generated TTS audio.
+            try:
+                import numpy as np
+                audio_np = wav.detach().cpu().numpy()
+                if audio_np.ndim > 1:
+                    audio_np = audio_np.mean(axis=0)
+                from jarvis.rgb.tts_audio import rms_envelope
+                audio_envelope = rms_envelope(audio_np, self._model.sr)
+            except Exception as exc:
+                audio_envelope = []
+                self._audio_error = f"Chatterbox audio envelope failed: {exc}"
+
             # Notify listener of exact duration for precise echo detection
             if request.duration_callback is not None:
                 _call_speech_callback(request.duration_callback, (exact_duration,), 'duration')
@@ -1143,6 +1193,7 @@ class ChatterboxTTS(_QueuedSpeech):
                 pygame.mixer.music.load(tmp_path)
                 if not self._begin_playback(request, exact_duration):
                     return False
+                playback_started = time.time()
                 with self._lifecycle_lock:
                     if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
                         return False
@@ -1153,9 +1204,13 @@ class ChatterboxTTS(_QueuedSpeech):
                     if self._should_interrupt.is_set() or request.abandoned:
                         pygame.mixer.music.stop()
                         break
+                    self._update_audio_from_envelope(
+                        audio_envelope, exact_duration, time.time() - playback_started
+                    )
                     pygame.time.wait(100)  # Check every 100ms
 
             finally:
+                self._publish_audio_level(0.0)
                 # Cleanup
                 pygame.mixer.quit()
                 try:
@@ -1335,7 +1390,7 @@ class PiperTTS(_QueuedSpeech):
             if self._stop.is_set() or request.abandoned:
                 return False
             self._should_interrupt.clear()
-
+        self._publish_audio_level(0.0)
 
         try:
             # Initialize on first use
@@ -1391,6 +1446,14 @@ class PiperTTS(_QueuedSpeech):
             exact_duration = len(full_audio) / self._sample_rate
             debug_log(f"Piper TTS synthesis complete: {exact_duration:.2f}s, {len(full_audio)} samples", "tts")
 
+            # Build an envelope from the actual TTS samples (not system audio).
+            try:
+                from jarvis.rgb.tts_audio import rms_envelope
+                audio_envelope = rms_envelope(full_audio, self._sample_rate)
+            except Exception as exc:
+                audio_envelope = []
+                self._audio_error = f"Piper audio envelope failed: {exc}"
+
             # Notify listener of exact duration for precise echo detection
             if request.duration_callback is not None:
                 _call_speech_callback(request.duration_callback, (exact_duration,), 'duration')
@@ -1438,6 +1501,7 @@ class PiperTTS(_QueuedSpeech):
                     )
                 if not self._begin_playback(request, exact_duration):
                     return False
+                playback_started = time.time()
                 with self._lifecycle_lock, self._audio_lock:
                     if self._stop.is_set() or request.abandoned:
                         return False
@@ -1450,6 +1514,9 @@ class PiperTTS(_QueuedSpeech):
                         with portaudio_lock:
                             stream.abort()
                         break
+                    self._update_audio_from_envelope(
+                        audio_envelope, exact_duration, time.time() - playback_started
+                    )
                     time.sleep(0.05)
             finally:
                 with self._audio_lock:
@@ -1461,6 +1528,7 @@ class PiperTTS(_QueuedSpeech):
                             stream.close()
                     except Exception as exc:
                         debug_log(f'Piper stream cleanup failed: {type(exc).__name__}', 'tts')
+                self._publish_audio_level(0.0)
 
             actual_duration = time.time() - start_time
             successful = drained.is_set() and not callback_failed.is_set()
@@ -1615,6 +1683,27 @@ class HomeAssistantTTS(_QueuedSpeech):
             dl_end = time.perf_counter()
             duration = max(1.0, len(request.text.split()) / max(1, self.rate) * 60)
 
+            # Build an envelope from the actual downloaded TTS audio.
+            audio_envelope: list[float] = []
+            try:
+                from jarvis.rgb.tts_audio import decode_mp3, rms_envelope
+                decoded = decode_mp3(temp_path)
+                if decoded is not None:
+                    audio_samples, audio_rate = decoded
+                    audio_envelope = rms_envelope(audio_samples, audio_rate)
+                    decoded_duration = len(audio_samples) / audio_rate
+                    if 0.1 <= decoded_duration <= 120.0:
+                        duration = decoded_duration
+                    else:
+                        self._audio_error = (
+                            "HA TTS decoded duration implausible; using estimate"
+                        )
+                else:
+                    self._audio_error = "HA TTS audio decode failed"
+            except Exception as exc:
+                audio_envelope = []
+                self._audio_error = f"HA TTS audio envelope failed: {exc}"
+
             if request.duration_callback:
                 request.duration_callback(duration)
 
@@ -1625,6 +1714,7 @@ class HomeAssistantTTS(_QueuedSpeech):
                 return False
 
             pb_start = time.perf_counter()
+            playback_started = time.time()
             if performance is not None:
                 performance.mark_playback_start()
             process = subprocess.Popen(
@@ -1651,7 +1741,11 @@ class HomeAssistantTTS(_QueuedSpeech):
                         process.wait(timeout=1.0)
                     except subprocess.TimeoutExpired:
                         process.kill()
+                    self._publish_audio_level(0.0)
                     return False
+                self._update_audio_from_envelope(
+                    audio_envelope, duration, time.time() - playback_started
+                )
                 time.sleep(0.05)
 
             pb_end = time.perf_counter()
@@ -1671,6 +1765,7 @@ class HomeAssistantTTS(_QueuedSpeech):
                     if self._player_process is process:
                         self._player_process = None
 
+            self._publish_audio_level(0.0)
             self._is_speaking.clear()
 
             if temp_path:

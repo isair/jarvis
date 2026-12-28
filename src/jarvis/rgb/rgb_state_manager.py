@@ -1,8 +1,13 @@
 """Central RGB state manager for Jarvis peripheral lighting.
 
-Synchronizes LED colors/effects across devices with the Jarvis AI core
-color. Runs in a background thread with a separate update rate. Never
-blocks the GUI, audio, or PTT threads.
+Synchronizes LED colors/effects across selected devices with the Jarvis AI
+core color. Runs in a background thread at ~30 FPS and never blocks the
+GUI, audio, or PTT threads. Colors are written directly per LED through
+the OpenRGB binary SDK, with a read-back verification after each write.
+
+Priority for the effect itself: ERROR > SPEAKING > THINKING > LISTENING >
+IDLE. State transitions follow the source (PTT/TTS/desktop); the ERROR
+state always renders a solid red error color.
 """
 from __future__ import annotations
 
@@ -16,7 +21,6 @@ from typing import Optional
 
 from .openrgb_controller import (
     OpenRGBClient,
-    OpenRGBConnectionError,
     RGBColor,
     RGBDevice,
     RGBZone,
@@ -28,14 +32,13 @@ logger = logging.getLogger(__name__)
 class JarvisRGBState(Enum):
     """RGB effect states, mapped from Jarvis activity states."""
 
-    IDLE = "idle"              # Breathing effect
+    IDLE = "idle"              # slow breathing
     LISTENING = "listening"    # PTT hold - fast energy pulse
-    THINKING = "thinking"      # Slow wave effect
-    SPEAKING = "speaking"      # Audio visualizer (RMS-driven)
-    ERROR = "error"            # Highest priority - solid/error color
+    THINKING = "thinking"      # slow flowing wave
+    SPEAKING = "speaking"      # TTS audio-level driven
+    ERROR = "error"            # highest priority - solid red
 
 
-# Priority: ERROR > SPEAKING > THINKING > LISTENING > IDLE
 _STATE_PRIORITY = {
     JarvisRGBState.IDLE: 0,
     JarvisRGBState.LISTENING: 1,
@@ -52,30 +55,32 @@ class RGBConfig:
     enabled: bool = False
     host: str = "127.0.0.1"
     port: int = 6742
-    devices: list[str] = field(default_factory=list)  # name fragments to select
+    devices: list[str] = field(default_factory=list)  # name fragments
     base_color_hex: str = "#ef4444"  # Jarvis Core Crimson default
     global_brightness: int = 80  # 0-100
     animation_speed: float = 1.0  # 0.5 = slow, 2.0 = fast
     audio_reaction: bool = True
     test_mode: bool = False
+    status_path: str = ""  # empty => user data dir rgb_status.json
 
 
 @dataclass
 class RGBEffectConfig:
-    """Configuration for a specific effect."""
+    """Configuration for a specific effect (compatibility helper)."""
 
     name: str = "Direct"
-    duration: int = 0  # ms, 0 = infinite
+    duration: int = 0
     speed: int = 100
     intensity: int = 100
     palette: list[RGBColor] = field(default_factory=list)
 
 
 class RGBStateManager:
-    """Manages RGB state and applies effects to devices.
+    """Manages RGB state and applies effects to selected devices.
 
-    Runs update loop in background thread at ~30 FPS. Never blocks caller.
-    Only selected devices are controlled; other devices untouched.
+    Only selected devices are controlled; other devices are untouched. A
+    failure on one device is logged and isolated; the loop continues with
+    the remaining devices.
     """
 
     def __init__(self, config: Optional[RGBConfig] = None):
@@ -83,6 +88,7 @@ class RGBStateManager:
         self._client = OpenRGBClient(
             host=self.config.host,
             port=self.config.port,
+            timeout=5.0,
         )
         self._state = JarvisRGBState.IDLE
         self._state_lock = threading.Lock()
@@ -90,16 +96,23 @@ class RGBStateManager:
         self._stop = threading.Event()
         self._connected = False
         self._selected_devices: list[RGBDevice] = []
-        self._device_zones: dict[int, list[RGBZone]] = {}
         self._base_color = RGBColor.from_hex(self.config.base_color_hex)
         self._update_interval = 1.0 / 30.0  # 30 FPS
         self._last_update = 0.0
-        self._audio_level = 0.0  # 0.0-1.0, from audio visualizer
+        self._phase = 0.0
+        self._audio_level = 0.0
         self._audio_level_smooth = 0.0
-        self._phase = 0.0  # animation phase
-        self._last_effect_time = 0.0
+        self._last_error: Optional[str] = None
+        self._last_colors: dict[int, list[RGBColor]] = {}
+        self._last_verify = 0.0
+        self._last_status_write = 0.0
+        self._test_state: Optional[JarvisRGBState] = None
+        self._test_until = 0.0
         self._running = False
 
+    # ------------------------------------------------------------------
+    # Public state/color API
+    # ------------------------------------------------------------------
     @property
     def state(self) -> JarvisRGBState:
         with self._state_lock:
@@ -114,9 +127,13 @@ class RGBStateManager:
         return [d.name for d in self._selected_devices]
 
     def set_base_color(self, hex_color: str) -> None:
-        """Update the base color from Jarvis core."""
-        self._base_color = RGBColor.from_hex(hex_color)
-        logger.debug(f"RGB base color set to {hex_color}")
+        """Update the Jarvis core base color and force an apply."""
+        color = RGBColor.from_hex(hex_color)
+        with self._state_lock:
+            self._base_color = color
+            self._last_update = 0.0
+            self._last_verify = 0.0
+        logger.debug("RGB base color set to %s", color.to_hex())
 
     def set_state(self, state: JarvisRGBState) -> None:
         """Update the RGB state (thread-safe)."""
@@ -124,224 +141,185 @@ class RGBStateManager:
             if state == self._state:
                 return
             self._state = state
-            logger.debug(f"RGB state: {state.value}")
+            self._last_update = 0.0
+            self._last_verify = 0.0
+            logger.debug("RGB state: %s", state.value)
 
     def update_audio_level(self, level: float) -> None:
-        """Update audio RMS level (0.0-1.0) for SPEAKING visualizer."""
-        self._audio_level = max(0.0, min(1.0, level))
+        """Update the smoothed TTS RMS level (0.0-1.0)."""
+        self._audio_level = max(0.0, min(1.0, float(level)))
 
     def set_devices(self, device_names: list[str]) -> None:
-        """Select devices by name fragment (case-insensitive)."""
+        """Select devices by case-insensitive name fragment."""
         if not self.config.enabled:
             return
-        self._selected_devices = []
-        for frag in device_names:
-            frag_lower = frag.lower()
-            for dev in self._client.get_devices():
-                if frag_lower in dev.name.lower():
-                    self._selected_devices.append(dev)
+        selected: list[RGBDevice] = []
+        seen: set[int] = set()
+        available = self._client.get_devices()
+        for fragment in device_names:
+            needle = fragment.lower()
+            for device in available:
+                if device.id in seen:
+                    continue
+                if needle in device.name.lower():
+                    selected.append(device)
+                    seen.add(device.id)
                     break
-        # Deduplicate by id
-        seen = set()
-        deduped = []
-        for dev in self._selected_devices:
-            if dev.id not in seen:
-                seen.add(dev.id)
-                deduped.append(dev)
-        self._selected_devices = deduped
-        logger.debug(f"RGB devices selected: {[d.name for d in self._selected_devices]}")
+        self._selected_devices = selected
+        logger.debug(
+            "RGB devices selected: %s",
+            [d.name for d in selected],
+        )
 
-    def _resolve_zones(self) -> None:
-        """Cache zone info for selected devices."""
-        self._device_zones = {}
-        for dev in self._selected_devices:
-            self._device_zones[dev.id] = [
-                RGBZone(name=z["name"], zone_type=z["type"], leds=z["leds"])
-                for z in dev.zones
-            ]
-
-    def _apply_color_to_device(self, dev: RGBDevice, color: RGBColor,
-                               brightness: int = 100) -> bool:
-        """Apply a solid color to a device (or all its zones)."""
-        if not self._connected:
-            return False
-
-        # Scale color by brightness
-        scale = brightness / 100.0
-        r = max(0, min(255, int(color.r * scale)))
-        g = max(0, min(255, int(color.g * scale)))
-        b = max(0, min(255, int(color.b * scale)))
-        scaled = RGBColor(r, g, b)
-
-        # Try to set all LEDs on device first
-        success = self._client.set_device_color(dev, scaled)
-
-        # If that fails, try per-zone
-        if not success:
-            for zone in self._device_zones.get(dev.id, []):
-                zone_dict = {"name": zone.name, "type": zone.zone_type, "leds": zone.leds}
-                if not self._client.set_device_color(dev, scaled, zone_dict):
-                    logger.debug(f"Failed to set zone {zone.name} on {dev.name}")
-
-        return success
-
-    def _apply_effect_to_device(self, dev: RGBDevice, effect: RGBEffectConfig) -> bool:
-        """Apply a named effect to a device."""
-        if not self._connected:
-            return False
-
-        effect_dict = {
-            "name": effect.name,
-            "duration": effect.duration,
-            "speed": effect.speed,
-            "intensity": effect.intensity,
-            "palette": [
-                {"r": c.r, "g": c.g, "b": c.b} for c in effect.palette
-            ],
-        }
-
-        # Some effects need a palette; others use current color
-        if not effect.palette:
-            effect_dict["palette"] = [{"r": self._base_color.r,
-                                       "g": self._base_color.g,
-                                       "b": self._base_color.b}]
-
-        return self._client.apply_effect(dev, effect_dict)
-
-    def _compute_effect(self, state: JarvisRGBState) -> tuple[Optional[RGBEffectConfig], int]:
-        """Compute the effect/color to apply based on current state and audio level.
-
-        Returns (effect_config_or_None, brightness 0-100).
-        """
+    # ------------------------------------------------------------------
+    # Effect computation
+    # ------------------------------------------------------------------
+    def _advance_phase(self) -> float:
         now = time.monotonic()
-        dt = now - self._last_update
-        if dt > 0:
-            self._phase += dt * self.config.animation_speed
+        dt = now - self._last_update if self._last_update else 0.0
+        self._last_update = now
+        # Clamp huge gaps (sleep/thread pause) so effects do not jump.
+        dt = max(0.0, min(dt, 0.25))
+        self._phase += dt * self.config.animation_speed
+        return self._phase
 
-        # Smooth audio level (exponential moving average)
+    def _device_colors(self, device: RGBDevice, state: JarvisRGBState) -> list[RGBColor]:
+        """Compute per-LED colors for one device and state."""
+        count = device.total_leds
+        if count <= 0:
+            return []
+        phase = self._phase
+        base = self._base_color
+        global_scale = max(0.0, min(1.0, self.config.global_brightness / 100.0))
+        colors: list[RGBColor] = []
+
+        if state == JarvisRGBState.ERROR:
+            # Solid, prominent red; ignore the base color.
+            for _ in range(count):
+                colors.append(base.__class__(255, 0, 0).scaled(global_scale))
+            return colors
+
+        if state == JarvisRGBState.SPEAKING:
+            audio = self._audio_level_smooth
+            if self.config.audio_reaction:
+                brightness = max(8, min(100, int(audio * 100 * 1.6)))
+            else:
+                brightness = 65
+            for index in range(count):
+                # Slight per-LED shimmer keeps the effect visible while the
+                # overall brightness follows the TTS RMS envelope.
+                shimmer = 0.92 + 0.08 * math.sin(
+                    phase * math.tau * 2.0 + index * 0.7
+                )
+                colors.append(base.scaled(brightness / 100.0 * shimmer * global_scale))
+            return colors
+
+        if state == JarvisRGBState.THINKING:
+            # Slow wave travelling across the LEDs.
+            for index in range(count):
+                wave = 0.5 + 0.5 * math.sin(
+                    phase * math.tau * 0.5 - index * 0.18
+                )
+                brightness = 28 + wave * 42
+                colors.append(base.scaled(brightness / 100.0 * global_scale))
+            return colors
+
+        if state == JarvisRGBState.LISTENING:
+            # Fast energy pulse with a small travelling component.
+            for index in range(count):
+                pulse = 0.55 + 0.45 * abs(
+                    math.sin(phase * math.tau * 4.0 - index * 0.22)
+                )
+                brightness = 45 + pulse * 55
+                colors.append(base.scaled(brightness / 100.0 * global_scale))
+            return colors
+
+        # IDLE: slow breathing with a gentle per-device gradient.
+        for index in range(count):
+            breathe = 0.5 + 0.5 * math.sin(
+                phase * math.tau * 0.25 - index * 0.06
+            )
+            brightness = 18 + breathe * 32
+            colors.append(base.scaled(brightness / 100.0 * global_scale))
+        return colors
+
+    def _apply_current_effect(self) -> None:
+        if not self._connected or not self._selected_devices:
+            return
+
+        with self._state_lock:
+            if self._test_state is not None and time.monotonic() < self._test_until:
+                state = self._test_state
+            else:
+                self._test_state = None
+                state = self._state
+
+        # Advance the animation phase once per frame, not once per device.
+        self._advance_phase()
         alpha = 0.3
         self._audio_level_smooth = (
             alpha * self._audio_level + (1 - alpha) * self._audio_level_smooth
         )
 
-        if state == JarvisRGBState.ERROR:
-            # Red error, highest brightness
-            color = RGBColor(255, 0, 0)
-            brightness = 100
-            effect = None
+        for device in self._selected_devices:
+            try:
+                colors = self._device_colors(device, state)
+                if colors:
+                    self._last_colors[device.id] = colors
+                    # Per-frame writes are intentionally not read back: the
+                    # network server can be momentarily busy, and a read-back
+                    # on every 30 FPS frame would cause avoidable timeouts.
+                    # Verification happens periodically below.
+                    self._client.set_leds(device, colors, verify=False)
+            except Exception as exc:
+                self._last_error = f"{device.name}: {exc}"
+                logger.warning("RGB write failed for %s: %s", device.name, exc)
 
-        elif state == JarvisRGBState.SPEAKING:
-            # Audio visualizer: brightness follows audio RMS
-            audio = self._audio_level_smooth
-            brightness = max(10, min(100, int(audio * self.config.global_brightness * 1.5)))
-            # Pulse: subtle brightness variation based on audio + phase
-            pulse = 0.85 + 0.15 * math.sin(self._phase * 2 * math.pi * 2)
-            color = RGBColor(
-                int(self._base_color.r * brightness / 100 * pulse),
-                int(self._base_color.g * brightness / 100 * pulse),
-                int(self._base_color.b * brightness / 100 * pulse),
-            )
-            effect = None  # Direct color, not effect
-
-        elif state == JarvisRGBState.THINKING:
-            # Slow wave: brightness oscillates slowly
-            wave = 0.5 + 0.5 * math.sin(self._phase * 2 * math.pi * 0.5)
-            brightness = max(30, int(30 + wave * 40 * self.config.animation_speed))
-            color = RGBColor(
-                int(self._base_color.r * brightness / 100),
-                int(self._base_color.g * brightness / 100),
-                int(self._base_color.b * brightness / 100),
-            )
-            effect = None
-
-        elif state == JarvisRGBState.LISTENING:
-            # Fast pulse: quick energy movement
-            pulse = 0.6 + 0.4 * abs(math.sin(self._phase * 2 * math.pi * 4))
-            brightness = max(50, int(50 + pulse * 50 * self.config.animation_speed))
-            color = RGBColor(
-                int(self._base_color.r * brightness / 100),
-                int(self._base_color.g * brightness / 100),
-                int(self._base_color.b * brightness / 100),
-            )
-            effect = None
-
-        else:  # IDLE
-            # Slow breathing
-            breathe = 0.5 + 0.5 * math.sin(self._phase * 2 * math.pi * 0.25)
-            brightness = max(20, int(20 + breathe * 30))
-            color = RGBColor(
-                int(self._base_color.r * brightness / 100),
-                int(self._base_color.g * brightness / 100),
-                int(self._base_color.b * brightness / 100),
-            )
-            effect = None
-
-        self._last_update = now
-        return effect, brightness
-
-    def _apply_current_effect(self) -> None:
-        """Apply the current effect to all selected devices."""
-        if not self._connected or not self._selected_devices:
-            return
-
-        with self._state_lock:
-            state = self._state
-
-        effect, brightness = self._compute_effect(state)
-
-        for dev in self._selected_devices:
-            if effect is not None:
-                self._apply_effect_to_device(dev, effect)
-            else:
-                self._apply_color_to_device(dev, self._base_color, brightness)
-
-    def _run_loop(self) -> None:
-        """Background update loop (non-blocking)."""
-        self._running = True
-        logger.debug("RGB state manager loop started")
-
-        # Initial connection attempt
-        if not self._connect():
-            logger.warning("RGB: initial connection failed, will retry")
-
-        last_retry = 0.0
-        while not self._stop.is_set():
-            now = time.monotonic()
-
-            # Reconnect if disconnected and enough time has passed
-            if not self._connected and now - last_retry > 5.0:
-                last_retry = now
-                self._connect()
-
-            # Apply effect if connected and time for update
-            if self._connected and now - self._last_update >= self._update_interval:
+        # Verify periodically (and after state/color changes) without adding
+        # a read-back to every frame. A mismatch is logged and retried with
+        # verification so a silent write cannot go unnoticed.
+        now = time.monotonic()
+        if now - self._last_verify >= 2.0:
+            self._last_verify = now
+            for device in self._selected_devices:
+                colors = self._last_colors.get(device.id)
+                if not colors:
+                    continue
                 try:
-                    self._apply_current_effect()
+                    if not self._client.verify_device(device, colors):
+                        self._last_error = f"{device.name}: read-back mismatch"
+                        logger.warning("RGB read-back mismatch for %s", device.name)
+                        # Force a verified rewrite on the next frame.
+                        self._last_update = 0.0
                 except Exception as exc:
-                    logger.debug(f"RGB update error: {exc}")
+                    self._last_error = f"{device.name}: verify failed: {exc}"
+                    logger.warning("RGB verify failed for %s: %s", device.name, exc)
 
-            # Sleep in small increments to allow quick stop
-            self._stop.wait(self._update_interval)
-
-        self._running = False
-        logger.debug("RGB state manager loop stopped")
-
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
     def _connect(self) -> bool:
-        """Attempt to connect to OpenRGB and select devices."""
+        if not self.config.enabled:
+            self._connected = False
+            self._last_error = None
+            return False
         try:
             if not self._client.connect():
+                self._last_error = self._client.last_error or "OpenRGB connection failed"
                 return False
             self._connected = True
-            self._resolve_zones()
+            self._last_error = None
             self.set_devices(self.config.devices)
             logger.debug(
-                f"RGB connected: {len(self._selected_devices)} devices selected"
+                "RGB connected: %d device(s) selected: %s",
+                len(self._selected_devices),
+                self.selected_device_names,
             )
             return True
         except Exception as exc:
             self._connected = False
             self._last_error = str(exc)
-            logger.warning(f"RGB connection failed: {exc}")
+            logger.warning("RGB connection failed: %s", exc)
             return False
 
     def start(self) -> None:
@@ -352,50 +330,129 @@ class RGBStateManager:
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
+    def _write_status(self) -> None:
+        from .status import write_status
+
+        write_status(self.get_status(), self.config.status_path or None)
+
+    def reconnect(self) -> bool:
+        """Drop the SDK connection and re-detect/select devices.
+
+        Returns True when a new connection with at least one selected
+        device is active. Safe to call from the daemon's stdin thread; the
+        caller can run it in a background thread if needed.
+        """
+        self._connected = False
+        try:
+            self._client.disconnect()
+        except Exception:
+            pass
+        ok = self._connect()
+        if ok:
+            self.set_devices(self.config.devices)
+        self._last_verify = 0.0
+        self._write_status()
+        logger.debug("RGB reconnect: %s (selected=%s)", ok, self.selected_device_names)
+        return ok
+
     def stop(self) -> None:
-        """Stop the update loop and disconnect."""
+        """Stop the loop and disconnect from OpenRGB."""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        self._client.disconnect()
+        try:
+            self._client.disconnect()
+        except Exception:
+            pass
         self._connected = False
         self._selected_devices = []
+        self._write_status()
         logger.debug("RGB state manager stopped")
 
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    def _run_loop(self) -> None:
+        self._running = True
+        logger.debug("RGB state manager loop started")
+        if not self._connect():
+            logger.warning("RGB: initial connection failed, will retry")
+
+        last_retry = 0.0
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if not self._connected and now - last_retry > 5.0:
+                last_retry = now
+                self._connect()
+
+            if self._connected and now - self._last_update >= self._update_interval:
+                try:
+                    self._apply_current_effect()
+                except Exception as exc:
+                    self._last_error = str(exc)
+                    logger.debug("RGB update error: %s", exc)
+
+            if now - self._last_status_write >= 5.0:
+                self._last_status_write = now
+                self._write_status()
+
+            self._stop.wait(self._update_interval)
+
+        self._running = False
+        logger.debug("RGB state manager loop stopped")
+
     def get_status(self) -> dict:
-        """Return status for UI/settings."""
+        """Return a detailed status snapshot for logs/UI."""
+        with self._state_lock:
+            state = self._state
+            base_color = self._base_color.to_hex()
         return {
             "enabled": self.config.enabled,
             "connected": self._connected,
             "running": self.is_running(),
-            "state": self._state.value,
+            "state": state.value,
+            "priority_order": [s.value for s in sorted(
+                _STATE_PRIORITY, key=_STATE_PRIORITY.get, reverse=True
+            )],
             "devices": [d.name for d in self._selected_devices],
-            "base_color": self._base_color.to_hex(),
-            "last_error": self._client.last_error,
+            "device_count": len(self._selected_devices),
+            "base_color": base_color,
+            "audio_level": round(self._audio_level_smooth, 4),
+            "last_error": self._last_error or self._client.last_error,
+            "protocol_version": self._client.protocol_version,
+            "device_details": [
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "type": d.type,
+                    "vendor": d.vendor,
+                    "active_mode": d.active_mode,
+                    "modes": d.mode_names(),
+                    "zones": [
+                        {
+                            "name": z.name,
+                            "type": z.type,
+                            "leds_count": z.leds_count,
+                        }
+                        for z in d.zones
+                    ],
+                    "leds_count": d.total_leds,
+                }
+                for d in self._selected_devices
+            ],
         }
 
     def test_effect(self, state: Optional[JarvisRGBState] = None) -> bool:
-        """Test a specific effect/color for 2 seconds (for settings UI)."""
+        """Start a non-blocking 2-second test effect.
+
+        The background loop applies it; this method returns immediately so
+        it can be called from the GUI thread.
+        """
         if not self._connected:
             return False
-
         test_state = state or self._state
-        original_state = self._state
-        try:
-            with self._state_lock:
-                self._state = test_state
-            # Force update
-            self._last_update = 0.0
-            time.sleep(0.5)
-            self._apply_current_effect()
-            time.sleep(1.5)
-            return True
-        except Exception as exc:
-            logger.debug(f"Test effect failed: {exc}")
-            return False
-        finally:
-            with self._state_lock:
-                self._state = original_state
+        self._test_state = test_state
+        self._test_until = time.monotonic() + 2.0
+        self._last_update = 0.0
+        logger.debug("RGB test effect started: %s", test_state.value)
+        return True

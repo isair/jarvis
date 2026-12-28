@@ -491,6 +491,9 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("rgb_test_mode", "Test Mode",
       "Run a 2-second test effect when enabled",
       "features", "bool")
+    f("rgb_status", "OpenRGB Status",
+      "Live connection, device and error status",
+      "features", "status")
 
     return fields
 
@@ -529,12 +532,13 @@ def get_input_devices() -> List[tuple[str, str]]:
 class SettingsWindow(QDialog):
     """Auto-generated settings UI driven by config field metadata."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, rgb_actions: Optional[dict] = None):
         super().__init__(parent)
         self.setWindowTitle("⚙️ Jarvis Settings")
         self.setMinimumSize(780, 560)
         self.resize(840, 620)
         self._widgets: Dict[str, Any] = {}  # key -> widget
+        self._rgb_actions = rgb_actions or {}  # key -> widget
         self._config_path = get_config_path()
         self._current_config = _load_json(self._config_path)
         self._defaults = get_default_config()
@@ -718,6 +722,49 @@ class SettingsWindow(QDialog):
                 w.setPlaceholderText("Leave empty for none")
             w.setToolTip(fm.description)
             return w
+
+        if fm.field_type == "status":
+            container = QWidget()
+            layout = QVBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            label = QLabel("Status wird geladen …")
+            label.setWordWrap(True)
+            layout.addWidget(label)
+
+            actions = self._rgb_actions or {}
+            if actions.get("test_color") or actions.get("reconnect"):
+                row = QHBoxLayout()
+                if actions.get("test_color"):
+                    combo = QComboBox()
+                    for text, hex_color in (
+                        ("Orange", "#ffa500"),
+                        ("Rot", "#ff0000"),
+                        ("Cyan", "#00ffff"),
+                        ("Blau", "#0000ff"),
+                    ):
+                        combo.addItem(text, hex_color)
+                    btn = QPushButton("Testfarbe")
+                    btn.clicked.connect(
+                        lambda: actions["test_color"](combo.currentData())
+                    )
+                    row.addWidget(combo)
+                    row.addWidget(btn)
+                if actions.get("reconnect"):
+                    btn = QPushButton("Neu verbinden")
+                    btn.clicked.connect(actions["reconnect"])
+                    row.addWidget(btn)
+                layout.addLayout(row)
+
+            def _refresh_status() -> None:
+                from jarvis.rgb.status import format_status, read_status
+
+                label.setText(format_status(read_status()))
+
+            timer = QTimer(container)
+            timer.timeout.connect(_refresh_status)
+            timer.start(2000)
+            _refresh_status()
+            return container
 
         # Default: string field
         w = QLineEdit()
@@ -1264,6 +1311,9 @@ class SettingsWindow(QDialog):
             if fm.category == "voice_control":
                 # Handled by the custom voice control page below.
                 continue
+            if fm.field_type == "status":
+                # Live display only, never a persisted config key.
+                continue
             val = self._get_value(fm)
             default_val = self._defaults.get(fm.key)
 
@@ -1337,6 +1387,8 @@ class SettingsWindow(QDialog):
 
         # Refresh all widgets
         for fm in FIELD_METADATA:
+            if fm.field_type == "status":
+                continue
             self._set_widget_value(fm, self._defaults.get(fm.key))
 
         # Clear MCP configs
@@ -1347,6 +1399,8 @@ class SettingsWindow(QDialog):
 
     def _set_widget_value(self, fm: FieldMeta, value: Any) -> None:
         """Set a widget's value from a config value."""
+        if fm.field_type == "status":
+            return
         w = self._widgets.get(fm.key)
         if w is None:
             return

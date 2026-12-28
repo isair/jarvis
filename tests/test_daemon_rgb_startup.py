@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import sys
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -197,3 +198,65 @@ class TestDaemonRGBStartup:
         assert tts_cb_pos >= 0, "TTS audio integration block not found"
         assert rgb_init_pos < tts_cb_pos, \
             "RGB init must happen before TTS audio callbacks"
+
+    def test_rgb_test_color_and_reconnect_handlers(self, monkeypatch):
+        """Desktop-app RGB test color/reconnect commands reach the manager."""
+        manager = MagicMock()
+        manager.get_status.return_value = {
+            "connected": True, "devices": ["HyperX Keyboard"],
+        }
+        monkeypatch.setattr(daemon_module, "_global_rgb_manager", manager)
+
+        assert daemon_module.handle_rgb_test_color_stdin_line(
+            "__RGB_TEST_COLOR__:#ff0000"
+        ) is True
+        manager.set_base_color.assert_called_once_with("#ff0000")
+
+        assert daemon_module.handle_rgb_reconnect_stdin_line("__RGB_RECONNECT__") is True
+        deadline = time.monotonic() + 2.0
+        while not manager.reconnect.called and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert manager.reconnect.called
+
+    def test_rgb_actions_when_disabled(self, monkeypatch):
+        """Commands with RGB disabled return a clear failure, not a crash."""
+        monkeypatch.setattr(daemon_module, "_global_rgb_manager", None)
+        assert daemon_module.handle_rgb_test_color_stdin_line(
+            "__RGB_TEST_COLOR__:#ff0000"
+        ) is True
+        assert daemon_module.handle_rgb_reconnect_stdin_line("__RGB_RECONNECT__") is True
+
+    def test_settings_has_rgb_status_field(self):
+        from desktop_app.settings_window import FIELD_METADATA
+
+        field = next(fm for fm in FIELD_METADATA if fm.key == "rgb_status")
+        assert field.field_type == "status"
+        assert field.category == "features"
+
+    def test_settings_status_widget_actions(self, qapp, tmp_path, monkeypatch):
+        import desktop_app.settings_window as settings_window
+        from PyQt6.QtWidgets import QComboBox, QPushButton
+
+        monkeypatch.setattr(
+            settings_window, "get_config_path", lambda: tmp_path / "config.json"
+        )
+        calls = []
+        window = settings_window.SettingsWindow(rgb_actions={
+            "test_color": lambda color: calls.append(("color", color)),
+            "reconnect": lambda: calls.append(("reconnect",)),
+        })
+        try:
+            container = window._widgets["rgb_status"]
+            buttons = container.findChildren(QPushButton)
+            test_button = next(b for b in buttons if b.text() == "Testfarbe")
+            reconnect_button = next(
+                b for b in buttons if b.text() == "Neu verbinden"
+            )
+            combo = container.findChildren(QComboBox)[0]
+            test_button.click()
+            assert ("color", "#ffa500") in calls
+            reconnect_button.click()
+            assert ("reconnect",) in calls
+            assert combo.count() >= 4
+        finally:
+            window.close()

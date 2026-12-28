@@ -68,6 +68,7 @@ _global_task_manager = None
 # OpenRGB RGB integration (Phase 31)
 _global_rgb_manager: Optional[object] = None
 _rgb_audio_visualizer: Optional[object] = None
+_pending_rgb_color: Optional[str] = None
 # Config + DB booted by main(). Shared by the voice listener and the text-chat
 # submission path so voice and text are one conversation against one store.
 _global_cfg = None
@@ -745,6 +746,118 @@ def _log_ptt_init_state(stage: str) -> None:
     )
 
 
+RGB_COLOR_IPC_PREFIX = "__RGB_COLOR__:"
+RGB_STATUS_IPC_PREFIX = "__RGB_STATUS__:"
+
+
+def handle_rgb_color_stdin_line(line: str) -> bool:
+    """Apply a core-theme color sent by the desktop app (subprocess mode)."""
+    if not line.startswith(RGB_COLOR_IPC_PREFIX):
+        return False
+    color = line[len(RGB_COLOR_IPC_PREFIX):].strip()
+    global _pending_rgb_color
+    if _global_rgb_manager is None:
+        # The desktop may change the theme before RGB initialization; keep
+        # the latest color and apply it once the manager exists.
+        _pending_rgb_color = color
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": true, \"pending\": true, \"base_color\": \"{color}\"}}", flush=True)
+        return True
+    try:
+        _global_rgb_manager.set_base_color(color)
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": true, \"base_color\": \"{color}\"}}", flush=True)
+    except Exception as exc:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": false, \"error\": \"{exc}\"}}", flush=True)
+    return True
+
+
+def handle_rgb_status_stdin_line(line: str) -> bool:
+    """Return the RGB manager status as JSON on stdin."""
+    if line != "__RGB_STATUS__":
+        return False
+    if _global_rgb_manager is None:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"enabled\": false, \"connected\": false}}", flush=True)
+        return True
+    try:
+        import json
+        print(f"{RGB_STATUS_IPC_PREFIX}{json.dumps(_global_rgb_manager.get_status())}", flush=True)
+    except Exception as exc:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"error\": \"{exc}\"}}", flush=True)
+    return True
+
+
+RGB_TEST_COLOR_IPC_PREFIX = "__RGB_TEST_COLOR__:"
+RGB_RECONNECT_IPC_PREFIX = "__RGB_RECONNECT__"
+
+
+def handle_rgb_test_color_stdin_line(line: str) -> bool:
+    """Apply a test/core color sent by the desktop app."""
+    if not line.startswith(RGB_TEST_COLOR_IPC_PREFIX):
+        return False
+    color = line[len(RGB_TEST_COLOR_IPC_PREFIX):].strip()
+    if _global_rgb_manager is None:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": false, \"error\": \"RGB disabled\"}}", flush=True)
+        return True
+    try:
+        _global_rgb_manager.set_base_color(color)
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": true, \"base_color\": \"{color}\"}}", flush=True)
+    except Exception as exc:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": false, \"error\": \"{exc}\"}}", flush=True)
+    return True
+
+
+def handle_rgb_reconnect_stdin_line(line: str) -> bool:
+    """Request a non-blocking RGB reconnect from the desktop app."""
+    if line != RGB_RECONNECT_IPC_PREFIX:
+        return False
+    if _global_rgb_manager is None:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": false, \"error\": \"RGB disabled\"}}", flush=True)
+        return True
+
+    def _reconnect():
+        try:
+            ok = _global_rgb_manager.reconnect()
+            import json
+            status = _global_rgb_manager.get_status()
+            print(f"{RGB_STATUS_IPC_PREFIX}" + json.dumps({"ok": ok, **status}), flush=True)
+        except Exception as exc:
+            print(f"{RGB_STATUS_IPC_PREFIX}"
+                  f"{{\"ok\": false, \"error\": \"{exc}\"}}", flush=True)
+
+    threading.Thread(target=_reconnect, daemon=True).start()
+    return True
+
+
+def _write_rgb_disabled_status(error: str | None = None) -> None:
+    """Write a disabled/error status so the GUI never shows stale data."""
+    try:
+        from jarvis.rgb.status import write_status
+
+        write_status({
+            "enabled": False,
+            "connected": False,
+            "running": False,
+            "state": "idle",
+            "devices": [],
+            "device_count": 0,
+            "base_color": "",
+            "audio_level": 0.0,
+            "last_error": error or "RGB disabled",
+            "protocol_version": 0,
+            "device_details": [],
+        })
+    except Exception:
+        pass
+
+
 def _on_rgb_ptt_state(state_value: str) -> None:
     """PTT state callback -> update OpenRGB state manager."""
     if _global_rgb_manager is None:
@@ -1253,6 +1366,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
     global _global_voice_listener
     global _global_rgb_manager
     global _rgb_audio_visualizer
+    global _pending_rgb_color
 
     # The lock prevents contenders from resetting a stopping runtime.
     _global_stop_requested = False
@@ -1455,6 +1569,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
     _global_rgb_manager = None
     _rgb_audio_visualizer = None
     try:
+        from jarvis.core_themes import core_hex, resolve_core_theme
         from jarvis.rgb import (
             JarvisRGBState,
             RGBAudioVisualizer,
@@ -1464,13 +1579,26 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
         rgb_enabled = bool(getattr(cfg, "rgb_enabled", False))
         if rgb_enabled:
+            # Default to the two target devices when no fragments are set.
+            # The GUI/advanced config can override this with name fragments.
+            device_fragments = list(getattr(cfg, "rgb_devices", []) or [])
+            if not device_fragments:
+                device_fragments = ["HyperX", "ROCCAT"]
+
+            theme_name = resolve_core_theme(
+                getattr(cfg, "ui_core_theme", None)
+                or getattr(cfg, "core_theme", None)
+                or getattr(cfg, "ai_core_theme", None)
+            )
+            base_color = core_hex(theme_name)
+
             _global_rgb_manager = RGBStateManager(
                 RGBConfig(
                     enabled=True,
                     host=getattr(cfg, "rgb_host", "127.0.0.1"),
                     port=int(getattr(cfg, "rgb_port", 6742)),
-                    devices=list(getattr(cfg, "rgb_devices", []) or []),
-                    base_color_hex=getattr(cfg, "rgb_base_color", "#ef4444"),
+                    devices=device_fragments,
+                    base_color_hex=base_color,
                     global_brightness=int(getattr(cfg, "rgb_brightness", 80)),
                     animation_speed=float(getattr(cfg, "rgb_animation_speed", 1.0)),
                     audio_reaction=bool(getattr(cfg, "rgb_audio_reaction", True)),
@@ -1478,17 +1606,39 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 )
             )
             _global_rgb_manager.start()
-            _rgb_audio_visualizer = RGBAudioVisualizer(_global_rgb_manager)
+
+            # Apply a theme color that arrived before RGB initialization.
+            if _pending_rgb_color:
+                try:
+                    _global_rgb_manager.set_base_color(_pending_rgb_color)
+                except Exception:
+                    pass
+                _pending_rgb_color = None
+
+            # Feed the visualizer from the actual TTS engine level. No
+            # desktop audio monitor and no synthetic fallback.
+            def _tts_audio_level():
+                engine = _global_tts_engine
+                if engine is None or not hasattr(engine, "get_audio_level"):
+                    return 0.0
+                return float(engine.get_audio_level() or 0.0)
+
+            _rgb_audio_visualizer = RGBAudioVisualizer(
+                _global_rgb_manager,
+                audio_provider=_tts_audio_level,
+            )
             _rgb_audio_visualizer.start()
-            print("🎨 OpenRGB RGB integration started", flush=True)
+            print(f"🎨 OpenRGB RGB integration started (theme {theme_name}, base {base_color})", flush=True)
             debug_log("OpenRGB RGB integration started", "rgb")
         else:
             _global_rgb_manager = None
             _rgb_audio_visualizer = None
+            _write_rgb_disabled_status("RGB disabled")
             debug_log("OpenRGB RGB integration disabled", "rgb")
     except Exception as exc:
         _global_rgb_manager = None
         _rgb_audio_visualizer = None
+        _write_rgb_disabled_status(f"RGB init failed: {exc}")
         print(f"  ⚠️ OpenRGB RGB unavailable: {type(exc).__name__}: {exc}", flush=True)
         debug_log(f"OpenRGB RGB init failed: {exc}", "rgb")
 
@@ -1511,6 +1661,14 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 tts.set_playback_callbacks(_on_speech_start, _on_speech_end)
         except Exception as exc:
             debug_log(f"RGB TTS audio callback setup failed: {exc}", "rgb")
+
+    if getattr(cfg, "rgb_test_mode", False) and _global_rgb_manager is not None:
+        def _run_rgb_self_test():
+            time.sleep(2.0)
+            if _global_rgb_manager is not None:
+                _global_rgb_manager.test_effect(JarvisRGBState.LISTENING)
+
+        threading.Thread(target=_run_rgb_self_test, daemon=True).start()
 
     # Initialize voice listening (only if dependencies available)
     print("🎤 Preparing speech recognition in the background...", flush=True)
@@ -1706,6 +1864,14 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 if handle_ptt_confirm_stdin_line(stripped):
                     continue
                 if handle_ptt_mode_stdin_line(stripped):
+                    continue
+                if handle_rgb_color_stdin_line(stripped):
+                    continue
+                if handle_rgb_status_stdin_line(stripped):
+                    continue
+                if handle_rgb_test_color_stdin_line(stripped):
+                    continue
+                if handle_rgb_reconnect_stdin_line(stripped):
                     continue
                 if handle_chat_cancel_stdin_line(stripped):
                     continue

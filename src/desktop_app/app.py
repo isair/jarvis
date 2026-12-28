@@ -2224,7 +2224,7 @@ class JarvisSystemTray:
         from desktop_app.settings_window import SettingsWindow
         from PyQt6.QtWidgets import QMessageBox
 
-        dialog = SettingsWindow()
+        dialog = SettingsWindow(rgb_actions=self._make_rgb_actions())
         result = dialog.exec()
 
         if result == QDialog.DialogCode.Accepted:
@@ -2826,13 +2826,66 @@ class JarvisSystemTray:
             debug_log(f"theme apply failed: {e}", "gui")
 
     def _on_core_theme_changed(self, core_theme: str) -> None:
-        """Re-apply the energy core theme to the dashboard."""
+        """Re-apply the energy core theme to the dashboard and RGB devices."""
         try:
             if hasattr(self, "dashboard_window"):
                 self.dashboard_window.apply_core_theme(core_theme)
         except Exception as e:
             from jarvis.debug import debug_log
             debug_log(f"core theme apply failed: {e}", "gui")
+
+        # Keep the keyboard/mouse on the actual active core color.
+        try:
+            from jarvis.core_themes import core_hex
+            color = core_hex(core_theme)
+            process = getattr(self, "daemon_process", None)
+            if process is not None and process.stdin is not None:
+                process.stdin.write(f"__RGB_COLOR__:{color}\n")
+                process.stdin.flush()
+            else:
+                from jarvis.daemon import _global_rgb_manager
+                if _global_rgb_manager is not None:
+                    _global_rgb_manager.set_base_color(color)
+        except Exception as e:
+            from jarvis.debug import debug_log
+            debug_log(f"RGB core color sync failed: {e}", "gui")
+
+    def _make_rgb_actions(self) -> dict:
+        """Return RGB test/reconnect actions for the settings dialog.
+
+        In subprocess mode the commands go to the daemon stdin; in bundled
+        mode the in-process manager is called directly.
+        """
+        process = getattr(self, "daemon_process", None)
+
+        def send(line: str) -> bool:
+            if process is not None and process.stdin is not None:
+                try:
+                    process.stdin.write(line + "\n")
+                    process.stdin.flush()
+                    return True
+                except Exception:
+                    return False
+            try:
+                from jarvis.daemon import _global_rgb_manager
+                manager = _global_rgb_manager
+                if manager is None:
+                    return False
+                if line.startswith("__RGB_TEST_COLOR__:"):
+                    manager.set_base_color(line.split(":", 1)[1])
+                    return True
+                if line == "__RGB_RECONNECT__":
+                    import threading
+                    threading.Thread(target=manager.reconnect, daemon=True).start()
+                    return True
+            except Exception:
+                return False
+            return False
+
+        return {
+            "test_color": lambda hex_color: send(f"__RGB_TEST_COLOR__:{hex_color}"),
+            "reconnect": lambda: send("__RGB_RECONNECT__"),
+        }
 
     def open_directory(self, directory_path: Path, directory_name: str) -> None:
         """Open a directory in the system file manager."""
