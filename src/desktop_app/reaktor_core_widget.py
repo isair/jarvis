@@ -121,16 +121,16 @@ class ReaktorCoreWidget(QWidget):
         """Return visual parameters for the current render style."""
         style = getattr(self, "_render_style", "reactor")
         params = {
-            "reactor": {"bg": "#06222d", "rings": 3, "particles": "orbit", "speed": 1.0, "shape": "circle"},
-            "arc": {"bg": "#031018", "rings": 4, "particles": "arc", "speed": 1.2, "shape": "circle"},
-            "plasma": {"bg": "#0a0510", "rings": 2, "particles": "cloud", "speed": 0.8, "shape": "circle"},
-            "crystal": {"bg": "#05100a", "rings": 5, "particles": "facet", "speed": 1.1, "shape": "hexagon"},
-            "crimson": {"bg": "#1a0505", "rings": 3, "particles": "dense", "speed": 1.3, "shape": "circle"},
-            "frost": {"bg": "#05101a", "rings": 6, "particles": "star", "speed": 0.9, "shape": "star"},
-            "sun": {"bg": "#1a1005", "rings": 8, "particles": "rays", "speed": 1.4, "shape": "circle"},
-            "neural": {"bg": "#050510", "rings": 3, "particles": "network", "speed": 1.0, "shape": "circle"},
-            "void": {"bg": "#020205", "rings": 2, "particles": "inward", "speed": 0.7, "shape": "circle"},
-            "lightning": {"bg": "#05051a", "rings": 4, "particles": "bolts", "speed": 1.5, "shape": "circle"},
+            "reactor": {"bg": "#06222d", "rings": 5, "particles": 24, "speed": 1.0, "shape": "circle", "inward": False, "layers": 4},
+            "arc": {"bg": "#031018", "rings": 3, "particles": 12, "speed": 1.2, "shape": "triangle", "inward": False, "layers": 3},
+            "plasma": {"bg": "#0a0510", "rings": 2, "particles": 30, "speed": 0.8, "shape": "circle", "inward": False, "layers": 5},
+            "crystal": {"bg": "#05100a", "rings": 6, "particles": 18, "speed": 1.1, "shape": "hexagon", "inward": False, "layers": 3},
+            "crimson": {"bg": "#1a0505", "rings": 4, "particles": 20, "speed": 1.3, "shape": "circle", "inward": False, "layers": 4},
+            "frost": {"bg": "#05101a", "rings": 7, "particles": 24, "speed": 0.9, "shape": "star", "inward": False, "layers": 3},
+            "sun": {"bg": "#1a1005", "rings": 8, "particles": 32, "speed": 1.4, "shape": "circle", "inward": False, "layers": 5},
+            "neural": {"bg": "#050510", "rings": 3, "particles": 12, "speed": 1.0, "shape": "circle", "inward": False, "layers": 3},
+            "void": {"bg": "#020205", "rings": 2, "particles": 28, "speed": 0.7, "shape": "circle", "inward": True, "layers": 4},
+            "lightning": {"bg": "#05051a", "rings": 4, "particles": 20, "speed": 1.5, "shape": "circle", "inward": False, "layers": 3},
         }
         return params.get(style, params["reactor"])
         c = QColor(self._core_color)
@@ -198,9 +198,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0.5, QColor("#030e14"))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
 
         br = R * pulse
         primary = self._core_qcolor(255)
@@ -404,9 +404,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Triangle segments
         for i in range(3):
@@ -439,9 +439,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Plasma clouds
         for i in range(5):
@@ -469,9 +469,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Electric arcs
         for i in range(6):
@@ -502,9 +502,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Hexagonal rings
         for ring in range(1, 4):
@@ -538,9 +538,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Rotating segments
         for i in range(8):
@@ -564,9 +564,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Star rays
         for i in range(12):
@@ -600,9 +600,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Radiating rays
         for i in range(16):
@@ -631,9 +631,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Distorted rings (pulled inward)
         for i in range(5):
@@ -664,9 +664,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
-        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
-        self.draw_depth_rings(painter, cx, cy, R, self._core_color, 4, self._a1)
-        self.draw_particles(painter, cx, cy, R, self._core_color, 16, 1.0, False)
+        self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
+        self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
+        self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
         # Network nodes
         nodes = []
