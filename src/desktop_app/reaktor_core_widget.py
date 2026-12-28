@@ -143,7 +143,7 @@ class ReaktorCoreWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         cx, cy = w / 2, h / 2
-        R = min(w, h) * 0.28
+        R = min(w, h) * 0.30
         st = self._state
         is_thinking = (st == JarvisState.THINKING)
         is_speaking = (st == JarvisState.SPEAKING)
@@ -177,7 +177,7 @@ class ReaktorCoreWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         cx, cy = w / 2, h / 2
-        R = min(w, h) * 0.28
+        R = min(w, h) * 0.30
         st = self._state
         is_thinking = (st == JarvisState.THINKING)
         is_speaking = (st == JarvisState.SPEAKING)
@@ -852,33 +852,33 @@ class ReaktorCoreWidget(QWidget):
         self.update()
         super().leaveEvent(event)
 
-    def draw_aura(self, painter, cx, cy, R, color_hex, layers=5):
+    def draw_aura(self, painter, cx, cy, R, color_hex, layers=7):
         """Draw a large cinematic multi-layer additive aura around the core."""
         for i in range(layers):
-            r = R * (1.8 + i * 1.0)
+            r = R * (2.0 + i * 1.2)
             glow = QRadialGradient(cx, cy, r)
             c = QColor(color_hex)
-            c.setAlpha(int((0.20 - i * 0.03) * 255))
+            c.setAlpha(int((0.18 - i * 0.025) * 255))
             glow.setColorAt(0, c)
             c2 = QColor(color_hex)
             c2.setAlpha(0)
-            glow.setColorAt(0.6, c2)
+            glow.setColorAt(0.5, c2)
             glow.setColorAt(1, c2)
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             painter.setBrush(glow)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(cx, cy), r, r)
         # Inner bright core glow
-        inner_glow = QRadialGradient(cx, cy, R * 1.2)
+        inner_glow = QRadialGradient(cx, cy, R * 1.5)
         c = QColor(color_hex)
-        c.setAlpha(180)
+        c.setAlpha(200)
         inner_glow.setColorAt(0, c)
         c2 = QColor(color_hex)
         c2.setAlpha(0)
-        inner_glow.setColorAt(0.5, c2)
+        inner_glow.setColorAt(0.4, c2)
         inner_glow.setColorAt(1, c2)
         painter.setBrush(inner_glow)
-        painter.drawEllipse(QPointF(cx, cy), R * 1.2, R * 1.2)
+        painter.drawEllipse(QPointF(cx, cy), R * 1.5, R * 1.5)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
     def draw_depth_rings(self, painter, cx, cy, R, color_hex, count=5, rotation=0.0):
