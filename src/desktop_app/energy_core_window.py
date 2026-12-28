@@ -62,6 +62,16 @@ class EnergyCoreWindow(QWidget):
         except Exception:
             pass
 
+    def _poll_state(self):
+        try:
+            st = get_jarvis_state().state
+        except Exception:
+            return
+        self._state = st
+        self.core._state = st
+        self.state_label.setText(str(getattr(st, "value", st)).upper())
+        self.core.update()
+
     def _apply_styles(self):
         apply_theme(self, self._theme, self._accent)
         self.setStyleSheet(self.styleSheet() + "\n" + _EC_STYLESHEET)
