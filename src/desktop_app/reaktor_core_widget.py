@@ -17,7 +17,7 @@ from PyQt6.QtGui import QColor, QPen, QPainter, QRadialGradient
 from PyQt6.QtWidgets import QWidget
 
 from jarvis.activity import JarvisState, get_jarvis_state
-from jarvis.mic_level import read_mic_level
+from jarvis.core_themes import resolve_core_theme as _resolve_core_theme
 
 _UI_AUDIO_LEVEL: float = 0.0
 
@@ -32,7 +32,19 @@ def get_ui_audio_level() -> float:
     return _UI_AUDIO_LEVEL
 
 
-TAU = math.pi * 2
+# Map core theme keys to render styles
+_STYLE_MAP = {
+    "classic_amber": "reactor",
+    "arc_reactor": "arc",
+    "plasma_violet": "plasma",
+    "emerald_pulse": "crystal",
+    "crimson_core": "crimson",
+    "frost_ice": "frost",
+    "golden_sun": "sun",
+    "neon_magenta": "neural",
+    "void_purple": "void",
+    "solar_flare": "lightning",
+}
 
 
 class ReaktorCoreWidget(QWidget):
@@ -46,6 +58,8 @@ class ReaktorCoreWidget(QWidget):
                            self.sizePolicy().Policy.Expanding)
         self._core_color = core_color
         self._accent = accent or core_color
+        self._core_theme_name = _resolve_core_theme(core_theme) if core_theme else "classic_amber"
+        self._render_style = _STYLE_MAP.get(self._core_theme_name, "reactor")
         self._state = JarvisState.IDLE
         self._elapsed = 0.0
         self._last = time.monotonic()
@@ -336,4 +350,14 @@ class ReaktorCoreWidget(QWidget):
             self._accent = accent
 
     def apply_core_theme(self, core_theme):
-        pass
+        try:
+            from jarvis.core_themes import core_hex, resolve_core_theme
+            key = resolve_core_theme(core_theme)
+            self._core_theme_name = key
+            self._core_color = core_hex(key)
+            self._accent = self._core_color
+            # Determine render style from theme key
+            self._render_style = _STYLE_MAP.get(key, "reactor")
+            self.update()
+        except Exception:
+            pass
