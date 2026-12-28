@@ -671,7 +671,10 @@ class ReaktorCoreWidget(QWidget):
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(cx, cy), R * 0.3, R * 0.3)
 
-    def apply_theme(self, theme, accent):
+    def _core_qcolor(self, alpha=255):
+        c = QColor(self._core_color)
+        c.setAlpha(alpha)
+        return c
         if accent:
             self._core_color = accent
             self._accent = accent
