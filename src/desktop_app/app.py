@@ -2367,11 +2367,6 @@ class JarvisSystemTray:
         self.log_viewer.show()
         self.log_viewer.raise_()
         self.log_viewer.activateWindow()
-        self.face_window.show()
-        self.face_window.raise_()
-        if getattr(self, "dashboard_window", None) is not None:
-            self.dashboard_window.show()
-            self.dashboard_window.raise_()
         if getattr(self, "energy_core_window", None) is not None:
             self.energy_core_window.show()
             self.energy_core_window.raise_()
