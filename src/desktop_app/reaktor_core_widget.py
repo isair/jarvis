@@ -754,13 +754,22 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Distorted accretion rings
+        # Distorted accretion rings (7 layers with varying eccentricity)
         for i in range(7):
             r = R * (1.0 - i * 0.12)
             pen = QPen(primary, 1)
             painter.setPen(pen)
             painter.drawEllipse(QPointF(cx, cy), r, r * (0.8 + 0.2 * math.sin(self._elapsed + i)))
-        # Inward particles (3 layers)
+        # Gravitational distortion lines
+        for i in range(12):
+            a = self._a2 + i * TAU / 12
+            pen = QPen(primary, 0.5)
+            painter.setPen(pen)
+            r1 = R * 0.3
+            r2 = R * 1.2
+            painter.drawLine(QPointF(cx + math.cos(a) * r1, cy + math.sin(a) * r1),
+                           QPointF(cx + math.cos(a) * r2, cy + math.sin(a) * r2))
+        # Inward particles (3 layers, different speeds)
         for layer in range(3):
             for i in range(12):
                 a = self._a2 + i * TAU / 12 + layer * 0.5
@@ -775,7 +784,7 @@ class ReaktorCoreWidget(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(c)
                 painter.drawEllipse(QPointF(x, y), size, size)
-        # Dark core
+        # Dark core with intense glow
         glow = QRadialGradient(cx, cy, R * 0.4)
         gc = QColor(self._core_color); gc.setAlpha(100)
         glow.setColorAt(0, gc)
@@ -788,6 +797,11 @@ class ReaktorCoreWidget(QWidget):
         pen.setStyle(Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.drawEllipse(QPointF(cx, cy), R * 1.3, R * 1.1)
+        # Secondary distortion ring
+        pen = QPen(primary, 0.5)
+        pen.setStyle(Qt.PenStyle.DotLine)
+        painter.setPen(pen)
+        painter.drawEllipse(QPointF(cx, cy), R * 1.1, R * 0.9)
 
     def draw_neural(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         """Neural Core: network nodes, energy channels, data pulses."""
@@ -799,7 +813,7 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Network nodes (12 nodes in 2 rings)
+        # Network nodes (12 nodes in 2 rings + 4 inner)
         nodes = []
         for i in range(8):
             a = self._a1 + i * TAU / 8
@@ -809,19 +823,26 @@ class ReaktorCoreWidget(QWidget):
             a = self._a1 * 0.5 + i * TAU / 4
             r = R * 0.4
             nodes.append((cx + math.cos(a) * r, cy + math.sin(a) * r))
-        # Connections (inner and outer)
+        # Outer connections
         for i in range(8):
             for j in range(i+1, 8):
                 if (i + j) % 3 == 0:
                     pen = QPen(primary, 1)
                     painter.setPen(pen)
                     painter.drawLine(QPointF(*nodes[i]), QPointF(*nodes[j]))
+        # Inner connections
         for i in range(8, 12):
             for j in range(8):
                 if (i + j) % 4 == 0:
                     pen = QPen(primary, 0.5)
                     painter.setPen(pen)
                     painter.drawLine(QPointF(*nodes[i]), QPointF(*nodes[j]))
+        # Cross connections (inner to inner)
+        for i in range(8, 12):
+            for j in range(i+1, 12):
+                pen = QPen(primary, 0.5)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(*nodes[i]), QPointF(*nodes[j]))
         # Data pulses
         for i, (x, y) in enumerate(nodes):
             pulse_pos = (self._elapsed * 0.5 + i * 0.1) % 1.0
@@ -833,6 +854,16 @@ class ReaktorCoreWidget(QWidget):
             glow.setColorAt(1, gc2)
             painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(x, y), r * 2, r * 2)
+        # Energy flow along connections (animated dots)
+        for i in range(8):
+            if (i + (i+1)) % 3 == 0:
+                j = (i + 3) % 8
+                t = (self._elapsed * 0.8 + i * 0.2) % 1.0
+                x = nodes[i][0] * (1-t) + nodes[j][0] * t
+                y = nodes[i][1] * (1-t) + nodes[j][1] * t
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(self._core_color))
+                painter.drawEllipse(QPointF(x, y), 2, 2)
         # Central core
         glow = QRadialGradient(cx, cy, R * 0.3)
         gc = QColor(self._core_color); gc.setAlpha(255)
