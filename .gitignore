@@ -26,3 +26,14 @@ src/jarvis/_version.py
 
 # Public site build output
 _site/
+
+# Local development artifacts and backups (added Phase 61)
+*.backup
+*.before-german
+*.before-german-stt
+*.before-greeting-fastpath
+diagnostic_report.json
+MagicMock/
+.kilo2/
+scripts/benchmark_stt.py
+scripts/diagnose.py
