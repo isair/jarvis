@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 import sys
@@ -8,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from desktop_app import global_hotkey
 from desktop_app.key_names import is_valid_canonical_key
+from jarvis.config import load_settings
 
 
 def _write_script(path, body):
@@ -40,6 +42,21 @@ def test_invalid_canonical_keys_are_rejected():
     assert not is_valid_canonical_key("Key.16781571")
     assert not is_valid_canonical_key("Key.bad")
     assert not is_valid_canonical_key("Key.25")
+
+
+def test_load_settings_reads_push_to_talk_mode(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "voice_control_mode": "push_to_talk",
+        "push_to_talk_key": "Key.f9",
+        "push_to_talk_mode": "hold",
+        "push_to_talk_global_capture": True,
+    }), encoding="utf-8")
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(config_path))
+    settings = load_settings()
+    assert settings.push_to_talk_key == "Key.f9"
+    assert settings.push_to_talk_mode == "hold"
+    assert settings.push_to_talk_global_capture is True
 
 
 def test_invalid_key_does_not_start_helper(tmp_path):

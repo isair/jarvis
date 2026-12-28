@@ -218,6 +218,7 @@ class Settings:
     push_to_talk_key: str  # Canonical key name, e.g. "Key.ctrl" (left/right control)
     push_to_talk_enabled: bool
     push_to_talk_global_capture: bool  # False uses app-focused Qt fallback
+    push_to_talk_mode: str  # "auto", "hold" or "toggle"
     hot_window_enabled: bool
     hot_window_seconds: float
     low_power_mode: bool
@@ -931,6 +932,7 @@ def load_settings() -> Settings:
     elif voice_control_mode not in ("wake_word", "wakeword", "wake-word"):
         voice_control_mode = "wake_word"
     push_to_talk_key = str(merged.get("push_to_talk_key", "Key.ctrl"))
+    push_to_talk_mode = str(merged.get("push_to_talk_mode", "auto"))
     push_to_talk_enabled = bool(merged.get("push_to_talk_enabled", False))
     push_to_talk_global_capture = bool(merged.get("push_to_talk_global_capture", True))
     hot_window_enabled = bool(merged.get("hot_window_enabled", True))
@@ -1172,6 +1174,7 @@ def load_settings() -> Settings:
         push_to_talk_key=push_to_talk_key,
         push_to_talk_enabled=push_to_talk_enabled,
         push_to_talk_global_capture=push_to_talk_global_capture,
+        push_to_talk_mode=push_to_talk_mode,
         hot_window_enabled=hot_window_enabled,
         hot_window_seconds=hot_window_seconds,
 
