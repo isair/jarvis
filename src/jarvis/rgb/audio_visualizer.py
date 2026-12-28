@@ -39,6 +39,7 @@ class RGBAudioVisualizer:
         self._stop = threading.Event()
         self._running = False
         self._last_error: Optional[str] = None
+        self._last_audio_log = 0.0
 
     @property
     def level(self) -> float:
@@ -72,6 +73,12 @@ class RGBAudioVisualizer:
                             + (1 - SMOOTHING_ALPHA) * self._smoothed_level
                         )
                         self.state_manager.update_audio_level(self._smoothed_level)
+                        now_log = time.monotonic()
+                        if (self._smoothed_level > 0.005
+                                and now_log - self._last_audio_log >= 0.25):
+                            self._last_audio_log = now_log
+                            brightness = max(8, min(100, int(self._smoothed_level * 100 * 1.6)))
+                            print(f"[RGB-AUDIO] rms={self._smoothed_level:.2f} brightness={brightness} source=HomeAssistantTTS", flush=True)
                 self._stop.wait(UPDATE_INTERVAL)
         finally:
             self._running = False

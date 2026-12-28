@@ -109,6 +109,8 @@ class RGBStateManager:
         self._test_state: Optional[JarvisRGBState] = None
         self._test_until = 0.0
         self._running = False
+        self._device_log_times: dict[int, float] = {}
+        self._audio_log_time = 0.0
 
     # ------------------------------------------------------------------
     # Public state/color API
@@ -140,10 +142,12 @@ class RGBStateManager:
         with self._state_lock:
             if state == self._state:
                 return
+            previous = self._state
             self._state = state
             self._last_update = 0.0
             self._last_verify = 0.0
             logger.debug("RGB state: %s", state.value)
+        print(f"[RGB-STATE] {previous.value.upper()} -> {state.value.upper()}", flush=True)
 
     def update_audio_level(self, level: float) -> None:
         """Update the smoothed TTS RMS level (0.0-1.0)."""
@@ -215,23 +219,25 @@ class RGBStateManager:
             return colors
 
         if state == JarvisRGBState.THINKING:
-            # Slow wave travelling across the LEDs.
+            # Slow flowing wave in white (#ffffff).
+            white = RGBColor(0xFF, 0xFF, 0xFF)
             for index in range(count):
                 wave = 0.5 + 0.5 * math.sin(
                     phase * math.tau * 0.5 - index * 0.18
                 )
                 brightness = 28 + wave * 42
-                colors.append(base.scaled(brightness / 100.0 * global_scale))
+                colors.append(white.scaled(brightness / 100.0 * global_scale))
             return colors
 
         if state == JarvisRGBState.LISTENING:
-            # Fast energy pulse with a small travelling component.
+            # Fast energy pulse in Jarvis red (#ff2020).
+            red = RGBColor(0xFF, 0x20, 0x20)
             for index in range(count):
                 pulse = 0.55 + 0.45 * abs(
                     math.sin(phase * math.tau * 4.0 - index * 0.22)
                 )
                 brightness = 45 + pulse * 55
-                colors.append(base.scaled(brightness / 100.0 * global_scale))
+                colors.append(red.scaled(brightness / 100.0 * global_scale))
             return colors
 
         # IDLE: slow breathing with a gentle per-device gradient.
@@ -271,6 +277,11 @@ class RGBStateManager:
                     # on every 30 FPS frame would cause avoidable timeouts.
                     # Verification happens periodically below.
                     self._client.set_leds(device, colors, verify=False)
+                    now_log = time.monotonic()
+                    last = self._device_log_times.get(device.id, 0.0)
+                    if now_log - last >= 0.25:
+                        self._device_log_times[device.id] = now_log
+                        print(f"[RGB-DEVICE] {device.name} updated", flush=True)
             except Exception as exc:
                 self._last_error = f"{device.name}: {exc}"
                 logger.warning("RGB write failed for %s: %s", device.name, exc)

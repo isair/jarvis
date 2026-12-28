@@ -456,7 +456,8 @@ class TestRGBStateManager:
             assert _wait_for(lambda: len(fake.writes) >= 2)
             last = fake.writes[-1][1]
             assert len(last) == 4
-            assert all(color.b > color.r and color.b > color.g for color in last)
+            # THINKING is a white wave; color identity is independent of base.
+            assert all(color.r == color.g == color.b for color in last)
             assert len({color.to_hex() for color in last}) > 1
         finally:
             if manager is not None:
