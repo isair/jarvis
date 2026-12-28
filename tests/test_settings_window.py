@@ -52,9 +52,12 @@ class TestFieldMetadata:
             )
 
     def test_all_fields_reference_existing_config_keys(self):
-        """Every field key must exist in get_default_config()."""
+        """Every persistent field key must exist in get_default_config()."""
         defaults = get_default_config()
         for fm in FIELD_METADATA:
+            if fm.field_type == "status":
+                # Live status rows are display-only and are not config keys.
+                continue
             assert fm.key in defaults, (
                 f"Field '{fm.key}' not found in default config"
             )
@@ -68,7 +71,10 @@ class TestFieldMetadata:
 
     def test_field_types_are_valid(self):
         """All field_type values must be from the allowed set."""
-        valid_types = {"bool", "int", "float", "str", "choice", "device", "list", "password"}
+        valid_types = {
+            "bool", "int", "float", "str", "choice", "device", "list",
+            "password", "status",
+        }
         for fm in FIELD_METADATA:
             assert fm.field_type in valid_types, (
                 f"Field '{fm.key}' has invalid type '{fm.field_type}'"
@@ -353,12 +359,17 @@ class TestConfigSaveLogic:
 
         path = settings_config_path
         defaults = get_default_config()
-        initial = {fm.key: defaults[fm.key] for fm in FIELD_METADATA}
+        persistent = [
+            fm for fm in sw.FIELD_METADATA if fm.field_type != "status"
+        ]
+        initial = {fm.key: defaults[fm.key] for fm in persistent}
         path.write_text(json.dumps(initial), encoding="utf-8")
         window = sw.SettingsWindow()
         assert window._config_path == path
         window._on_save()
-        assert json.loads(path.read_text(encoding="utf-8")) == {}
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved == {}
+        assert "rgb_status" not in saved
 
     def test_actual_save_keeps_changes_and_unmanaged_keys(self, settings_config_path):
         from desktop_app import settings_window as sw

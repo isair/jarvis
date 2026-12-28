@@ -248,9 +248,9 @@ class TestDaemonRGBStartup:
         try:
             container = window._widgets["rgb_status"]
             buttons = container.findChildren(QPushButton)
-            test_button = next(b for b in buttons if b.text() == "Testfarbe")
+            test_button = next(b for b in buttons if b.text() == "Test Color")
             reconnect_button = next(
-                b for b in buttons if b.text() == "Neu verbinden"
+                b for b in buttons if b.text() == "Reconnect"
             )
             combo = container.findChildren(QComboBox)[0]
             test_button.click()

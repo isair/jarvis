@@ -727,7 +727,7 @@ class SettingsWindow(QDialog):
             container = QWidget()
             layout = QVBoxLayout(container)
             layout.setContentsMargins(0, 0, 0, 0)
-            label = QLabel("Status wird geladen …")
+            label = QLabel("Loading status …")
             label.setWordWrap(True)
             layout.addWidget(label)
 
@@ -743,14 +743,14 @@ class SettingsWindow(QDialog):
                         ("Blau", "#0000ff"),
                     ):
                         combo.addItem(text, hex_color)
-                    btn = QPushButton("Testfarbe")
+                    btn = QPushButton("Test Color")
                     btn.clicked.connect(
                         lambda: actions["test_color"](combo.currentData())
                     )
                     row.addWidget(combo)
                     row.addWidget(btn)
                 if actions.get("reconnect"):
-                    btn = QPushButton("Neu verbinden")
+                    btn = QPushButton("Reconnect")
                     btn.clicked.connect(actions["reconnect"])
                     row.addWidget(btn)
                 layout.addLayout(row)

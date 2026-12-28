@@ -681,8 +681,8 @@ class TestRGBStatus:
         )
 
         path = tmp_path / "status.json"
-        assert "deaktiviert" in format_status(None)
-        assert "nicht verbunden" in format_status(
+        assert "disabled" in format_status(None)
+        assert "not connected" in format_status(
             {"enabled": True, "connected": False, "last_error": "timeout"}
         )
         assert write_status({
@@ -698,7 +698,7 @@ class TestRGBStatus:
         status = read_status(path)
         assert status is not None and status["connected"] is True
         assert "HyperX Keyboard" in format_status(status)
-        assert "Verbunden" in format_status(status)
+        assert "Connected" in format_status(status)
         assert get_effect_for_state(JarvisRGBState.IDLE.value).name == "Breathe"
         assert get_effect_for_state(JarvisRGBState.LISTENING.value).name == "Pulse"
         assert get_effect_for_state(JarvisRGBState.THINKING.value).name == "Rainbow"
