@@ -560,26 +560,36 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Hexagonal rings
-        for ring in range(1, 4):
-            r = R * ring * 0.4
-            pen = QPen(primary, 1)
+        # Multiple hexagonal crystal layers
+        for ring in range(1, 5):
+            r = R * ring * 0.3
+            pen = QPen(primary, 1.5)
             painter.setPen(pen)
             pts = []
             for i in range(6):
-                a = self._a1 + i * TAU / 6
+                a = self._a1 + i * TAU / 6 + ring * 0.1
                 pts.append(QPointF(cx + math.cos(a) * r, cy + math.sin(a) * r))
             for i in range(6):
                 painter.drawLine(pts[i], pts[(i+1)%6])
-        # Facets (triangles)
+        # Crystal facets (triangles from center)
         for i in range(6):
             a = self._a1 + i * TAU / 6
             pen = QPen(primary, 1)
             painter.setPen(pen)
-            painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * R * 1.2, cy + math.sin(a) * R * 1.2))
+            mid = R * 0.6
+            pts = [QPointF(cx, cy),
+                   QPointF(cx + math.cos(a) * R * 1.2, cy + math.sin(a) * R * 1.2),
+                   QPointF(cx + math.cos(a + TAU/6) * R * 1.2, cy + math.sin(a + TAU/6) * R * 1.2)]
+            painter.drawPolygon(pts[0], pts[1], pts[2])
+        # Light refraction highlights
+        for i in range(6):
+            a = self._a1 + i * TAU / 6 + 0.3
+            pen = QPen(QColor(255, 255, 255, 80), 1)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * R * 1.0, cy + math.sin(a) * R * 1.0))
         # Core glow
         glow = QRadialGradient(cx, cy, R)
-        gc = QColor(self._core_color); gc.setAlpha(200)
+        gc = QColor(self._core_color); gc.setAlpha(220)
         glow.setColorAt(0, gc)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
         glow.setColorAt(1, gc2)
@@ -596,6 +606,12 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
+        # Heavy mechanical reactor layers
+        for layer in range(3):
+            r = R * (0.9 - layer * 0.2)
+            pen = QPen(primary, 2)
+            painter.setPen(pen)
+            painter.drawEllipse(QPointF(cx, cy), r, r)
         # Rotating segments
         for i in range(8):
             a = self._a1 * 2 + i * TAU / 8
@@ -603,6 +619,13 @@ class ReaktorCoreWidget(QWidget):
             painter.setPen(pen)
             painter.drawArc(QRectF(cx - R*0.8, cy - R*0.8, R*1.6, R*1.6),
                            int(a * 180/math.pi * 16), int(20 * 16))
+        # Energy conduits
+        for i in range(4):
+            a = self._a1 + i * TAU / 4
+            pen = QPen(primary, 1.5)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx + math.cos(a) * R * 0.3, cy + math.sin(a) * R * 0.3),
+                           QPointF(cx + math.cos(a) * R * 1.1, cy + math.sin(a) * R * 1.1))
         # Dense core
         glow = QRadialGradient(cx, cy, R * 0.6)
         gc = QColor(self._core_color); gc.setAlpha(255)
@@ -611,6 +634,10 @@ class ReaktorCoreWidget(QWidget):
         glow.setColorAt(0.5, gc2)
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(cx, cy), R * 0.6, R * 0.6)
+        # Outer energy ring
+        pen = QPen(primary, 2)
+        painter.setPen(pen)
+        painter.drawEllipse(QPointF(cx, cy), R * 1.2, R * 1.2)
 
     def draw_frost(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         """Frost Core: ice crystal symmetry with star-shaped rays."""
