@@ -76,6 +76,7 @@ from desktop_app.themes import JARVIS_THEME_STYLESHEET, COLORS, apply_theme, The
 from desktop_app.log_output import LogStream, clean_log, parse_progress
 from desktop_app.face_widget import FaceWindow
 from desktop_app.dashboard_window import DashboardWindow
+from desktop_app.energy_core_window import EnergyCoreWindow
 from desktop_app.push_to_talk import (
     PushToTalkController, PTTState, format_pynput_key,
 )
@@ -1865,6 +1866,7 @@ class JarvisSystemTray:
         except Exception:
             _core_theme = None
         self.dashboard_window = DashboardWindow(core_theme=_core_theme)
+        self.energy_core_window = EnergyCoreWindow(core_theme=_core_theme)
         # Push-to-Talk key client: global/focused key capture runs here;
         # audio, Whisper and reply submission run in the daemon.
         self._sound_player = SoundPlayer()
@@ -2370,6 +2372,9 @@ class JarvisSystemTray:
         if getattr(self, "dashboard_window", None) is not None:
             self.dashboard_window.show()
             self.dashboard_window.raise_()
+        if getattr(self, "energy_core_window", None) is not None:
+            self.energy_core_window.show()
+            self.energy_core_window.raise_()
 
     def show_log_viewer(self) -> None:
         """Show the log viewer window and bring it to front."""
@@ -2802,6 +2807,19 @@ class JarvisSystemTray:
         except Exception as e:
             from jarvis.debug import debug_log
             debug_log(f"dashboard show failed: {e}", "gui")
+
+    def show_energy_core(self) -> None:
+        """Show the dedicated Jarvis energy core window."""
+        try:
+            if getattr(self, "energy_core_window", None) is None:
+                from desktop_app.energy_core_window import EnergyCoreWindow
+                self.energy_core_window = EnergyCoreWindow()
+            self.energy_core_window.show()
+            self.energy_core_window.raise_()
+            self.energy_core_window.activateWindow()
+        except Exception as e:
+            from jarvis.debug import debug_log
+            debug_log(f"show_energy_core failed: {e}", "gui")
 
     def _on_theme_changed(self, theme: str, accent: object) -> None:
         """Re-apply the theme to all open windows."""
