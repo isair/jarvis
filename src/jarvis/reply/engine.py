@@ -360,7 +360,27 @@ def _strip_meta_reply(content: str) -> str | None:
     return content
 
 
-def _reads_as_failure_reply(content: str) -> bool:
+def _salvage_partial_response(text: str) -> str | None:
+    """Extract the last readable sentence from reasoning or malformed output.
+
+    Small models sometimes spend their token budget on reasoning and leave
+    only a fragment in ``content``. This helper pulls the longest sentence
+    (≥10 chars) from the tail of the text, preferring German sentences.
+    Returns None when nothing usable is found.
+    """
+    if not text or not text.strip():
+        return None
+    # Try to find sentences ending with . ! or ?
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    candidates = [s.strip() for s in sentences if len(s.strip()) >= 10]
+    if not candidates:
+        # Fall back to the last 200 chars
+        tail = text.strip()[-200:].strip()
+        if len(tail) >= 10:
+            return tail
+        return None
+    # Prefer the last candidate (most likely the final answer)
+    return candidates[-1]
     """True when the model explicitly reports that an action failed.
 
     Such a reply is honest and must not be replaced by an execution blocker
@@ -3274,13 +3294,20 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                                          'tool_feedback': True})
                         continue
             else:
+                # Add sampling defaults for small models: lower max_tokens
+                # reduces reasoning consumption, moderate temperature keeps
+                # answers focused but not robotic.
+                _chat_extra = dict(_text_extra_options) if isinstance(_text_extra_options, dict) else {}
+                if use_text_tools:
+                    _chat_extra.setdefault("temperature", 0.3)
+                    _chat_extra.setdefault("max_tokens", 256)
                 llm_resp = performance.measure(
                     "llm_generation",
                     chat_with_messages,
                     cfg=cfg,
                     messages=_model_messages(messages, text_protocol=use_text_tools, mcp_tools=mcp_tools),
                     timeout_sec=float(getattr(cfg, 'llm_chat_timeout_sec', 45.0)),
-                    extra_options=_text_extra_options,
+                    extra_options=_chat_extra if _chat_extra else None,
                     tools=_dump_tools_schema,
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
                 )
@@ -3390,6 +3417,15 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             msg = llm_resp["message"]
             if isinstance(msg, dict) and "thinking" in msg:
                 thinking = msg.get("thinking", "")
+            # Qwen3 sometimes puts the answer in reasoning_content even
+            # when thinking is disabled. Salvage the last sentence.
+            if not content:
+                reasoning = msg.get("reasoning_content") if isinstance(msg, dict) else None
+                if isinstance(reasoning, str) and reasoning.strip():
+                    salvaged = _salvage_partial_response(reasoning)
+                    if salvaged:
+                        content = salvaged
+                        debug_log(f"  🔄 Salvaged from reasoning_content: '{content[:120]}'", "planning")
 
         # Debug: log what we got from the LLM
         if content:
@@ -3939,7 +3975,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 continue
             debug_log(f"  ⚠️ Malformed content — delivering error reply: '{content[:80]}...'", "planning")
             candidate_reply = (
-                "Das habe ich nicht verstanden. Kannst du bitte anders formulieren?"
+                "Ich bin mir nicht sicher, wie ich das beantworten soll. Kannst du es anders formulieren?"
             )
             malformed_fallback = True
         else:
@@ -3992,9 +4028,20 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 "planning",
             )
             reply = last_candidate_reply
+        else:
+            # Last resort: try salvaging from any reasoning content in messages
+            for msg in reversed(messages[user_msg_index + 1:]):
+                if isinstance(msg, dict) and msg.get("role") == "assistant":
+                    reasoning = msg.get("thinking") or msg.get("reasoning_content")
+                    if isinstance(reasoning, str):
+                        salvaged = _salvage_partial_response(reasoning)
+                        if salvaged:
+                            reply = salvaged
+                            debug_log("salvaged reply from stored reasoning", "planning")
+                            break
     if not reply or not reply.strip():
-        reply = "Das habe ich nicht verstanden. Bitte formuliere die Anfrage anders."
-        debug_log("no reply generated, returning error message", "planning")
+        reply = "Ich bin mir nicht sicher. Kannst du das anders formulieren?"
+        debug_log("no reply generated, returning fallback message", "planning")
 
         # Still add to dialogue memory so context is preserved.
         if dialogue_memory is not None:
