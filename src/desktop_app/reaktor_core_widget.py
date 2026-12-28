@@ -114,7 +114,22 @@ class ReaktorCoreWidget(QWidget):
             self._last_paint = now
             self.update()
 
-    def _core_qcolor(self, alpha=255):
+    def _style_params(self):
+        """Return visual parameters for the current render style."""
+        style = getattr(self, "_render_style", "reactor")
+        params = {
+            "reactor": {"bg": "#06222d", "rings": 3, "particles": "orbit", "speed": 1.0, "shape": "circle"},
+            "arc": {"bg": "#031018", "rings": 4, "particles": "arc", "speed": 1.2, "shape": "circle"},
+            "plasma": {"bg": "#0a0510", "rings": 2, "particles": "cloud", "speed": 0.8, "shape": "circle"},
+            "crystal": {"bg": "#05100a", "rings": 5, "particles": "facet", "speed": 1.1, "shape": "hexagon"},
+            "crimson": {"bg": "#1a0505", "rings": 3, "particles": "dense", "speed": 1.3, "shape": "circle"},
+            "frost": {"bg": "#05101a", "rings": 6, "particles": "star", "speed": 0.9, "shape": "star"},
+            "sun": {"bg": "#1a1005", "rings": 8, "particles": "rays", "speed": 1.4, "shape": "circle"},
+            "neural": {"bg": "#050510", "rings": 3, "particles": "network", "speed": 1.0, "shape": "circle"},
+            "void": {"bg": "#020205", "rings": 2, "particles": "inward", "speed": 0.7, "shape": "circle"},
+            "lightning": {"bg": "#05051a", "rings": 4, "particles": "bolts", "speed": 1.5, "shape": "circle"},
+        }
+        return params.get(style, params["reactor"])
         c = QColor(self._core_color)
         c.setAlpha(alpha)
         return c
@@ -143,9 +158,11 @@ class ReaktorCoreWidget(QWidget):
         listen = 1.0 if is_listening else 0.0
         pulse = 1.0 + 0.03 * math.sin(self._elapsed * math.tau * 0.5)
 
+        params = self._style_params()
+        bg_color = params["bg"]
         # background
         bg = QRadialGradient(cx, cy, max(w, h) * 0.75)
-        bg.setColorAt(0, QColor("#06222d"))
+        bg.setColorAt(0, QColor(bg_color))
         bg.setColorAt(0.5, QColor("#030e14"))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
