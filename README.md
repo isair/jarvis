@@ -123,6 +123,8 @@ Jarvis can drive RGB keyboards and mice through OpenRGB's official local SDK. En
 
 The RGB status row shows the connection, device count, active state, base colour and errors. Use the test-colour button to preview a colour and the reconnect button to re-detect devices after OpenRGB restarts. RGB is optional: if OpenRGB is unavailable, Jarvis continues without it, and lighting never blocks the interface, audio or push-to-talk. Support depends on OpenRGB and the device firmware; Jarvis does not install udev rules or change saved device profiles.
 
+When OpenRGB Integration is enabled and no server is listening on `127.0.0.1:6742`, Jarvis starts the installed Flatpak server automatically in the background (`flatpak run org.openrgb.OpenRGB --server`) without a terminal window or root. It waits for the TCP port with a bounded timeout and only then connects. If a server is already running, Jarvis uses it as external and does not stop it when Jarvis exits. If Jarvis started the server, it stops that server on normal shutdown (SIGTERM, then a bounded force kill only if needed). If Flatpak/OpenRGB is unavailable or the server never becomes ready, Jarvis still starts; RGB status shows OFFLINE/ERROR and lighting is skipped. The existing effects, states and core-colour behaviour are unchanged.
+
 Run the read-only diagnostic to see exactly what the SDK server exposes:
 
 ```bash

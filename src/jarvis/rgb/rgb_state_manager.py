@@ -438,9 +438,26 @@ class RGBStateManager:
             if not self._client.connect():
                 self._last_error = self._client.last_error or "OpenRGB connection failed"
                 return False
+            self.set_devices(self.config.devices)
+            if not self._selected_devices:
+                # Do not report a false connection when the server is up but
+                # none of the configured devices matched. Drop the stale
+                # connection and let the loop reconnect; a server that is
+                # still enumerating devices can then provide them.
+                try:
+                    self._client.disconnect()
+                except Exception:
+                    pass
+                self._connected = False
+                self._last_error = (
+                    f"No selected RGB devices matched {self.config.devices!r}"
+                )
+                logger.warning(
+                    "RGB connected but no selected devices found; will retry"
+                )
+                return False
             self._connected = True
             self._last_error = None
-            self.set_devices(self.config.devices)
             logger.debug(
                 "RGB connected: %d device(s) selected: %s",
                 len(self._selected_devices),

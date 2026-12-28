@@ -67,7 +67,9 @@ _global_dictation_engine = None  # Dictation engine reference for history UI
 _global_task_manager = None
 # OpenRGB RGB integration (Phase 31)
 _global_rgb_manager: Optional[object] = None
+_openrgb_server_manager: Optional[object] = None
 _rgb_audio_visualizer: Optional[object] = None
+_rgb_start_lock = threading.Lock()
 _pending_rgb_color: Optional[str] = None
 # Config + DB booted by main(). Shared by the voice listener and the text-chat
 # submission path so voice and text are one conversation against one store.
@@ -807,11 +809,40 @@ def handle_rgb_status_stdin_line(line: str) -> bool:
     if line != "__RGB_STATUS__":
         return False
     if _global_rgb_manager is None:
-        print(f"{RGB_STATUS_IPC_PREFIX}"
-              f"{{\"enabled\": false, \"connected\": false}}", flush=True)
+        enabled = bool(
+            _global_cfg is not None
+            and getattr(_global_cfg, "rgb_enabled", False)
+        )
+        if not enabled:
+            print(f"{RGB_STATUS_IPC_PREFIX}"
+                  f"{{\"enabled\": false, \"connected\": false}}", flush=True)
+            return True
+        # The server or the RGB stack failed to start. Return the status file
+        # written by the startup path so the GUI shows the real error, not a
+        # false "disabled" or "connected" state.
+        try:
+            from jarvis.rgb.status import read_status
+
+            status = read_status()
+        except Exception:
+            status = None
+        if status is None:
+            status = {
+                "enabled": True,
+                "connected": False,
+                "running": False,
+                "state": "idle",
+                "devices": [],
+                "device_count": 0,
+                "base_color": "",
+                "audio_level": 0.0,
+                "last_error": "OpenRGB server is not ready",
+                "protocol_version": 0,
+                "device_details": [],
+            }
+        print(f"{RGB_STATUS_IPC_PREFIX}{json.dumps(status)}", flush=True)
         return True
     try:
-        import json
         print(f"{RGB_STATUS_IPC_PREFIX}{json.dumps(_global_rgb_manager.get_status())}", flush=True)
     except Exception as exc:
         print(f"{RGB_STATUS_IPC_PREFIX}"
@@ -847,13 +878,25 @@ def handle_rgb_reconnect_stdin_line(line: str) -> bool:
     if line != RGB_RECONNECT_IPC_PREFIX:
         return False
     if _global_rgb_manager is None:
-        print(f"{RGB_STATUS_IPC_PREFIX}"
-              f"{{\"ok\": false, \"error\": \"RGB disabled\"}}", flush=True)
-        return True
+        cfg = _global_cfg
+        if cfg is None or not getattr(cfg, "rgb_enabled", False):
+            print(f"{RGB_STATUS_IPC_PREFIX}"
+                  f"{{\"ok\": false, \"error\": \"RGB disabled\"}}", flush=True)
+            return True
 
     def _reconnect():
         try:
-            ok = _global_rgb_manager.reconnect()
+            if _global_rgb_manager is None:
+                # The server may have been unavailable at startup. Retry the
+                # bounded server wait once, then create/start the RGB stack.
+                if not _ensure_rgb_manager_for_reconnect():
+                    print(f"{RGB_STATUS_IPC_PREFIX}"
+                          f"{{\"ok\": false, \"error\": "
+                          f"\"OpenRGB server is not available\"}}", flush=True)
+                    return
+                ok = True
+            else:
+                ok = _global_rgb_manager.reconnect()
             import json
             status = _global_rgb_manager.get_status()
             print(f"{RGB_STATUS_IPC_PREFIX}" + json.dumps({"ok": ok, **status}), flush=True)
@@ -885,6 +928,200 @@ def _write_rgb_disabled_status(error: str | None = None) -> None:
         })
     except Exception:
         pass
+
+
+def _write_rgb_unavailable_status(error: str, base_color: str = "") -> None:
+    """Write an enabled-but-disconnected status so the GUI never lies."""
+    try:
+        from jarvis.rgb.status import write_status
+
+        write_status({
+            "enabled": True,
+            "connected": False,
+            "running": False,
+            "state": "idle",
+            "devices": [],
+            "device_count": 0,
+            "base_color": base_color,
+            "audio_level": 0.0,
+            "last_error": error,
+            "protocol_version": 0,
+            "device_details": [],
+        })
+    except Exception:
+        pass
+
+
+def _install_rgb_tts_callbacks() -> None:
+    """Wire TTS playback start/end to the RGB manager, if one exists."""
+    global _global_rgb_manager
+    if _global_rgb_manager is None:
+        return
+    tts = _global_tts_engine
+    if tts is None or not hasattr(tts, "set_playback_callbacks"):
+        return
+    try:
+        from jarvis.rgb import JarvisRGBState
+
+        def _on_speech_start(request, duration):
+            """TTS playback started -> SPEAKING state."""
+            if _global_rgb_manager is not None:
+                _global_rgb_manager.set_state(JarvisRGBState.SPEAKING)
+
+        def _on_speech_end(request, outcome):
+            """TTS playback finished -> back to IDLE."""
+            if _global_rgb_manager is not None:
+                _global_rgb_manager.set_state(JarvisRGBState.IDLE)
+
+        # _QueuedSpeech.set_playback_callbacks expects two callables
+        # matching _PlaybackStart/_PlaybackEnd signatures.
+        tts.set_playback_callbacks(_on_speech_start, _on_speech_end)
+    except Exception as exc:
+        debug_log(f"RGB TTS audio callback setup failed: {exc}", "rgb")
+
+
+def _start_rgb_components(cfg, theme_name: str, base_color: str) -> bool:
+    """Create, start and wire the RGB manager/visualizer for cfg.
+
+    The OpenRGB server must already be ready before this is called. Returns
+    False and writes an error status if manager/visualizer startup fails.
+    """
+    global _global_rgb_manager, _rgb_audio_visualizer, _pending_rgb_color
+    try:
+        from jarvis.rgb import RGBAudioVisualizer, RGBConfig, RGBStateManager
+
+        device_fragments = list(getattr(cfg, "rgb_devices", []) or [])
+        if not device_fragments:
+            device_fragments = ["HyperX", "ROCCAT"]
+
+        _global_rgb_manager = RGBStateManager(
+            RGBConfig(
+                enabled=True,
+                host=getattr(cfg, "rgb_host", "127.0.0.1"),
+                port=int(getattr(cfg, "rgb_port", 6742)),
+                devices=device_fragments,
+                base_color_hex=base_color,
+                global_brightness=int(getattr(cfg, "rgb_brightness", 80)),
+                animation_speed=float(getattr(cfg, "rgb_animation_speed", 1.0)),
+                audio_reaction=bool(getattr(cfg, "rgb_audio_reaction", True)),
+                test_mode=bool(getattr(cfg, "rgb_test_mode", False)),
+            )
+        )
+        _global_rgb_manager.start()
+
+        # Apply a theme color that arrived before RGB initialization.
+        if _pending_rgb_color:
+            try:
+                _global_rgb_manager.set_base_color(_pending_rgb_color)
+            except Exception:
+                pass
+            _pending_rgb_color = None
+
+        # Feed the visualizer from the actual TTS engine level. No
+        # desktop audio monitor and no synthetic fallback.
+        def _tts_audio_level():
+            engine = _global_tts_engine
+            if engine is None or not hasattr(engine, "get_audio_level"):
+                return 0.0
+            return float(engine.get_audio_level() or 0.0)
+
+        _rgb_audio_visualizer = RGBAudioVisualizer(
+            _global_rgb_manager,
+            audio_provider=_tts_audio_level,
+        )
+        _rgb_audio_visualizer.start()
+        print(
+            f"🎨 OpenRGB RGB integration started "
+            f"(theme {theme_name}, base {base_color})",
+            flush=True,
+        )
+        debug_log("OpenRGB RGB integration started", "rgb")
+        return True
+    except Exception as exc:
+        _global_rgb_manager = None
+        _rgb_audio_visualizer = None
+        _write_rgb_unavailable_status(f"RGB init failed: {exc}", base_color)
+        print(
+            f"  ⚠️ OpenRGB RGB unavailable: "
+            f"{type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        debug_log(f"OpenRGB RGB init failed: {exc}", "rgb")
+        return False
+
+
+def _ensure_rgb_manager_for_reconnect() -> bool:
+    """Ensure the RGB stack exists, starting the server if needed.
+
+    Used by the manual reconnect action when the daemon started before the
+    OpenRGB server was ready. This is a user-initiated retry, not an automatic
+    restart loop.
+    """
+    global _global_rgb_manager, _openrgb_server_manager
+    cfg = _global_cfg
+    if cfg is None or not getattr(cfg, "rgb_enabled", False):
+        return False
+    if _global_rgb_manager is not None:
+        return True
+
+    if _openrgb_server_manager is None:
+        from jarvis.rgb.openrgb_lifecycle import OpenRGBServerManager
+        _openrgb_server_manager = OpenRGBServerManager(
+            host=getattr(cfg, "rgb_host", "127.0.0.1"),
+            port=int(getattr(cfg, "rgb_port", 6742)),
+        )
+
+    with _rgb_start_lock:
+        if _global_rgb_manager is not None:
+            return True
+        from jarvis.core_themes import core_hex, resolve_core_theme
+        theme_name = resolve_core_theme(
+            getattr(cfg, "ui_core_theme", None)
+            or getattr(cfg, "core_theme", None)
+            or getattr(cfg, "ai_core_theme", None)
+        )
+        base_color = core_hex(theme_name)
+        status = _openrgb_server_manager.ensure_running()
+        if not status.ready:
+            _write_rgb_unavailable_status(status.message)
+            print(
+                f"  ⚠️ OpenRGB server unavailable: {status.message}",
+                flush=True,
+            )
+            debug_log(f"OpenRGB server unavailable: {status.message}", "rgb")
+            return False
+        if not _start_rgb_components(cfg, theme_name, base_color):
+            return False
+        _install_rgb_tts_callbacks()
+        return True
+
+
+def _stop_rgb_stack() -> None:
+    """Stop RGB updates, close the SDK connection and stop our server.
+
+    Safe to call repeatedly; globals are cleared so a second shutdown pass
+    (smoke-test cleanup plus the daemon finally block) does not repeat stops.
+    """
+    global _global_rgb_manager, _rgb_audio_visualizer, _openrgb_server_manager
+    if _rgb_audio_visualizer is not None:
+        try:
+            _rgb_audio_visualizer.stop()
+        except Exception:
+            pass
+    if _global_rgb_manager is not None:
+        try:
+            _global_rgb_manager.stop()
+        except Exception:
+            pass
+        debug_log("OpenRGB RGB integration stopped", "rgb")
+    if _openrgb_server_manager is not None:
+        try:
+            _openrgb_server_manager.stop()
+        except Exception as exc:
+            debug_log(f"OpenRGB server stop failed: {exc}", "rgb")
+    _global_rgb_manager = None
+    _rgb_audio_visualizer = None
+    _openrgb_server_manager = None
 
 
 def _on_rgb_ptt_state(state_value: str) -> None:
@@ -1393,6 +1630,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
     global _warm_profile_graph_listener
     global _global_voice_listener
     global _global_rgb_manager
+    global _openrgb_server_manager
     global _rgb_audio_visualizer
     global _pending_rgb_color
 
@@ -1596,17 +1834,14 @@ def _run_daemon(smoke_test: bool = False) -> None:
     # --- OpenRGB RGB integration (must init before TTS audio callbacks) ---
     _global_rgb_manager = None
     _rgb_audio_visualizer = None
+    _openrgb_server_manager = None
     try:
         from jarvis.core_themes import core_hex, resolve_core_theme
-        from jarvis.rgb import (
-            JarvisRGBState,
-            RGBAudioVisualizer,
-            RGBConfig,
-            RGBStateManager,
-        )
 
         rgb_enabled = bool(getattr(cfg, "rgb_enabled", False))
         if rgb_enabled:
+            from jarvis.rgb.openrgb_lifecycle import OpenRGBServerManager
+
             # Default to the two target devices when no fragments are set.
             # The GUI/advanced config can override this with name fragments.
             device_fragments = list(getattr(cfg, "rgb_devices", []) or [])
@@ -1620,75 +1855,45 @@ def _run_daemon(smoke_test: bool = False) -> None:
             )
             base_color = core_hex(theme_name)
 
-            _global_rgb_manager = RGBStateManager(
-                RGBConfig(
-                    enabled=True,
-                    host=getattr(cfg, "rgb_host", "127.0.0.1"),
-                    port=int(getattr(cfg, "rgb_port", 6742)),
-                    devices=device_fragments,
-                    base_color_hex=base_color,
-                    global_brightness=int(getattr(cfg, "rgb_brightness", 80)),
-                    animation_speed=float(getattr(cfg, "rgb_animation_speed", 1.0)),
-                    audio_reaction=bool(getattr(cfg, "rgb_audio_reaction", True)),
-                    test_mode=bool(getattr(cfg, "rgb_test_mode", False)),
+            # Wait for an existing or newly started OpenRGB server before
+            # creating the SDK manager. The wait is bounded and never blocks
+            # the GUI thread: the daemon runs outside the Qt event loop.
+            _openrgb_server_manager = OpenRGBServerManager(
+                host=getattr(cfg, "rgb_host", "127.0.0.1"),
+                port=int(getattr(cfg, "rgb_port", 6742)),
+            )
+            server_status = _openrgb_server_manager.ensure_running()
+            if not server_status.ready:
+                _global_rgb_manager = None
+                _rgb_audio_visualizer = None
+                _write_rgb_unavailable_status(server_status.message, base_color)
+                print(
+                    f"  ⚠️ OpenRGB server unavailable: {server_status.message}",
+                    flush=True,
                 )
-            )
-            _global_rgb_manager.start()
-
-            # Apply a theme color that arrived before RGB initialization.
-            if _pending_rgb_color:
-                try:
-                    _global_rgb_manager.set_base_color(_pending_rgb_color)
-                except Exception:
-                    pass
-                _pending_rgb_color = None
-
-            # Feed the visualizer from the actual TTS engine level. No
-            # desktop audio monitor and no synthetic fallback.
-            def _tts_audio_level():
-                engine = _global_tts_engine
-                if engine is None or not hasattr(engine, "get_audio_level"):
-                    return 0.0
-                return float(engine.get_audio_level() or 0.0)
-
-            _rgb_audio_visualizer = RGBAudioVisualizer(
-                _global_rgb_manager,
-                audio_provider=_tts_audio_level,
-            )
-            _rgb_audio_visualizer.start()
-            print(f"🎨 OpenRGB RGB integration started (theme {theme_name}, base {base_color})", flush=True)
-            debug_log("OpenRGB RGB integration started", "rgb")
+                debug_log(
+                    f"OpenRGB server unavailable: {server_status.message}",
+                    "rgb",
+                )
+            elif not _start_rgb_components(cfg, theme_name, base_color):
+                # _start_rgb_components wrote the error status.
+                pass
         else:
             _global_rgb_manager = None
             _rgb_audio_visualizer = None
+            _openrgb_server_manager = None
             _write_rgb_disabled_status("RGB disabled")
             debug_log("OpenRGB RGB integration disabled", "rgb")
     except Exception as exc:
         _global_rgb_manager = None
         _rgb_audio_visualizer = None
-        _write_rgb_disabled_status(f"RGB init failed: {exc}")
+        _write_rgb_unavailable_status(f"RGB init failed: {exc}")
         print(f"  ⚠️ OpenRGB RGB unavailable: {type(exc).__name__}: {exc}", flush=True)
         debug_log(f"OpenRGB RGB init failed: {exc}", "rgb")
 
     # --- OpenRGB TTS audio integration (after RGB init) ---
     if _rgb_audio_visualizer is not None and _global_rgb_manager is not None:
-        try:
-            def _on_speech_start(request, duration):
-                """TTS playback started -> SPEAKING state."""
-                if _global_rgb_manager is not None:
-                    _global_rgb_manager.set_state(JarvisRGBState.SPEAKING)
-
-            def _on_speech_end(request, outcome):
-                """TTS playback finished -> back to IDLE."""
-                if _global_rgb_manager is not None:
-                    _global_rgb_manager.set_state(JarvisRGBState.IDLE)
-
-            # _QueuedSpeech.set_playback_callbacks expects two callables
-            # matching _PlaybackStart/_PlaybackEnd signatures.
-            if hasattr(tts, "set_playback_callbacks"):
-                tts.set_playback_callbacks(_on_speech_start, _on_speech_end)
-        except Exception as exc:
-            debug_log(f"RGB TTS audio callback setup failed: {exc}", "rgb")
+        _install_rgb_tts_callbacks()
 
     if getattr(cfg, "rgb_test_mode", False) and _global_rgb_manager is not None:
         def _run_rgb_self_test():
@@ -1791,16 +1996,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
         debug_log("smoke test: all components initialised successfully", "jarvis")
 
         # Clean shutdown: stop RGB and audio visualizer first, then engines.
-        if _rgb_audio_visualizer is not None:
-            try:
-                _rgb_audio_visualizer.stop()
-            except Exception:
-                pass
-        if _global_rgb_manager is not None:
-            try:
-                _global_rgb_manager.stop()
-            except Exception:
-                pass
+        _stop_rgb_stack()
 
         # Clean shutdown: stop engines, close database, tear down MCP runtime.
         # The caller is responsible for printing SMOKE_TEST_PASSED / FAILED.
@@ -1958,17 +2154,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
         # Clean shutdown - stop RGB and audio visualizer first (before
         # engines that might change state), then dictation, voice, etc.
-        if _rgb_audio_visualizer is not None:
-            try:
-                _rgb_audio_visualizer.stop()
-            except Exception:
-                pass
-        if _global_rgb_manager is not None:
-            try:
-                _global_rgb_manager.stop()
-            except Exception:
-                pass
-            debug_log("OpenRGB RGB integration stopped", "rgb")
+        _stop_rgb_stack()
 
         # Clean shutdown - stop dictation first
         if dictation is not None:
