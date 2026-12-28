@@ -19,6 +19,18 @@ from PyQt6.QtWidgets import QWidget
 from jarvis.activity import JarvisState, get_jarvis_state
 from jarvis.mic_level import read_mic_level
 
+_UI_AUDIO_LEVEL: float = 0.0
+
+
+def set_ui_audio_level(level: float) -> None:
+    """Set the current TTS audio level for UI visualization."""
+    global _UI_AUDIO_LEVEL
+    _UI_AUDIO_LEVEL = max(0.0, min(1.0, float(level)))
+
+
+def get_ui_audio_level() -> float:
+    return _UI_AUDIO_LEVEL
+
 
 TAU = math.pi * 2
 
@@ -67,13 +79,17 @@ class ReaktorCoreWidget(QWidget):
         is_thinking = (st == JarvisState.THINKING)
         is_speaking = (st == JarvisState.SPEAKING)
         is_listening = (st == JarvisState.LISTENING)
-        level = 0.0
-        try:
-            ml = read_mic_level(max_age_s=0.75)
-            if ml is not None:
-                level = float(ml)
-        except Exception:
+        if is_speaking:
+            # Actual TTS audio level drives the reactor during speech.
+            level = get_ui_audio_level()
+        else:
             level = 0.0
+            try:
+                ml = read_mic_level(max_age_s=0.75)
+                if ml is not None:
+                    level = float(ml)
+            except Exception:
+                level = 0.0
         speed_think = 1.6 if is_thinking else (0.3 if is_speaking else 0.0)
         speed_speak = 0.5 if is_speaking else 0.0
         self._a1 += dt * (0.18 + speed_think + speed_speak * 0.3)
@@ -146,6 +162,11 @@ class ReaktorCoreWidget(QWidget):
             painter.setPen(pen); painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawArc(QRectF(cx - br, cy - br, br * 2, br * 2),
                            int(seg_start * 180 / math.pi * 16), int((seg_end - seg_start) * 180 / math.pi * 16))
+            # glow pass for coil
+            pen_glow = QPen(QColor(*on_color, int(gl * 120)), 6)
+            painter.setPen(pen_glow)
+            painter.drawArc(QRectF(cx - br * 1.085, cy - br * 1.085, br * 2.17, br * 2.17),
+                           int(seg_start * 180 / math.pi * 16), int((seg_end - seg_start) * 180 / math.pi * 16))
             pen2 = QPen(QColor(*on_color, int(gl * 255)), 2)
             painter.setPen(pen2)
             painter.drawArc(QRectF(cx - br * 1.085, cy - br * 1.085, br * 2.17, br * 2.17),
@@ -170,6 +191,17 @@ class ReaktorCoreWidget(QWidget):
                     QPointF(cx + math.cos(aa) * br * 0.94, cy + math.sin(aa) * br * 0.94),
                     QPointF(cx + math.cos(aa) * br * 1.06, cy + math.sin(aa) * br * 1.06),
                 )
+
+        # soft ambient glow behind rings (bloom layer)
+        bloom = QRadialGradient(cx, cy, br * 1.5)
+        bc = QColor(self._core_color); bc.setAlpha(int((0.18 + level * 0.25) * 255))
+        bloom.setColorAt(0, bc)
+        bc2 = QColor(self._core_color); bc2.setAlpha(0)
+        bloom.setColorAt(1, bc2)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        painter.setBrush(bloom); painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(cx, cy), br * 1.5, br * 1.5)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
         # outer circle
         pen = QPen(QColor(120, 225, 255, int(0.22 * 255)), 1)
@@ -245,6 +277,13 @@ class ReaktorCoreWidget(QWidget):
                 continue
             sx = cx + math.cos(q["a"] + self._elapsed * 0.1) * br * rr
             sy = cy + math.sin(q["a"] + self._elapsed * 0.1) * br * rr
+            # trail
+            if "px" not in q:
+                q["px"] = sx; q["py"] = sy
+            tr = QPen(QColor(120, 220, 255, int(alpha * 80)), 1.5)
+            painter.setPen(tr); painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(QPointF(q["px"], q["py"]), QPointF(sx, sy))
+            q["px"] = sx; q["py"] = sy
             sc = QColor(spark_col); sc.setAlpha(int(alpha * 255))
             painter.setBrush(sc); painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(sx, sy), 3.5, 3.5)
@@ -266,6 +305,16 @@ class ReaktorCoreWidget(QWidget):
         core_glow2.setColorAt(1, gc2)
         painter.setBrush(core_glow2)
         painter.drawEllipse(QPointF(cx, cy), core_r * 2, core_r * 2)
+
+        # layered core glow
+        for scale, alpha in ((3.0, 60), (2.0, 110), (1.4, 170)):
+            lg = QRadialGradient(cx, cy, core_r * scale)
+            lc = QColor(255, 255, 255, alpha)
+            lg.setColorAt(0, lc)
+            lc2 = QColor(255, 255, 255, 0)
+            lg.setColorAt(1, lc2)
+            painter.setBrush(lg); painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(cx, cy), core_r * scale, core_r * scale)
 
         pen = QPen(QColor(255, 255, 255, int(0.9 * 255)), 2)
         painter.setPen(pen); painter.setBrush(Qt.BrushStyle.NoBrush)

@@ -38,9 +38,28 @@ class EnergyCoreWindow(QWidget):
         self._build_ui()
 
         self._timer = QTimer(self)
-        self._timer.setInterval(100)
-        self._timer.timeout.connect(self._poll_state)
+        self._timer.setInterval(50)
+        self._timer.timeout.connect(self._poll_audio)
         self._timer.start()
+
+        self._audio_timer = QTimer(self)
+        self._audio_timer.setInterval(33)
+        self._audio_timer.timeout.connect(self._poll_state)
+        self._audio_timer.start()
+
+    def _poll_audio(self):
+        """Poll the real TTS engine for its current audio level."""
+        try:
+            from jarvis import daemon as daemon_module
+            engine = getattr(daemon_module, "_global_tts_engine", None)
+            if engine is not None and hasattr(engine, "get_audio_level"):
+                from desktop_app.reaktor_core_widget import set_ui_audio_level
+                set_ui_audio_level(engine.get_audio_level() or 0.0)
+            else:
+                from desktop_app.reaktor_core_widget import set_ui_audio_level
+                set_ui_audio_level(0.0)
+        except Exception:
+            pass
 
     def _apply_styles(self):
         apply_theme(self, self._theme, self._accent)
