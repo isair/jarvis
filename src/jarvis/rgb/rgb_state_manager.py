@@ -111,6 +111,7 @@ class RGBStateManager:
         self._running = False
         self._device_log_times: dict[int, float] = {}
         self._audio_log_time = 0.0
+        self._state_entered_at = time.monotonic()
 
     # ------------------------------------------------------------------
     # Public state/color API
@@ -146,6 +147,7 @@ class RGBStateManager:
             self._state = state
             self._last_update = 0.0
             self._last_verify = 0.0
+            self._state_entered_at = time.monotonic()
             logger.debug("RGB state: %s", state.value)
         print(f"[RGB-STATE] {previous.value.upper()} -> {state.value.upper()}", flush=True)
 
@@ -290,14 +292,78 @@ class RGBStateManager:
             return colors
 
         if state == JarvisRGBState.LISTENING:
-            # Fast energy pulse in Jarvis red (#ff2020).
+            # Red Alert Wave: fast bidirectional red waves + immediate
+            # energy burst on entry + electrical sparks.
+            core = self._base_color
             red = RGBColor(0xFF, 0x20, 0x20)
+            bright_red = RGBColor(0xFF, 0x50, 0x50)
+            now = time.monotonic()
+            burst_age = now - getattr(self, "_state_entered_at", now)
+            burst_active = burst_age < 0.45
+            burst_progress = min(1.0, burst_age / 0.45) if burst_active else 1.0
+            burst_radius = 0.05 + burst_progress * 0.6
+
+            # Fast waves: 2-3x THINKING speed.
+            wave_cycle = (phase * 1.3) % 2.0
+            if wave_cycle < 1.0:
+                wave_center = wave_cycle
+            else:
+                wave_center = 2.0 - wave_cycle
+            wave2_cycle = (phase * 1.3 + 0.35) % 2.0
+            if wave2_cycle < 1.0:
+                wave2_center = wave2_cycle
+            else:
+                wave2_center = 2.0 - wave2_cycle
+
             for index in range(count):
-                pulse = 0.55 + 0.45 * abs(
-                    math.sin(phase * math.tau * 4.0 - index * 0.22)
-                )
-                brightness = 45 + pulse * 55
-                colors.append(red.scaled(brightness / 100.0 * global_scale))
+                pos = index / max(1, count - 1)
+
+                # Dimmed core background (~12%).
+                r = int(core.r * 0.12 * global_scale)
+                g = int(core.g * 0.12 * global_scale)
+                b = int(core.b * 0.12 * global_scale)
+
+                # Primary fast wave.
+                d1 = abs(pos - wave_center)
+                w1 = max(0.0, 1.0 - d1 * 2.4)
+                w1 = w1 * w1
+                r = min(255, r + int(red.r * w1 * 0.9 * global_scale))
+                g = min(255, g + int(red.g * w1 * 0.9 * global_scale))
+                b = min(255, b + int(red.b * w1 * 0.9 * global_scale))
+
+                # Secondary offset wave (counter direction feel).
+                d2 = abs(pos - wave2_center)
+                w2 = max(0.0, 1.0 - d2 * 3.0)
+                w2 = w2 * w2 * 0.5
+                r = min(255, r + int(bright_red.r * w2 * global_scale))
+                g = min(255, g + int(bright_red.g * w2 * global_scale))
+                b = min(255, b + int(bright_red.b * w2 * global_scale))
+
+                # Immediate energy burst from center.
+                if burst_active:
+                    pdist = abs(pos - 0.5)
+                    if pdist < burst_radius:
+                        falloff = 1.0 - (pdist / max(1e-6, burst_radius))
+                        falloff = falloff * falloff
+                        ba = falloff * (1.0 - burst_progress) * global_scale
+                        r = min(255, r + int(bright_red.r * ba))
+                        g = min(255, g + int(bright_red.g * ba))
+                        b = min(255, b + int(bright_red.b * ba))
+
+                # Electrical sparks along waves.
+                spark = 0.0
+                for k in range(4):
+                    spark_pos = (phase * 1.6 + k * 0.241) % 1.0
+                    sd = abs(pos - spark_pos)
+                    if sd < 0.02:
+                        spark = max(spark, (1.0 - sd / 0.02) * 0.85)
+                if spark > 0:
+                    sf = spark * global_scale
+                    r = min(255, r + int(bright_red.r * sf))
+                    g = min(255, g + int(bright_red.g * sf))
+                    b = min(255, b + int(bright_red.b * sf))
+
+                colors.append(RGBColor(r, g, b))
             return colors
 
         # IDLE: slow breathing with a gentle per-device gradient.
