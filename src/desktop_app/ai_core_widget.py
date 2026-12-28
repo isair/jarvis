@@ -593,6 +593,19 @@ class AICoreWidget(QWidget):
             pulse += 0.06 * math.sin(self._elapsed * math.tau * 6)
         core_r = r * 0.16 * pulse
 
+        # Energy aura (large, layered)
+        for aura_scale, aura_alpha in ((9.0, 0.06), (7.0, 0.10), (5.0, 0.16)):
+            aura = QRadialGradient(cx, cy, core_r * aura_scale)
+            ac = QColor(primary)
+            ac.setAlpha(int(255 * aura_alpha * (0.4 + 0.6 * activation)))
+            aura.setColorAt(0, ac)
+            ac2 = QColor(primary)
+            ac2.setAlpha(0)
+            aura.setColorAt(1, ac2)
+            painter.setBrush(aura)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(cx, cy), core_r * aura_scale, core_r * aura_scale)
+
         # Core outer glow
         core_glow = QRadialGradient(cx, cy, core_r * 6)
         cg = QColor(primary)
@@ -604,6 +617,18 @@ class AICoreWidget(QWidget):
         painter.setBrush(core_glow)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(cx, cy), core_r * 7.2, core_r * 7.2)
+
+        # Transparent energy layers (concentric)
+        for layer in (4.0, 3.0, 2.2):
+            layer_grad = QRadialGradient(cx, cy, core_r * layer)
+            lc = QColor(secondary)
+            lc.setAlpha(int(40 + 30 * activation))
+            layer_grad.setColorAt(0, lc)
+            lc2 = QColor(secondary)
+            lc2.setAlpha(0)
+            layer_grad.setColorAt(1, lc2)
+            painter.setBrush(layer_grad)
+            painter.drawEllipse(QPointF(cx, cy), core_r * layer, core_r * layer)
 
         # Secondary glow ring
         sec_glow = QRadialGradient(cx, cy, core_r * 3.5)
