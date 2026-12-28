@@ -142,7 +142,7 @@ class ReaktorCoreWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         cx, cy = w / 2, h / 2
-        R = min(w, h) * 0.23
+        R = min(w, h) * 0.28
         st = self._state
         is_thinking = (st == JarvisState.THINKING)
         is_speaking = (st == JarvisState.SPEAKING)
@@ -171,7 +171,7 @@ class ReaktorCoreWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         cx, cy = w / 2, h / 2
-        R = min(w, h) * 0.23
+        R = min(w, h) * 0.28
         st = self._state
         is_thinking = (st == JarvisState.THINKING)
         is_speaking = (st == JarvisState.SPEAKING)
@@ -675,6 +675,25 @@ class ReaktorCoreWidget(QWidget):
         c = QColor(self._core_color)
         c.setAlpha(alpha)
         return c
+
+    def draw_aura(self, painter, cx, cy, R, color_hex, layers=3):
+        """Draw a large multi-layer additive aura around the core."""
+        for i in range(layers):
+            r = R * (1.5 + i * 0.8)
+            glow = QRadialGradient(cx, cy, r)
+            c = QColor(color_hex)
+            c.setAlpha(int((0.15 - i * 0.04) * 255))
+            glow.setColorAt(0, c)
+            c2 = QColor(color_hex)
+            c2.setAlpha(0)
+            glow.setColorAt(1, c2)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+            painter.setBrush(glow)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+    def apply_theme(self, theme, accent):
         if accent:
             self._core_color = accent
             self._accent = accent
