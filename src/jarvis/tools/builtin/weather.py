@@ -54,6 +54,20 @@ def _extract_place_from_user_text(text: str, cfg=None) -> Optional[str]:
     return None
 
 
+# German weather descriptions for natural spoken output
+_WMO_TO_GERMAN = {
+    0: "klarer Himmel", 1: "überwiegend klar", 2: "teilweise bewölkt",
+    3: "bewölkt", 45: "neblig", 48: "gefrierender Nebel",
+    51: "leichter Nieselregen", 53: "mäßiger Nieselregen", 55: "dichter Nieselregen",
+    56: "leichter gefrierender Nieselregen", 57: "dichter gefrierender Nieselregen",
+    61: "leichter Regen", 63: "mäßiger Regen", 65: "starker Regen",
+    66: "leichter gefrierender Regen", 67: "starker gefrierender Regen",
+    71: "leichter Schneefall", 73: "mäßiger Schneefall", 75: "starker Schneefall",
+    77: "Schneekörner", 80: "leichte Regenschauer", 81: "mäßige Regenschauer",
+    82: "starke Regenschauer", 85: "leichte Schneeschauer", 86: "starke Schneeschauer",
+    95: "Gewitter", 96: "Gewitter mit leichtem Hagel", 99: "Gewitter mit starkem Hagel",
+}
+
 # WMO Weather interpretation codes
 # https://open-meteo.com/en/docs
 WMO_CODES = {
@@ -335,93 +349,58 @@ class WeatherTool(Tool):
                 lang = "de"
             else:
                 lang = "en"
-            lines = [
-                f"Current weather in {location_display}:",
-                f"",
-                f"Conditions: {weather_desc}",
-            ]
+            # Build a concise, natural-language weather summary.
+            # Default: current conditions + today's min/max only.
+            short_name = location_display.split(",")[0].strip()
+            desc_de = _WMO_TO_GERMAN.get(weather_code, weather_desc)
 
-            observation_time = current.get("time")
-            if observation_time:
-                zone = weather_data.get("timezone")
-                zone_suffix = f" ({zone})" if zone else ""
-                lines.append(f"Local observation time: {observation_time}{zone_suffix}")
-
+            summary_parts = []
             if temp_c is not None:
-                lines.append(f"Temperature: {temp_c}°C ({temp_f}°F)")
+                summary_parts.append(f"{temp_c}°C")
+            if desc_de:
+                summary_parts.append(desc_de)
+            if wind_speed is not None and wind_speed > 20:
+                summary_parts.append(f"Wind {wind_speed} km/h")
 
-            if feels_like_c is not None and feels_like_c != temp_c:
-                lines.append(f"Feels like: {feels_like_c}°C ({feels_like_f}°F)")
-
-            if humidity is not None:
-                lines.append(f"Humidity: {humidity}%")
-
-            if wind_speed is not None:
-                wind_info = f"Wind: {wind_speed} km/h"
-                if wind_gusts and wind_gusts > wind_speed:
-                    wind_info += f" (gusts up to {wind_gusts} km/h)"
-                lines.append(wind_info)
-
-            # Append today's hourly forecast (remaining hours)
-            hourly = weather_data.get("hourly", {})
-            hourly_times = hourly.get("time", [])
-            hourly_temps = hourly.get("temperature_2m", [])
-            hourly_codes = hourly.get("weather_code", [])
-
-            if hourly_times and hourly_temps:
-                # Get current hour from the current time field
-                current_time = current.get("time", "")
-                current_hour_str = current_time[11:13] if len(current_time) >= 13 else ""
-                current_hour = int(current_hour_str) if current_hour_str.isdigit() else 0
-                today_prefix = current_time[:10] if len(current_time) >= 10 else ""
-
-                hourly_lines = []
-                for i, t in enumerate(hourly_times):
-                    if not t.startswith(today_prefix):
-                        continue
-                    hour_str = t[11:13] if len(t) >= 13 else ""
-                    hour = int(hour_str) if hour_str.isdigit() else -1
-                    # Show every 3 hours from now onwards
-                    if hour > current_hour and hour % 3 == 0 and i < len(hourly_temps) and i < len(hourly_codes):
-                        desc = WMO_CODES.get(hourly_codes[i], "")
-                        hourly_lines.append(f"  {hour:02d}:00 — {hourly_temps[i]}°C, {desc}")
-
-                if hourly_lines:
-                    lines.append("")
-                    lines.append("Tagesprognose (kommende Stunden):" if lang != "en"
-                                 else "Today's forecast (upcoming hours):")
-                    lines.extend(hourly_lines)
-
-            # Append daily forecast
             daily = weather_data.get("daily", {})
             daily_dates = daily.get("time", [])
             daily_codes = daily.get("weather_code", [])
             daily_max = daily.get("temperature_2m_max", [])
             daily_min = daily.get("temperature_2m_min", [])
 
-            if daily_dates and daily_max and daily_min:
-                lines.append("")
-                lines.append("7-Tage-Prognose:" if lang != "en" else "7-day forecast:")
-                for i, date_str in enumerate(daily_dates):
-                    if i < len(daily_max) and i < len(daily_min) and i < len(daily_codes):
-                        desc = WMO_CODES.get(daily_codes[i], "")
-                        try:
-                            weekday = date.fromisoformat(date_str).strftime("%A")
-                            if lang != "en":
-                                _weekday_de = {
-                                    "Monday": "Montag", "Tuesday": "Dienstag",
-                                    "Wednesday": "Mittwoch", "Thursday": "Donnerstag",
-                                    "Friday": "Freitag", "Saturday": "Samstag",
-                                    "Sunday": "Sonntag",
-                                }
-                                weekday = _weekday_de.get(weekday, weekday)
-                            calendar_label = f"{date_str} ({weekday})"
-                        except (TypeError, ValueError):
-                            calendar_label = str(date_str)
-                            debug_log("weather forecast row has no valid calendar date", "tools")
-                        lines.append(f"  {calendar_label}: {daily_min[i]}–{daily_max[i]}°C, {desc}")
+            today_min = daily_min[0] if daily_min else None
+            today_max = daily_max[0] if daily_max else None
 
-            reply_text = "\n".join(lines)
+            forecast_lines = []
+            _weekday_de = {
+                "Monday": "Mo", "Tuesday": "Di", "Wednesday": "Mi",
+                "Thursday": "Do", "Friday": "Fr", "Saturday": "Sa",
+                "Sunday": "So",
+            }
+            for i in range(min(3, len(daily_dates))):
+                if i < len(daily_min) and i < len(daily_max) and i < len(daily_codes):
+                    try:
+                        wd = date.fromisoformat(daily_dates[i]).strftime("%A")
+                        wd = _weekday_de.get(wd, wd[:2])
+                    except (TypeError, ValueError):
+                        wd = daily_dates[i]
+                    fc_desc = _WMO_TO_GERMAN.get(daily_codes[i], WMO_CODES.get(daily_codes[i], ""))
+                    forecast_lines.append(f"{wd}: {daily_min[i]}–{daily_max[i]}°C, {fc_desc}")
+
+            lines = []
+            lines.append(f"Wetter in {short_name}: {', '.join(summary_parts)}.")
+            if today_min is not None and today_max is not None:
+                lines.append(f"Heute: {today_min}–{today_max}°C.")
+            if forecast_lines:
+                lines.append("Kurzvorhersage: " + "; ".join(forecast_lines) + ".")
+
+            reply_text = " ".join(lines)
+
+            debug_log(f"    ✅ weather retrieved: {weather_desc}, {temp_c}°C", "tools")
+            context.user_print(f"✅ Weather for {short_name}: {weather_desc}, {temp_c}°C")
+
+            return ToolExecutionResult(success=True, reply_text=reply_text)
+
 
             debug_log(f"    ✅ weather retrieved: {weather_desc}, {temp_c}°C", "tools")
             # Use first part of location_display for concise output
