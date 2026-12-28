@@ -229,30 +229,31 @@ class RGBStateManager:
 
         if state == JarvisRGBState.THINKING:
             core = self._base_color
-            ball_white = RGBColor(0xFF, 0xFF, 0xFF)
+            white = RGBColor(0xFF, 0xFF, 0xFF)
             accent = RGBColor(0x80, 0xFF, 0xFF)
             cyan = RGBColor(0x00, 0xCF, 0xFF)
             cyan_dim = RGBColor(0x00, 0x60, 0x80)
 
-            orb1 = 0.5 + 0.42 * math.sin(phase * 0.7)
-            orb2 = 0.5 + 0.32 * math.sin(phase * 0.5 + 1.3)
-            orb3 = 0.5 + 0.38 * math.sin(phase * 0.9 + 2.7)
-            orbs = [(orb1, 0.065), (orb2, 0.045), (orb3, 0.04)]
-            orb_colors = [ball_white, accent, cyan]
+            # Three orbs with distinct paths and sizes.
+            orb1 = 0.5 + 0.40 * math.sin(phase * 0.7)
+            orb2 = 0.5 + 0.30 * math.sin(phase * 0.5 + 1.3)
+            orb3 = 0.5 + 0.36 * math.sin(phase * 0.9 + 2.7)
+            orbs = [(orb1, 0.08), (orb2, 0.055), (orb3, 0.05)]
+            orb_colors = [white, accent, cyan]
 
             trails = []
             for op, _ in orbs:
-                tp = op - 0.04 * (1 if math.cos(phase * 0.7) >= 0 else -1)
+                tp = op - 0.045 * (1 if math.cos(phase * 0.7) >= 0 else -1)
                 tp = max(0.0, min(1.0, tp))
                 trails.append(tp)
 
             meet = 0.0
-            if abs(orb1 - orb2) < 0.08:
-                meet = max(meet, 1.0 - abs(orb1 - orb2) / 0.08)
-            if abs(orb1 - orb3) < 0.08:
-                meet = max(meet, 1.0 - abs(orb1 - orb3) / 0.08)
-            if abs(orb2 - orb3) < 0.08:
-                meet = max(meet, 1.0 - abs(orb2 - orb3) / 0.08)
+            if abs(orb1 - orb2) < 0.09:
+                meet = max(meet, 1.0 - abs(orb1 - orb2) / 0.09)
+            if abs(orb1 - orb3) < 0.09:
+                meet = max(meet, 1.0 - abs(orb1 - orb3) / 0.09)
+            if abs(orb2 - orb3) < 0.09:
+                meet = max(meet, 1.0 - abs(orb2 - orb3) / 0.09)
 
             impulse_phase = (phase * 0.25) % 1.0
             impulse_active = impulse_phase < 0.12
@@ -270,16 +271,29 @@ class RGBStateManager:
                 for (op, radius), col in zip(orbs, orb_colors):
                     od = abs(pos - op)
                     if od < radius:
-                        of_ = (1.0 - (od / radius)) ** 2
-                        os_ = of_ * global_scale
-                        r = min(255, r + int(col.r * os_))
-                        g = min(255, g + int(col.g * os_))
-                        b = min(255, b + int(col.b * os_))
+                        # multi-layer halo
+                        inner = max(0.0, 1.0 - (od / (radius * 0.35)))
+                        mid = max(0.0, 1.0 - (od / (radius * 0.7)))
+                        outer = max(0.0, 1.0 - (od / radius))
+                        inner = inner * inner
+                        mid = mid * mid * 0.7
+                        outer = outer * outer * 0.4
+                        layer = (inner + mid + outer) * global_scale
+                        r = min(255, r + int(col.r * layer))
+                        g = min(255, g + int(col.g * layer))
+                        b = min(255, b + int(col.b * layer))
+                        # outer cyan energy ring
+                        if radius * 0.7 < od < radius:
+                            ring = (1.0 - (od - radius * 0.7) / (radius * 0.3))
+                            ring = ring * ring * 0.5 * global_scale
+                            r = min(255, r + int(cyan.r * ring))
+                            g = min(255, g + int(cyan.g * ring))
+                            b = min(255, b + int(cyan.b * ring))
 
                 for tp in trails:
                     td = abs(pos - tp)
-                    if td < 0.06:
-                        tr = (1.0 - (td / 0.06)) ** 2 * 0.5
+                    if td < 0.07:
+                        tr = (1.0 - (td / 0.07)) ** 2 * 0.55
                         ts = tr * global_scale
                         r = min(255, r + int(cyan_dim.r * ts))
                         g = min(255, g + int(cyan_dim.g * ts))
@@ -288,12 +302,12 @@ class RGBStateManager:
                 if meet > 0:
                     mid = (orb1 + orb2) / 2.0
                     md = abs(pos - mid)
-                    if md < 0.12:
-                        mf = (1.0 - (md / 0.12)) ** 2 * meet
+                    if md < 0.14:
+                        mf = (1.0 - (md / 0.14)) ** 2 * meet * 0.9
                         ms = mf * global_scale
-                        r = min(255, r + int(ball_white.r * ms))
-                        g = min(255, g + int(ball_white.g * ms))
-                        b = min(255, b + int(ball_white.b * ms))
+                        r = min(255, r + int(white.r * ms))
+                        g = min(255, g + int(white.g * ms))
+                        b = min(255, b + int(white.b * ms))
 
                 if impulse_active:
                     idist = abs(pos - impulse_center)
@@ -322,7 +336,7 @@ class RGBStateManager:
                 mic_factor = 0.7 + 0.3 * max(0.0, min(1.0, float(mic)))
 
             # Moving wave center (bidirectional, slow enough to see).
-            wave_cycle = (phase * 0.6) % 2.0
+            wave_cycle = (phase * 0.78) % 2.0
             wave_center = wave_cycle if wave_cycle < 1.0 else 2.0 - wave_cycle
 
             for index in range(count):
