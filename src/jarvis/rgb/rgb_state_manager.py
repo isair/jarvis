@@ -18,6 +18,11 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
+try:
+    from ..mic_level import read_mic_level as _read_mic_level
+except Exception:  # pragma: no cover
+    def _read_mic_level(*_a, **_k):
+        return None
 
 from .openrgb_controller import (
     OpenRGBClient,
@@ -314,56 +319,63 @@ class RGBStateManager:
 
         if state == JarvisRGBState.LISTENING:
             core = self._base_color
-            red_core = RGBColor(0xFF, 0x00, 0x00)
-            red_bright = RGBColor(0xFF, 0x20, 0x20)
+            red_core = RGBColor(0xFF, 0x20, 0x20)
+            red_bright = RGBColor(0xFF, 0x00, 0x00)
             red_mid = RGBColor(0xCC, 0x00, 0x00)
-            now = time.monotonic()
-            burst_age = now - getattr(self, "_state_entered_at", now)
-            burst_active = burst_age < 0.4
-            burst_progress = min(1.0, burst_age / 0.4) if burst_active else 1.0
-            burst_radius = 0.06 + burst_progress * 0.55
+            red_dark = RGBColor(0x66, 0x00, 0x00)
 
-            wave_cycle = (phase * 1.6) % 2.0
-            wave_center = wave_cycle if wave_cycle < 1.0 else 2.0 - wave_cycle
-            wave2_cycle = (phase * 1.6 + 0.4) % 2.0
-            wave2_center = wave2_cycle if wave2_cycle < 1.0 else 2.0 - wave2_cycle
+            # Optional mic level (0..1), fallback to time-based pulse.
+            mic = None
+            try:
+                mic = _read_mic_level(max_age_s=0.75)
+            except Exception:
+                mic = None
+            mic_factor = 1.0
+            if mic is not None:
+                mic_factor = 0.7 + 0.3 * max(0.0, min(1.0, float(mic)))
 
+            # Slow calm pulses (multiple overlapping rings).
             for index in range(count):
                 pos = index / max(1, count - 1)
+                dist = abs(pos - 0.5)
 
-                # Dimmed core background (~10%).
-                r = int(core.r * 0.10 * global_scale)
-                g = int(core.g * 0.10 * global_scale)
-                b = int(core.b * 0.10 * global_scale)
+                # Dimmed core background (~8%).
+                r = int(core.r * 0.08 * global_scale)
+                g = int(core.g * 0.08 * global_scale)
+                b = int(core.b * 0.08 * global_scale)
 
-                # Primary wave (pure red, no g/b bleed).
-                d1 = abs(pos - wave_center)
-                w1 = max(0.0, 1.0 - d1 * 2.2) ** 2
-                r = min(255, r + int(red_bright.r * w1 * 0.95 * global_scale))
+                # Three slow expanding rings from center.
+                pulse_sum = 0.0
+                for k in range(3):
+                    ring_phase = (phase * 0.45 + k * 0.33) % 1.0
+                    ring_radius = 0.05 + ring_phase * 0.55
+                    if dist < ring_radius:
+                        falloff = 1.0 - (dist / max(1e-6, ring_radius))
+                        falloff = falloff ** 1.6
+                        pulse_sum += falloff * (1.0 - ring_phase) * 0.55
 
-                # Secondary wave.
-                d2 = abs(pos - wave2_center)
-                w2 = max(0.0, 1.0 - d2 * 2.8) ** 2 * 0.6
-                r = min(255, r + int(red_mid.r * w2 * global_scale))
+                # Gentle breathing of the core.
+                breathe = 0.5 + 0.5 * math.sin(phase * math.tau * 0.35)
+                pulse_sum += 0.15 * breathe
 
-                # Burst.
-                if burst_active:
-                    pdist = abs(pos - 0.5)
-                    if pdist < burst_radius:
-                        falloff = (1.0 - (pdist / max(1e-6, burst_radius))) ** 2
-                        ba = falloff * (1.0 - burst_progress) * global_scale
-                        r = min(255, r + int(red_bright.r * ba))
+                pulse_sum = min(1.0, pulse_sum * mic_factor)
+                # Red gradient: center bright red, edges dark red.
+                if dist < 0.35:
+                    blend = 1.0 - (dist / 0.35)
+                    rr = int(red_bright.r * (0.4 + 0.6 * blend) * pulse_sum * global_scale)
+                    gg = 0
+                    bb = 0
+                else:
+                    rr = int(red_mid.r * pulse_sum * 0.6 * global_scale)
+                    gg = 0
+                    bb = 0
+                r = min(255, r + rr)
+                g = min(255, g + gg)
+                b = min(255, b + bb)
 
-                # Sparks (red only).
-                spark = 0.0
-                for k in range(4):
-                    spark_pos = (phase * 1.9 + k * 0.237) % 1.0
-                    sd = abs(pos - spark_pos)
-                    if sd < 0.018:
-                        spark = max(spark, (1.0 - sd / 0.018) * 0.8)
-                if spark > 0:
-                    sf = spark * global_scale
-                    r = min(255, r + int(red_bright.r * sf))
+                # Subtle dark-red tail.
+                tail = max(0.0, 1.0 - dist * 1.4) * 0.15 * global_scale
+                r = min(255, r + int(red_dark.r * tail))
 
                 colors.append(RGBColor(r, g, b))
             return colors
