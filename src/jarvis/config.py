@@ -651,6 +651,7 @@ def get_default_config() -> Dict[str, Any]:
         "push_to_talk_key": "Key.ctrl",
         "push_to_talk_enabled": False,
         "push_to_talk_global_capture": True,
+        "push_to_talk_mode": "auto",
 
         # OpenRGB Peripheral Lighting (Phase 31)
         # RGB lighting is optional; disabled by default. When enabled,

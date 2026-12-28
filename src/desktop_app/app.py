@@ -2226,7 +2226,19 @@ class JarvisSystemTray:
         from desktop_app.settings_window import SettingsWindow
         from PyQt6.QtWidgets import QMessageBox
 
-        dialog = SettingsWindow(rgb_actions=self._make_rgb_actions())
+        dialog = SettingsWindow(
+            rgb_actions=self._make_rgb_actions(),
+            ptt_controller=self._ptt_controller,
+        )
+        try:
+            self._ptt_controller.global_hotkey_status.connect(
+                dialog.on_global_hotkey_status
+            )
+            dialog.on_global_hotkey_status(
+                self._ptt_controller.global_hotkey_status_text()
+            )
+        except Exception:
+            pass
         result = dialog.exec()
 
         if result == QDialog.DialogCode.Accepted:

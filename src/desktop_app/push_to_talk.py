@@ -43,6 +43,7 @@ class PushToTalkController(QObject):
     transcript_ready = pyqtSignal(str)
     error = pyqtSignal(str)
     global_hotkey_unavailable = pyqtSignal(str)
+    global_hotkey_status = pyqtSignal(str)
 
     def __init__(self, config=None, send_command: Optional[Callable[..., bool]] = None,
                  play_sound: Optional[Callable[[str], None]] = None, parent=None,
@@ -62,6 +63,7 @@ class PushToTalkController(QObject):
         self._ack_timer: Optional[threading.Timer] = None
         self._awaiting: Optional[tuple[str, str]] = None
         self._press_sent = False
+        self._global_hotkey_status = "Global capture: not started"
         self._shutdown = threading.Event()
 
     @property
@@ -88,6 +90,8 @@ class PushToTalkController(QObject):
             debug_log(f"[PTT-KEY] global hotkey unavailable: {reason}", "ptt")
             self.global_hotkey_unavailable.emit(reason)
         else:
+            self._global_hotkey_status = "Global capture: disabled (focused capture only)"
+            self.global_hotkey_status.emit(self._global_hotkey_status)
             debug_log("[PTT-KEY] global capture disabled; using Qt focused fallback", "ptt")
         # Focused fallback (required on Wayland and when global hooks fail).
         self._install_focus_filter()
@@ -100,8 +104,19 @@ class PushToTalkController(QObject):
             mode = str(getattr(load_settings(), "push_to_talk_mode", "auto") or "auto")
         except Exception:
             mode = "auto"
-        self._global_hotkey = GlobalHotkey(self.key, self._on_press, self._on_release)
-        return self._global_hotkey.start(mode)
+        self._global_hotkey = GlobalHotkey(
+            self.key,
+            self._on_press,
+            self._on_release,
+            on_error=lambda message: self.error.emit(message),
+        )
+        ok, reason = self._global_hotkey.start(mode)
+        self._global_hotkey_status = self._global_hotkey.status
+        self.global_hotkey_status.emit(self._global_hotkey_status)
+        return ok, reason
+
+    def global_hotkey_status_text(self) -> str:
+        return self._global_hotkey_status
 
     def _global_capture_available(self) -> bool:
         try:
@@ -150,6 +165,8 @@ class PushToTalkController(QObject):
             except Exception:
                 pass
             self._global_hotkey = None
+            self._global_hotkey_status = "Global capture stopped"
+            self.global_hotkey_status.emit(self._global_hotkey_status)
         if self._listener is not None:
             try:
                 self._listener.stop()

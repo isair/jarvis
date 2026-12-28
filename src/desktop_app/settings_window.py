@@ -313,7 +313,7 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("push_to_talk_enabled", "Push-to-Talk Enabled",
       "Enable push-to-talk mode",
       "voice_control", "bool")
-    f("push_to_talk_global", "Global Push-to-Talk",
+    f("push_to_talk_global_capture", "Global Push-to-Talk",
       "Use a system-wide hotkey when supported (Wayland may fall back to focused capture)",
       "voice_control", "bool")
     f("push_to_talk_mode", "Global PTT Mode",
@@ -542,13 +542,15 @@ def get_input_devices() -> List[tuple[str, str]]:
 class SettingsWindow(QDialog):
     """Auto-generated settings UI driven by config field metadata."""
 
-    def __init__(self, parent=None, rgb_actions: Optional[dict] = None):
+    def __init__(self, parent=None, rgb_actions: Optional[dict] = None,
+             ptt_controller=None):
         super().__init__(parent)
         self.setWindowTitle("⚙️ Jarvis Settings")
         self.setMinimumSize(780, 560)
         self.resize(840, 620)
         self._widgets: Dict[str, Any] = {}  # key -> widget
         self._rgb_actions = rgb_actions or {}  # key -> widget
+        self._ptt_controller = ptt_controller
         self._config_path = get_config_path()
         self._current_config = _load_json(self._config_path)
         self._defaults = get_default_config()
@@ -926,6 +928,25 @@ class SettingsWindow(QDialog):
         ptt_layout.setContentsMargins(0, 0, 0, 0)
         ptt_layout.setSpacing(8)
 
+        ptt_layout.addWidget(QLabel("Global PTT Mode"))
+        ptt_mode_combo = QComboBox()
+        ptt_mode_combo.addItem("Auto (hold preferred, toggle fallback)", "auto")
+        ptt_mode_combo.addItem("Hold-to-Talk", "hold")
+        ptt_mode_combo.addItem("Single-Key Toggle", "toggle")
+        _mode_index = ptt_mode_combo.findData(
+            str(self._merged.get("push_to_talk_mode", "auto") or "auto")
+        )
+        if _mode_index >= 0:
+            ptt_mode_combo.setCurrentIndex(_mode_index)
+        ptt_mode_combo.setToolTip(
+            "Hold-to-Talk uses the native KGlobalAccel helper on KDE Wayland. "
+            "Single-Key Toggle uses the same helper (press again to stop); "
+            "the XDG portal is a last-resort fallback. Auto prefers hold "
+            "and falls back to toggle. Changes apply when Jarvis restarts."
+        )
+        self._voice_widgets["ptt_mode"] = ptt_mode_combo
+        ptt_layout.addWidget(ptt_mode_combo)
+
         global_capture = QCheckBox("Global key capture (X11 / supported Wayland)")
         global_capture.setChecked(bool(self._merged.get("push_to_talk_global_capture", True)))
         global_capture.setToolTip(
@@ -939,26 +960,7 @@ class SettingsWindow(QDialog):
         global_status.setWordWrap(True)
         global_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
         self._voice_widgets["global_status"] = global_status
-        _glob = bool(self._merged.get("push_to_talk_global_capture", True))
-        try:
-            from PyQt6.QtGui import QGuiApplication
-            _plat = QGuiApplication.platformName().lower()
-        except Exception:
-            _plat = ""
-        if not _glob:
-            _txt = "Global capture: disabled (focused capture only)"
-        elif "wayland" in _plat:
-            _helper = os.environ.get("JARVIS_KGLOBALACCEL_HELPER") or shutil.which("jarvis_kglobalaccel_helper")
-            if _helper:
-                _txt = "Global: Hold-to-Talk aktiv (native KGlobalAccel helper)"
-            else:
-                _txt = ("Global: Toggle aktiv (XDG portal, single-key toggle; "
-                        "native helper not built; Wayland has no raw key-up)")
-        elif os.environ.get("JARVIS_KGLOBALACCEL_HELPER") or shutil.which("jarvis_kglobalaccel_helper"):
-            _txt = "Global: Hold-to-Talk aktiv (native KGlobalAccel helper)"
-        else:
-            _txt = "Global: Hold-to-Talk aktiv (X11 global key listener)"
-        global_status.setText(_txt)
+        self._update_global_status()
         ptt_layout.addWidget(global_status)
 
         whisper_label = QLabel("Whisper: checking...")
@@ -1094,6 +1096,57 @@ class SettingsWindow(QDialog):
         except Exception as exc:
             QMessageBox.warning(self, "Sound", f"Could not play sound: {exc}")
 
+    def _update_global_status(self) -> None:
+        label = self._voice_widgets.get("global_status")
+        if label is None:
+            return
+        controller = getattr(self, "_ptt_controller", None)
+        if controller is not None:
+            text = controller.global_hotkey_status_text()
+        else:
+            try:
+                from PyQt6.QtGui import QGuiApplication
+                plat = QGuiApplication.platformName().lower()
+            except Exception:
+                plat = ""
+            if not bool(self._merged.get("push_to_talk_global_capture", True)):
+                text = "Global capture: disabled (focused capture only)"
+            else:
+                mode = str(self._merged.get("push_to_talk_mode", "auto") or "auto")
+                mode_labels = {
+                    "auto": "Auto (hold preferred, toggle fallback)",
+                    "hold": "Hold-to-Talk",
+                    "toggle": "Single-Key Toggle",
+                }
+                if "wayland" in plat:
+                    text = (f"Global PTT mode: {mode_labels.get(mode, mode)}. "
+                            "Registration is checked when Jarvis starts; "
+                            "hold-to-talk needs the native KGlobalAccel helper.")
+                else:
+                    text = (f"Global PTT mode: {mode_labels.get(mode, mode)}. "
+                            "X11 uses a global key listener.")
+        label.setText(str(text))
+        lowered = str(text).lower()
+        if "failed" in lowered or "lost" in lowered or "not started" in lowered:
+            label.setStyleSheet("color: #f59e0b; font-size: 11px;")
+        elif "disabled" in lowered or "stopped" in lowered:
+            label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        else:
+            label.setStyleSheet("color: #22c55e; font-size: 11px;")
+
+    def on_global_hotkey_status(self, status: str) -> None:
+        label = self._voice_widgets.get("global_status")
+        if label is None:
+            return
+        label.setText(str(status))
+        lowered = str(status).lower()
+        if "failed" in lowered or "lost" in lowered or "not started" in lowered:
+            label.setStyleSheet("color: #f59e0b; font-size: 11px;")
+        elif "disabled" in lowered or "stopped" in lowered:
+            label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        else:
+            label.setStyleSheet("color: #22c55e; font-size: 11px;")
+
     def _update_voice_status(self) -> None:
         whisper_label = self._voice_widgets.get("whisper_label")
         mic_label = self._voice_widgets.get("mic_label")
@@ -1130,6 +1183,9 @@ class SettingsWindow(QDialog):
             "push_to_talk_global_capture": bool(
                 self._voice_widgets["global_capture"].isChecked()
             ),
+            "push_to_talk_mode": str(
+                self._voice_widgets["ptt_mode"].currentData() or "auto"
+            ),
         }
 
     def _apply_voice_values(self, values: Dict[str, Any]) -> None:
@@ -1140,6 +1196,12 @@ class SettingsWindow(QDialog):
         if "push_to_talk_key" in values:
             self._merged["push_to_talk_key"] = str(values["push_to_talk_key"])
             self._refresh_voice_key()
+        if "push_to_talk_mode" in values:
+            combo = self._voice_widgets.get("ptt_mode")
+            if combo is not None:
+                idx = combo.findData(str(values["push_to_talk_mode"]))
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
 
     # -- MCP management page ------------------------------------------------
 
@@ -1365,7 +1427,8 @@ class SettingsWindow(QDialog):
         try:
             voice_values = self._get_voice_values()
             defaults = get_default_config()
-            for _k in ("voice_control_mode", "push_to_talk_key", "push_to_talk_enabled"):
+            for _k in ("voice_control_mode", "push_to_talk_key", "push_to_talk_enabled",
+                   "push_to_talk_global_capture", "push_to_talk_mode"):
                 config.pop(_k, None)
             if voice_values:
                 for _k, _v in voice_values.items():
