@@ -221,147 +221,149 @@ class RGBStateManager:
             return colors
 
         if state == JarvisRGBState.THINKING:
-            # Neural thinking: dimmed core background + travelling wave +
-            # expanding central pulse + sparse synapse sparks.
             core = self._base_color
-            white = RGBColor(0xFF, 0xFF, 0xFF)
-            # Highlight color mixes the core color with white.
-            highlight = RGBColor(
-                min(255, int(core.r * 0.5 + white.r * 0.5)),
-                min(255, int(core.g * 0.5 + white.g * 0.5)),
-                min(255, int(core.b * 0.5 + white.b * 0.5)),
-            )
-            # Period of the central pulse varies slightly (1.5-2.5 s).
-            pulse_period = 2.0 + 0.4 * math.sin(phase * 0.37)
-            pulse_age = phase % pulse_period
-            pulse_active = pulse_age < 0.7
-            pulse_progress = (pulse_age / 0.7) if pulse_active else 1.0
-            pulse_radius = 0.15 + pulse_progress * 0.55
+            ball_white = RGBColor(0xFF, 0xFF, 0xFF)
+            accent = RGBColor(0x80, 0xFF, 0xFF)
+            cyan = RGBColor(0x00, 0xCF, 0xFF)
+            cyan_dim = RGBColor(0x00, 0x60, 0x80)
 
-            # Wave travels left->right then right->left.
-            wave_cycle = (phase * 0.45) % 2.0
-            if wave_cycle < 1.0:
-                wave_center = wave_cycle
-            else:
-                wave_center = 2.0 - wave_cycle
+            speed = 0.55
+            t = (phase * speed) % 2.0
+            def ease(x):
+                x = max(0.0, min(1.0, x))
+                return x * x * (3 - 2 * x)
+            ball_pos = ease(t) if t < 1.0 else 1.0 - ease(t - 1.0)
+
+            bounce_pulse = 0.0
+            edge_dist = min(ball_pos, 1.0 - ball_pos)
+            if edge_dist < 0.06:
+                bounce_pulse = max(0.0, 1.0 - edge_dist / 0.06)
+
+            trail_positions = []
+            direction = 1 if t < 1.0 else -1
+            for k in range(6):
+                tp = ball_pos - (k + 1) * 0.035 * direction
+                tp = max(0.0, min(1.0, tp))
+                trail_positions.append((tp, 1.0 - k / 6.0))
+
+            impulse_phase = (phase * 0.3) % 1.0
+            impulse_active = impulse_phase < 0.15
+            impulse_center = 0.25 + 0.5 * (1 if int(phase) % 2 == 0 else 0)
+            impulse_radius = 0.08 + impulse_phase * 0.3
+            impulse_strength = (1.0 - impulse_phase / 0.15) if impulse_active else 0.0
+
+            spark_positions = [(phase * 0.4 + k * 0.271) % 1.0 for k in range(4)]
 
             for index in range(count):
                 pos = index / max(1, count - 1)
 
-                # 1. Dimmed core background (10-20%).
-                r = int(core.r * 0.15 * global_scale)
-                g = int(core.g * 0.15 * global_scale)
-                b = int(core.b * 0.15 * global_scale)
+                r = int(core.r * 0.12 * global_scale)
+                g = int(core.g * 0.12 * global_scale)
+                b = int(core.b * 0.12 * global_scale)
 
-                # 2. Travelling neural wave with soft glow.
-                dist = abs(pos - wave_center)
-                wave = max(0.0, 1.0 - dist * 2.6)
-                wave = wave * wave  # soften
-                glow = max(0.0, 1.0 - dist * 1.6)
-                glow = glow * glow * 0.6
-                wfactor = (wave * 0.85 + glow * 0.4) * global_scale
-                r = min(255, r + int(highlight.r * wfactor))
-                g = min(255, g + int(highlight.g * wfactor))
-                b = min(255, b + int(highlight.b * wfactor))
+                ball_dist = abs(pos - ball_pos)
+                ball_radius = 0.05
+                if ball_dist < ball_radius:
+                    bf = (1.0 - (ball_dist / ball_radius)) ** 2
+                    bs = bf * global_scale
+                    r = min(255, r + int(ball_white.r * bs))
+                    g = min(255, g + int(ball_white.g * bs))
+                    b = min(255, b + int(ball_white.b * bs))
 
-                # 3. Central expanding pulse.
-                if pulse_active:
-                    pdist = abs(pos - 0.5)
-                    if pdist < pulse_radius:
-                        falloff = 1.0 - (pdist / max(1e-6, pulse_radius))
-                        falloff = falloff * falloff
-                        p_brightness = falloff * (1.0 - pulse_progress) * 0.9 * global_scale
-                        r = min(255, r + int(white.r * p_brightness))
-                        g = min(255, g + int(white.g * p_brightness))
-                        b = min(255, b + int(white.b * p_brightness))
+                for tp, tfactor in trail_positions:
+                    td = abs(pos - tp)
+                    if td < 0.04:
+                        tr = (1.0 - (td / 0.04)) ** 2 * tfactor * 0.7
+                        ts = tr * global_scale
+                        r = min(255, r + int(cyan.r * ts))
+                        g = min(255, g + int(cyan.g * ts))
+                        b = min(255, b + int(cyan.b * ts))
 
-                # 4. Synapse sparks (sparse, deterministic).
+                if bounce_pulse > 0:
+                    edge = 0.0 if ball_pos < 0.5 else 1.0
+                    pdist = abs(pos - edge)
+                    if pdist < 0.15:
+                        pf = (1.0 - (pdist / 0.15)) ** 2 * bounce_pulse
+                        ps = pf * global_scale
+                        r = min(255, r + int(accent.r * ps))
+                        g = min(255, g + int(accent.g * ps))
+                        b = min(255, b + int(accent.b * ps))
+
+                if impulse_active:
+                    idist = abs(pos - impulse_center)
+                    if idist < impulse_radius:
+                        if_ = (1.0 - (idist / impulse_radius)) ** 2 * impulse_strength
+                        is_ = if_ * global_scale
+                        r = min(255, r + int(cyan_dim.r * is_))
+                        g = min(255, g + int(cyan_dim.g * is_))
+                        b = min(255, b + int(cyan_dim.b * is_))
+
                 spark = 0.0
-                for k in range(3):
-                    spark_pos = (phase * 0.6 + k * 0.317) % 1.0
-                    sd = abs(pos - spark_pos)
-                    if sd < 0.025:
-                        spark = max(spark, (1.0 - sd / 0.025) * 0.7)
+                for sp in spark_positions:
+                    sd = abs(pos - sp)
+                    if sd < 0.02:
+                        spark = max(spark, (1.0 - sd / 0.02) * 0.6)
                 if spark > 0:
                     sf = spark * global_scale
-                    r = min(255, r + int(white.r * sf))
-                    g = min(255, g + int(white.g * sf))
-                    b = min(255, b + int(white.b * sf))
+                    r = min(255, r + int(accent.r * sf))
+                    g = min(255, g + int(accent.g * sf))
+                    b = min(255, b + int(accent.b * sf))
 
                 colors.append(RGBColor(r, g, b))
             return colors
 
         if state == JarvisRGBState.LISTENING:
-            # Red Alert Wave: fast bidirectional red waves + immediate
-            # energy burst on entry + electrical sparks.
             core = self._base_color
-            red = RGBColor(0xFF, 0x20, 0x20)
-            bright_red = RGBColor(0xFF, 0x50, 0x50)
+            red_core = RGBColor(0xFF, 0x00, 0x00)
+            red_bright = RGBColor(0xFF, 0x20, 0x20)
+            red_mid = RGBColor(0xCC, 0x00, 0x00)
             now = time.monotonic()
             burst_age = now - getattr(self, "_state_entered_at", now)
-            burst_active = burst_age < 0.45
-            burst_progress = min(1.0, burst_age / 0.45) if burst_active else 1.0
-            burst_radius = 0.05 + burst_progress * 0.6
+            burst_active = burst_age < 0.4
+            burst_progress = min(1.0, burst_age / 0.4) if burst_active else 1.0
+            burst_radius = 0.06 + burst_progress * 0.55
 
-            # Fast waves: 2-3x THINKING speed.
-            wave_cycle = (phase * 1.3) % 2.0
-            if wave_cycle < 1.0:
-                wave_center = wave_cycle
-            else:
-                wave_center = 2.0 - wave_cycle
-            wave2_cycle = (phase * 1.3 + 0.35) % 2.0
-            if wave2_cycle < 1.0:
-                wave2_center = wave2_cycle
-            else:
-                wave2_center = 2.0 - wave2_cycle
+            wave_cycle = (phase * 1.6) % 2.0
+            wave_center = wave_cycle if wave_cycle < 1.0 else 2.0 - wave_cycle
+            wave2_cycle = (phase * 1.6 + 0.4) % 2.0
+            wave2_center = wave2_cycle if wave2_cycle < 1.0 else 2.0 - wave2_cycle
 
             for index in range(count):
                 pos = index / max(1, count - 1)
 
-                # Dimmed core background (~12%).
-                r = int(core.r * 0.12 * global_scale)
-                g = int(core.g * 0.12 * global_scale)
-                b = int(core.b * 0.12 * global_scale)
+                # Dimmed core background (~10%).
+                r = int(core.r * 0.10 * global_scale)
+                g = int(core.g * 0.10 * global_scale)
+                b = int(core.b * 0.10 * global_scale)
 
-                # Primary fast wave.
+                # Primary wave (pure red, no g/b bleed).
                 d1 = abs(pos - wave_center)
-                w1 = max(0.0, 1.0 - d1 * 2.4)
-                w1 = w1 * w1
-                r = min(255, r + int(red.r * w1 * 0.9 * global_scale))
-                g = min(255, g + int(red.g * w1 * 0.9 * global_scale))
-                b = min(255, b + int(red.b * w1 * 0.9 * global_scale))
+                w1 = max(0.0, 1.0 - d1 * 2.2) ** 2
+                r = min(255, r + int(red_bright.r * w1 * 0.95 * global_scale))
 
-                # Secondary offset wave (counter direction feel).
+                # Secondary wave.
                 d2 = abs(pos - wave2_center)
-                w2 = max(0.0, 1.0 - d2 * 3.0)
-                w2 = w2 * w2 * 0.5
-                r = min(255, r + int(bright_red.r * w2 * global_scale))
-                g = min(255, g + int(bright_red.g * w2 * global_scale))
-                b = min(255, b + int(bright_red.b * w2 * global_scale))
+                w2 = max(0.0, 1.0 - d2 * 2.8) ** 2 * 0.6
+                r = min(255, r + int(red_mid.r * w2 * global_scale))
 
-                # Immediate energy burst from center.
+                # Burst.
                 if burst_active:
                     pdist = abs(pos - 0.5)
                     if pdist < burst_radius:
-                        falloff = 1.0 - (pdist / max(1e-6, burst_radius))
-                        falloff = falloff * falloff
+                        falloff = (1.0 - (pdist / max(1e-6, burst_radius))) ** 2
                         ba = falloff * (1.0 - burst_progress) * global_scale
-                        r = min(255, r + int(bright_red.r * ba))
-                        g = min(255, g + int(bright_red.g * ba))
-                        b = min(255, b + int(bright_red.b * ba))
+                        r = min(255, r + int(red_bright.r * ba))
 
-                # Electrical sparks along waves.
+                # Sparks (red only).
                 spark = 0.0
                 for k in range(4):
-                    spark_pos = (phase * 1.6 + k * 0.241) % 1.0
+                    spark_pos = (phase * 1.9 + k * 0.237) % 1.0
                     sd = abs(pos - spark_pos)
-                    if sd < 0.02:
-                        spark = max(spark, (1.0 - sd / 0.02) * 0.85)
+                    if sd < 0.018:
+                        spark = max(spark, (1.0 - sd / 0.018) * 0.8)
                 if spark > 0:
                     sf = spark * global_scale
-                    r = min(255, r + int(bright_red.r * sf))
-                    g = min(255, g + int(bright_red.g * sf))
-                    b = min(255, b + int(bright_red.b * sf))
+                    r = min(255, r + int(red_bright.r * sf))
 
                 colors.append(RGBColor(r, g, b))
             return colors
