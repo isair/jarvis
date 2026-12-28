@@ -198,6 +198,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0.5, QColor("#030e14"))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
 
         br = R * pulse
         primary = self._core_qcolor(255)
@@ -401,6 +402,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Triangle segments
         for i in range(3):
@@ -433,6 +435,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Plasma clouds
         for i in range(5):
@@ -460,6 +463,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Electric arcs
         for i in range(6):
@@ -490,6 +494,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Hexagonal rings
         for ring in range(1, 4):
@@ -523,6 +528,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Rotating segments
         for i in range(8):
@@ -546,6 +552,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Star rays
         for i in range(12):
@@ -579,6 +586,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Radiating rays
         for i in range(16):
@@ -607,6 +615,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Distorted rings (pulled inward)
         for i in range(5):
@@ -637,6 +646,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(1, QColor("#010406"))
         painter.fillRect(0, 0, w, h, bg)
+        self.draw_aura(painter, cx, cy, R, self._core_color, 3)
         primary = QColor(self._core_color)
         # Network nodes
         nodes = []
