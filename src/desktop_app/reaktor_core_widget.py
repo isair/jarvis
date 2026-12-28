@@ -54,7 +54,7 @@ class ReaktorCoreWidget(QWidget):
         self._a3 = 0.0
         self._sparks = []
         random.seed(42)
-        for _ in range(90):
+        for _ in range(42):
             self._sparks.append({
                 "a": random.random() * TAU,
                 "r": 0.3 + random.random() * 1.1,
@@ -95,7 +95,10 @@ class ReaktorCoreWidget(QWidget):
         self._a1 += dt * (0.18 + speed_think + speed_speak * 0.3)
         self._a2 -= dt * (0.3 + speed_think * 1.3 + speed_speak * 0.5)
         self._a3 += dt * (0.9 + speed_think * 2.5 + level * 2)
-        self.update()
+        now = time.monotonic()
+        if now - getattr(self, "_last_paint", 0.0) >= 1.0 / 30.0:
+            self._last_paint = now
+            self.update()
 
     def _core_qcolor(self, alpha=255):
         c = QColor(self._core_color)
