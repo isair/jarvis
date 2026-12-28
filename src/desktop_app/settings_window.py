@@ -469,6 +469,29 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Time tolerance for echo detection",
       "advanced", "float", min_val=0.0, max_val=2.0, step=0.05, suffix="s")
 
+    # --- OpenRGB Peripheral Lighting ---
+    f("rgb_enabled", "OpenRGB Integration",
+      "Drive keyboard/mouse RGB lighting with Jarvis core color and effects",
+      "features", "bool")
+    f("rgb_host", "OpenRGB Host",
+      "OpenRGB SDK server host (default 127.0.0.1)",
+      "features", "str")
+    f("rgb_port", "OpenRGB Port",
+      "OpenRGB SDK port (default 6742)",
+      "features", "int", min_val=1, max_val=65535, step=1)
+    f("rgb_brightness", "Global Brightness",
+      "Global LED brightness 0-100",
+      "features", "int", min_val=0, max_val=100, step=1)
+    f("rgb_animation_speed", "Animation Speed",
+      "Animation speed multiplier (0.5 slow - 2.0 fast)",
+      "features", "float", min_val=0.1, max_val=3.0, step=0.1)
+    f("rgb_audio_reaction", "Audio Reaction",
+      "Make LEDs react to TTS audio amplitude during SPEAKING",
+      "features", "bool")
+    f("rgb_test_mode", "Test Mode",
+      "Run a 2-second test effect when enabled",
+      "features", "bool")
+
     return fields
 
 

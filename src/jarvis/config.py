@@ -603,6 +603,9 @@ def get_default_config() -> Dict[str, Any]:
         "wake_aliases": ["joris", "charis", "chavis", "jar is", "jaivis", "jervis", "jarvus", "jarviz", "javis", "jairus", "jarryst", "chyrus"],
         "wake_fuzzy_ratio": 0.78,
 
+        # OpenRGB Peripheral Lighting
+        "rgb_base_color": "#ef4444",  # Default Crimson, synced to core theme
+
         # Whisper Speech Recognition
         "whisper_model": "tiny",
         "whisper_backend": "auto",  # "auto" (MLX on Apple Silicon, else faster-whisper), "mlx", or "faster-whisper"
@@ -641,6 +644,19 @@ def get_default_config() -> Dict[str, Any]:
         "push_to_talk_key": "Key.ctrl",
         "push_to_talk_enabled": False,
         "push_to_talk_global_capture": True,
+
+        # OpenRGB Peripheral Lighting (Phase 31)
+        # RGB lighting is optional; disabled by default. When enabled,
+        # Jarvis drives selected devices via the OpenRGB SDK. Core color
+        # is taken from the active core theme (see ui_core_theme etc.).
+        "rgb_enabled": False,
+        "rgb_host": "127.0.0.1",
+        "rgb_port": 6742,
+        "rgb_devices": [],  # list of name fragments, e.g. ["HyperX", "ROCCAT"]
+        "rgb_brightness": 80,  # 0-100
+        "rgb_animation_speed": 1.0,  # 0.5-2.0
+        "rgb_audio_reaction": True,
+        "rgb_test_mode": False,
         "ui_theme": "dark_amber",
         "ui_accent_color": "#f59e0b",
         "ui_core_theme": "classic_amber",
@@ -661,7 +677,8 @@ def get_default_config() -> Dict[str, Any]:
         "echo_energy_threshold": 2.0,
         "echo_tolerance": 0.3,  # Time tolerance for echo detection timing
 
-        # Audio Wake Word Detection
+        # Add rgb_base_color default to config
+        "rgb_base_color": "#ef4444",  # Default Crimson, synced to core theme
         # Intent Judge (LLM-based intent classification)
         # Always used when available, falls back to simple wake word detection
         "llm_thinking_enabled": False,  # Enable thinking/reasoning mode for chat (slower but may improve quality)

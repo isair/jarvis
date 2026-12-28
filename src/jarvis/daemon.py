@@ -65,6 +65,9 @@ _warm_profile_graph_listener = None  # registered callback, kept for shutdown un
 _global_tts_engine = None  # TTS engine reference for face animation polling
 _global_dictation_engine = None  # Dictation engine reference for history UI
 _global_task_manager = None
+# OpenRGB RGB integration (Phase 31)
+_global_rgb_manager: Optional[object] = None
+_rgb_audio_visualizer: Optional[object] = None
 # Config + DB booted by main(). Shared by the voice listener and the text-chat
 # submission path so voice and text are one conversation against one store.
 _global_cfg = None
@@ -687,7 +690,10 @@ def handle_ptt_mode_stdin_line(line: str) -> bool:
 
 
 def _emit_ptt_event(event_type: str, data) -> None:
-    """Emit a PTT status/transcript/error event to the desktop app."""
+    """Emit a PTT status/transcript/error event to the desktop app.
+
+    Also updates the OpenRGB state manager when enabled.
+    """
     try:
         prefix = {
             "status": PTT_STATUS_IPC_PREFIX,
@@ -697,6 +703,27 @@ def _emit_ptt_event(event_type: str, data) -> None:
         if prefix is None:
             return
         print(f"{prefix}{json.dumps(data, ensure_ascii=False)}", flush=True)
+
+        # RGB state update (best-effort, never blocks)
+        if _global_rgb_manager is not None:
+            try:
+                from jarvis.rgb import JarvisRGBState
+                state_value = data.get("state", "")
+                mapping = {
+                    "idle": JarvisRGBState.IDLE,
+                    "listening": JarvisRGBState.LISTENING,
+                    "thinking": JarvisRGBState.THINKING,
+                    "speaking": JarvisRGBState.SPEAKING,
+                    "error": JarvisRGBState.ERROR,
+                    "transcribing": JarvisRGBState.THINKING,
+                    "activation_sound": JarvisRGBState.LISTENING,
+                    "deactivation_sound": JarvisRGBState.THINKING,
+                }
+                rgb_state = mapping.get(state_value)
+                if rgb_state is not None:
+                    _global_rgb_manager.set_state(rgb_state)
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -716,6 +743,29 @@ def _log_ptt_init_state(stage: str) -> None:
         f"manager={type(manager).__name__} thread={type(thread).__name__}",
         "ptt",
     )
+
+
+def _on_rgb_ptt_state(state_value: str) -> None:
+    """PTT state callback -> update OpenRGB state manager."""
+    if _global_rgb_manager is None:
+        return
+    try:
+        from jarvis.rgb import JarvisRGBState
+        mapping = {
+            "IDLE": JarvisRGBState.IDLE,
+            "ACTIVATION_SOUND": JarvisRGBState.LISTENING,
+            "RECORDING": JarvisRGBState.LISTENING,
+            "DEACTIVATION_SOUND": JarvisRGBState.THINKING,
+            "TRANSCRIBING": JarvisRGBState.THINKING,
+            "PROCESSING": JarvisRGBState.THINKING,
+            "SPEAKING": JarvisRGBState.SPEAKING,
+            "ERROR": JarvisRGBState.ERROR,
+        }
+        rgb_state = mapping.get(state_value)
+        if rgb_state is not None:
+            _global_rgb_manager.set_state(rgb_state)
+    except Exception:
+        pass
 
 
 def _create_ptt_engine(voice_thread) -> None:
@@ -775,6 +825,7 @@ def _create_ptt_engine(voice_thread) -> None:
                 voice_thread,
                 emit=_emit_ptt_event,
                 tts=get_tts_engine(),
+                rgb_callback=_on_rgb_ptt_state,
             )
             _last_ptt_init_error = None
             print("  [PTT-INIT] engine ready", flush=True)
@@ -1200,6 +1251,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
     global _global_task_manager
     global _warm_profile_graph_listener
     global _global_voice_listener
+    global _global_rgb_manager
 
     # The lock prevents contenders from resetting a stopping runtime.
     _global_stop_requested = False
@@ -1394,9 +1446,72 @@ def _run_daemon(smoke_test: bool = False) -> None:
     _global_tts_engine = tts  # Expose for face widget speaking animation
     _start_tts_engine(tts)
 
+    # --- OpenRGB TTS audio integration ---
+    if _rgb_audio_visualizer is not None and _global_rgb_manager is not None:
+        try:
+            def _on_speech_start(request, duration):
+                """TTS playback started -> SPEAKING state + start audio monitor."""
+                if _global_rgb_manager is not None:
+                    _global_rgb_manager.set_state(JarvisRGBState.SPEAKING)
+                # Audio visualizer monitors the pulse output; RMS updates
+                # flow through update_audio_level.
+
+            def _on_speech_end(request, outcome):
+                """TTS playback finished -> back to IDLE."""
+                if _global_rgb_manager is not None:
+                    _global_rgb_manager.set_state(JarvisRGBState.IDLE)
+
+            # _QueuedSpeech.set_playback_callbacks expects two callables
+            # matching _PlaybackStart/_PlaybackEnd signatures.
+            if hasattr(tts, "set_playback_callbacks"):
+                tts.set_playback_callbacks(_on_speech_start, _on_speech_end)
+        except Exception as exc:
+            debug_log(f"RGB TTS audio callback setup failed: {exc}", "rgb")
+
     _global_task_manager = _create_task_service(db, cfg, _global_dialogue_memory)
     if _global_task_manager is not None:
         print("📋 Task service ready", flush=True)
+
+    # --- OpenRGB RGB integration ---
+    _global_rgb_manager = None
+    _rgb_audio_visualizer = None
+    try:
+        from jarvis.rgb import (
+            JarvisRGBState,
+            RGBAudioVisualizer,
+            RGBConfig,
+            RGBStateManager,
+        )
+
+        rgb_enabled = bool(getattr(cfg, "rgb_enabled", False))
+        if rgb_enabled:
+            _global_rgb_manager = RGBStateManager(
+                RGBConfig(
+                    enabled=True,
+                    host=getattr(cfg, "rgb_host", "127.0.0.1"),
+                    port=int(getattr(cfg, "rgb_port", 6742)),
+                    devices=list(getattr(cfg, "rgb_devices", []) or []),
+                    base_color_hex=getattr(cfg, "rgb_base_color", "#ef4444"),
+                    global_brightness=int(getattr(cfg, "rgb_brightness", 80)),
+                    animation_speed=float(getattr(cfg, "rgb_animation_speed", 1.0)),
+                    audio_reaction=bool(getattr(cfg, "rgb_audio_reaction", True)),
+                    test_mode=bool(getattr(cfg, "rgb_test_mode", False)),
+                )
+            )
+            _global_rgb_manager.start()
+            _rgb_audio_visualizer = RGBAudioVisualizer(_global_rgb_manager)
+            _rgb_audio_visualizer.start()
+            print("🎨 OpenRGB RGB integration started", flush=True)
+            debug_log("OpenRGB RGB integration started", "rgb")
+        else:
+            _global_rgb_manager = None
+            _rgb_audio_visualizer = None
+            debug_log("OpenRGB RGB integration disabled", "rgb")
+    except Exception as exc:
+        _global_rgb_manager = None
+        _rgb_audio_visualizer = None
+        print(f"  ⚠️ OpenRGB RGB unavailable: {type(exc).__name__}: {exc}", flush=True)
+        debug_log(f"OpenRGB RGB init failed: {exc}", "rgb")
 
     # Initialize voice listening (only if dependencies available)
     print("🎤 Preparing speech recognition in the background...", flush=True)
@@ -1489,6 +1604,18 @@ def _run_daemon(smoke_test: bool = False) -> None:
         timer_manager.shutdown(timeout_sec=0)
         print("SMOKE_TEST_INIT_OK", flush=True)
         debug_log("smoke test: all components initialised successfully", "jarvis")
+
+        # Clean shutdown: stop RGB and audio visualizer first, then engines.
+        if _rgb_audio_visualizer is not None:
+            try:
+                _rgb_audio_visualizer.stop()
+            except Exception:
+                pass
+        if _global_rgb_manager is not None:
+            try:
+                _global_rgb_manager.stop()
+            except Exception:
+                pass
 
         # Clean shutdown: stop engines, close database, tear down MCP runtime.
         # The caller is responsible for printing SMOKE_TEST_PASSED / FAILED.
@@ -1635,6 +1762,20 @@ def _run_daemon(smoke_test: bool = False) -> None:
         timer_manager.shutdown(timeout_sec=0)
         print("🔄 Daemon shutting down - saving memory...", flush=True)
         debug_log("daemon finally block starting - performing cleanup", "jarvis")
+
+        # Clean shutdown - stop RGB and audio visualizer first (before
+        # engines that might change state), then dictation, voice, etc.
+        if _rgb_audio_visualizer is not None:
+            try:
+                _rgb_audio_visualizer.stop()
+            except Exception:
+                pass
+        if _global_rgb_manager is not None:
+            try:
+                _global_rgb_manager.stop()
+            except Exception:
+                pass
+            debug_log("OpenRGB RGB integration stopped", "rgb")
 
         # Clean shutdown - stop dictation first
         if dictation is not None:

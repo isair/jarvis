@@ -44,12 +44,15 @@ class PushToTalkEngine:
     _ACTIVATION_CONFIRM_TIMEOUT_S = 5.0
 
     def __init__(self, cfg, stt_manager, voice_thread=None, emit=None,
-                 tts=None):
+                 tts=None, rgb_callback=None):
         self.cfg = cfg
         self.stt_manager = stt_manager
         self.voice_thread = voice_thread
         self._emit = emit or (lambda _type, _data: None)
         self._tts = tts
+        # Optional RGB callback: receives (jarvis_state_str). Called on
+        # state transitions when the RGB manager is active.
+        self._rgb_callback = rgb_callback
         self._state = PTTState.IDLE
         self._lock = threading.RLock()
         self._held = threading.Event()
@@ -109,6 +112,23 @@ class PushToTalkEngine:
             self._state = state
         debug_log(f"PTT state: {state.value}", "ptt")
         self._emit("status", {"state": state.value})
+        # RGB state update (best-effort)
+        if self._rgb_callback is not None:
+            try:
+                # Map PTT states to Jarvis RGB states
+                state_map = {
+                    "IDLE": "idle",
+                    "ACTIVATION_SOUND": "listening",
+                    "RECORDING": "listening",
+                    "DEACTIVATION_SOUND": "thinking",
+                    "TRANSCRIBING": "thinking",
+                    "PROCESSING": "thinking",
+                    "SPEAKING": "speaking",
+                    "ERROR": "error",
+                }
+                self._rgb_callback(state_map.get(state.value, "idle"))
+            except Exception:
+                pass
 
     def _pause_vosk(self, reason: str, paused: bool) -> None:
         voice = self.voice_thread
