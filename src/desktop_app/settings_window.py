@@ -933,12 +933,21 @@ class SettingsWindow(QDialog):
         global_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
         self._voice_widgets["global_status"] = global_status
         _glob = bool(self._merged.get("push_to_talk_global_capture", True))
-        global_status.setText(
-            "Global capture: enabled (XDG portal / KGlobalAccel when supported; "
-            "otherwise focused capture)"
-            if _glob else
-            "Global capture: disabled (focused capture only)"
-        )
+        try:
+            from PyQt6.QtGui import QGuiApplication
+            _plat = QGuiApplication.platformName().lower()
+        except Exception:
+            _plat = ""
+        if not _glob:
+            _txt = "Global capture: disabled (focused capture only)"
+        elif "wayland" in _plat:
+            _txt = ("Global hold-to-talk: not supported on this Wayland session "
+                    "(no raw key press/release API). Focused capture is used; "
+                    "a KDE-native component would be required for true global "
+                    "hold-to-talk.")
+        else:
+            _txt = "Global capture: enabled (X11 global key listener)"
+        global_status.setText(_txt)
         ptt_layout.addWidget(global_status)
 
         whisper_label = QLabel("Whisper: checking...")

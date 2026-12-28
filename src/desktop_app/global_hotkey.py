@@ -2,10 +2,9 @@
 
 Strategy per platform:
 - X11: pynput global keyboard listener (true press/release).
-- Wayland/KDE: XDG Desktop Portal GlobalShortcuts or KDE KGlobalAccel via
-  D-Bus, when available. These integrations can be limited; if neither is
-  available, the caller must fall back to focused capture and the failure is
-  reported explicitly (never silently pretend global capture works).
+- Wayland/KDE: no supported API exposes raw global key press/release; the
+  caller is told explicitly and falls back to focused capture. A toggle is
+  intentionally NOT used as a substitute for hold-to-talk.
 
 This module does not open a microphone and does not create a second capture
 path; the daemon still owns audio.
@@ -73,82 +72,30 @@ class GlobalHotkey:
             return False, f"global listener unavailable: {exc}"
 
     def _try_wayland(self) -> tuple[bool, str]:
-        """Try XDG Desktop Portal GlobalShortcuts on Wayland.
+        """Wayland cannot provide raw global key up/down to a client.
 
-        The portal only exposes activation (press) events; it does not provide
-        raw key-up events. Jarvis therefore uses activation as a global toggle
-        (first activation starts, second stops) when the portal is available.
-        This is still global and focus independent, but not raw hold/release.
+        XDG Desktop Portal GlobalShortcuts and KDE KGlobalAccel expose a
+        single activation (press) action, not a separate key-up event. There
+        is no supported Wayland API for holding a key globally and receiving
+        its release. Jarvis therefore does not register a toggle or fake
+        release: it reports the limitation and the caller uses focused capture.
         """
         try:
-            from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusArgument
+            from PyQt6.QtDBus import QDBusConnection
             bus = QDBusConnection.sessionBus()
             if not bus.isConnected():
-                return False, "session D-Bus not connected"
-            if not bus.serviceExists("org.freedesktop.portal.Desktop"):
-                return False, "xdg-desktop-portal service not running"
-            iface = "org.freedesktop.portal.GlobalShortcuts"
-            path = "/org/freedesktop/portal/desktop"
-
-            def _dict_args(pairs):
-                arg = QDBusArgument()
-                arg.beginDictionary()
-                for k, v in pairs:
-                    arg.append(k, v)
-                arg.endDictionary()
-                return arg
-
-            def _call(method: str, args):
-                msg = QDBusMessage.createMethodCall(
-                    "org.freedesktop.portal.Desktop", path, iface, method)
-                for a in args:
-                    msg.appendArgument(a)
-                return bus.call(msg)
-
-            token = f"jarvis{os.getpid()}"
-            req = _call("CreateSession", [_dict_args([
-                ("handle_token", token),
-                ("session_handle_token", token + "_s"),
-            ])])
-            if req.type() != QDBusMessage.MessageType.Reply:
-                return False, f"CreateSession failed: {req.errorMessage()}"
-            sess = req.arguments()[0]
-            shortcuts = [{
-                "id": "jarvis-ptt",
-                "description": "Jarvis push-to-talk",
-                "default_trigger": "Ctrl",
-                "preferred_trigger": "Ctrl",
-                "default_states": ["active"],
-            }]
-            reg = _call("Register", [
-                QDBusArgument().beginStructure().append(sess).endStructure(),
-                _dict_args([("shortcuts", shortcuts)]),
-            ])
-            if reg.type() != QDBusMessage.MessageType.Reply:
-                return False, f"Register failed: {reg.errorMessage()}"
-            bus.connect(
-                "org.freedesktop.portal.Desktop", path, iface, "HandleActivation",
-                self._on_activate,
-            )
-            self._portal_session = sess
-            self._activated = False
-            self._active = True
-            return True, ("XDG portal GlobalShortcuts registered (activation toggle; "
-                         "Wayland does not expose raw key-up)")
+                return False, ("Wayland session D-Bus not connected. Global key "
+                              "hold/release is not exposed to clients on Wayland; "
+                              "focused capture fallback is used.")
+            # No supported global key-up API exists. Report explicitly.
+            return False, ("Wayland does not expose global key press/release to "
+                          "ordinary clients. XDG portal GlobalShortcuts and KDE "
+                          "KGlobalAccel only provide activation, not key-up. "
+                          "True hold-to-talk would require a KDE-native component "
+                          "or compositor protocol; not available in this build. "
+                          "Focused capture fallback is used.")
         except Exception as exc:
             return False, f"Wayland global hotkey unavailable: {exc}"
-
-    def _on_activate(self, handle, shortcut_id, keys):
-        """Portal activation: toggle PTT press/release (activation only)."""
-        try:
-            if getattr(self, "_activated", False):
-                self._activated = False
-                self._on_release(self.key)
-            else:
-                self._activated = True
-                self._on_press(self.key)
-        except Exception as exc:
-            debug_log(f"[PTT-KEY] portal activation failed: {exc}", "ptt")
 
     def stop(self) -> None:
         if self._listener is not None:
