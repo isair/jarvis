@@ -521,82 +521,196 @@ class ReaktorCoreWidget(QWidget):
 
         # Theme-specific energy effect overlay
         if energy == "lightning":
-            for i in range(6):
-                a = self._a1 * 1.5 + i * TAU / 6
-                pen = QPen(QColor(180, 230, 255), 1.5)
+            # Electric blue arcs and sparks between rings (Arc Reactor / Solar Flare)
+            for i in range(8):
+                a = self._a1 * 1.5 + i * TAU / 8
+                a_end = a + 0.35 + 0.2 * math.sin(self._elapsed * 4 + i)
+                pen = QPen(QColor(primary.red(), primary.green(), primary.blue(), 200), 2.5)
                 painter.setPen(pen)
-                x1 = cx + math.cos(a) * br * 0.5
-                y1 = cy + math.sin(a) * br * 0.5
-                x2 = cx + math.cos(a + 0.3) * br * 1.15
-                y2 = cy + math.sin(a + 0.3) * br * 1.15
-                painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+                x1 = cx + math.cos(a) * br * 0.45
+                y1 = cy + math.sin(a) * br * 0.45
+                x2 = cx + math.cos(a_end) * br * 1.18
+                y2 = cy + math.sin(a_end) * br * 1.18
+                # Jagged lightning path
+                for j in range(4):
+                    t0 = j / 4.0
+                    t1 = (j + 1) / 4.0
+                    jx = x1 + (x2 - x1) * t1 + (random.random() - 0.5) * 12
+                    jy = y1 + (y2 - y1) * t1 + (random.random() - 0.5) * 12
+                    if j == 0:
+                        painter.drawLine(QPointF(x1, y1), QPointF(jx, jy))
+                    else:
+                        painter.drawLine(QPointF(px, py), QPointF(jx, jy))
+                    px, py = jx, jy
+                # Bright node at end
+                painter.setBrush(QColor(255, 255, 255, 180))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawEllipse(QPointF(x2, y2), 3, 3)
+            # Blue electric sparks
+            for i in range(12):
+                a = self._a1 * 0.7 + i * TAU / 12
+                r = br * (0.5 + 0.5 * ((self._elapsed * 1.5 + i * 0.15) % 1.0))
+                sx = cx + math.cos(a) * r
+                sy = cy + math.sin(a) * r
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(150, 220, 255, 180))
+                painter.drawEllipse(QPointF(sx, sy), 2, 2)
         elif energy == "plasma":
-            for i in range(5):
-                a = self._a1 * 0.5 + i * TAU / 5
-                r = br * (0.5 + 0.3 * math.sin(self._elapsed + i))
-                x = cx + math.cos(a) * r * 0.3
-                y = cy + math.sin(a) * r * 0.3
-                pl_glow = QRadialGradient(x, y, br * 0.7)
-                pg = QColor(primary); pg.setAlpha(90)
+            # Organic violet plasma clouds + flowing energy veins + filaments
+            for i in range(6):
+                a = self._a1 * 0.5 + i * TAU / 6
+                r = br * (0.5 + 0.35 * math.sin(self._elapsed + i))
+                x = cx + math.cos(a) * r * 0.4
+                y = cy + math.sin(a) * r * 0.4
+                pl_glow = QRadialGradient(x, y, br * 0.85)
+                pg = QColor(primary); pg.setAlpha(110)
                 pl_glow.setColorAt(0, pg)
                 pg2 = QColor(primary); pg2.setAlpha(0)
                 pl_glow.setColorAt(1, pg2)
                 painter.setBrush(pl_glow); painter.setPen(Qt.PenStyle.NoPen)
-                painter.drawEllipse(QPointF(x, y), br * 0.7, br * 0.7)
-        elif energy == "flow":
-            for i in range(3):
-                a = self._a1 * 0.7 + i * TAU / 3
-                pen = QPen(primary, 1.5)
+                painter.drawEllipse(QPointF(x, y), br * 0.85, br * 0.85)
+            # Energy veins
+            for i in range(10):
+                a = self._a2 + i * TAU / 10
+                pen = QPen(QColor(primary.red(), primary.green(), primary.blue(), 130), 1.2)
                 painter.setPen(pen)
-                for j in range(3):
-                    r0 = br * (0.6 + j * 0.15)
-                    painter.drawArc(QRectF(cx - r0, cy - r0, r0 * 2, r0 * 2), int(a * 180 / math.pi * 16), int(80 * 16))
+                painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * br * 1.25, cy + math.sin(a) * br * 1.25))
+            # Filaments
+            for i in range(6):
+                a = self._a1 * 1.3 + i * TAU / 6
+                pen = QPen(QColor(primary.red(), primary.green(), primary.blue(), 160), 2)
+                painter.setPen(pen)
+                painter.drawArc(QRectF(cx - br * 0.65, cy - br * 0.65, br * 1.3, br * 1.3),
+                               int(a * 180 / math.pi * 16), int(110 * 16))
+        elif energy == "flow":
+            # Flowing green water waves + spiral currents
+            for i in range(4):
+                a = self._a1 * 0.7 + i * TAU / 4
+                pen = QPen(QColor(primary.red(), primary.green(), primary.blue(), 170), 2)
+                painter.setPen(pen)
+                for j in range(4):
+                    r0 = br * (0.5 + j * 0.15)
+                    wave_a = a + j * 0.3 + 0.2 * math.sin(self._elapsed * 1.5 + j)
+                    painter.drawArc(QRectF(cx - r0, cy - r0, r0 * 2, r0 * 2),
+                                   int(wave_a * 180 / math.pi * 16), int(70 * 16))
+            # Spiral current
+            for i in range(16):
+                t = i / 16.0
+                a = self._a2 + t * TAU * 1.5
+                r = br * (0.2 + 0.9 * t)
+                x = cx + math.cos(a) * r
+                y = cy + math.sin(a) * r
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(primary.red(), primary.green(), primary.blue(), int(150 * (1 - t))))
+                painter.drawEllipse(QPointF(x, y), 2.5, 2.5)
+            # Green particles
+            for i in range(10):
+                a = self._a1 + i * TAU / 10
+                r = br * (0.3 + 0.7 * ((self._elapsed * 0.8 + i * 0.1) % 1.0))
+                gx = cx + math.cos(a) * r
+                gy = cy + math.sin(a) * r
+                painter.setBrush(QColor(120, 255, 180, 160))
+                painter.drawEllipse(QPointF(gx, gy), 2, 2)
         elif energy == "sparks":
-            for i in range(8):
-                a = self._a1 * 1.8 + i * TAU / 8
-                r = br * (0.6 + 0.4 * ((self._elapsed * 2 + i * 0.3) % 1.0))
+            # Aggressive dark red sparks + energy pulses
+            for i in range(14):
+                a = self._a1 * 1.8 + i * TAU / 14
+                r = br * (0.55 + 0.45 * ((self._elapsed * 2.5 + i * 0.07) % 1.0))
                 sx = cx + math.cos(a) * r
                 sy = cy + math.sin(a) * r
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(255, 100, 100))
+                painter.setBrush(QColor(255, 60, 60, 220))
                 painter.drawEllipse(QPointF(sx, sy), 2.5, 2.5)
+            # Dark red energy arcs
+            for i in range(6):
+                a = self._a1 + i * TAU / 6
+                pen = QPen(QColor(180, 20, 20, 180), 2.5)
+                painter.setPen(pen)
+                painter.drawArc(QRectF(cx - br * 0.8, cy - br * 0.8, br * 1.6, br * 1.6),
+                               int(a * 180 / math.pi * 16), int(30 * 16))
         elif energy == "crystal":
-            for i in range(8):
-                a = self._a1 * 0.4 + i * TAU / 8
-                pen = QPen(primary, 1)
+            # Frost crystals + cold light reflections
+            for i in range(10):
+                a = self._a1 * 0.4 + i * TAU / 10
+                pen = QPen(QColor(primary.red(), primary.green(), primary.blue(), 180), 1.5)
                 painter.setPen(pen)
                 painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * br * 1.15, cy + math.sin(a) * br * 1.15))
+            # Ice crystal fragments
+            for i in range(12):
+                a = self._a1 * 0.7 + i * TAU / 12
+                r = br * (0.5 + 0.4 * math.sin(self._elapsed * 1.2 + i))
+                cx2 = cx + math.cos(a) * r
+                cy2 = cy + math.sin(a) * r
+                # Tiny ice crystal (diamond)
+                painter.setPen(QPen(QColor(200, 240, 255, 200), 1))
+                size = 3 + 1.5 * math.sin(self._elapsed * 2 + i)
+                painter.drawLine(QPointF(cx2 - size, cy2), QPointF(cx2 + size, cy2))
+                painter.drawLine(QPointF(cx2, cy2 - size), QPointF(cx2, cy2 + size))
         elif energy == "sun":
-            for i in range(16):
-                a = self._a1 * 0.2 + i * TAU / 16
-                pen = QPen(primary, 2)
+            # Golden sun rays + warm plasma flames
+            for i in range(20):
+                a = self._a1 * 0.2 + i * TAU / 20
+                pen = QPen(QColor(primary.red(), primary.green(), primary.blue(), 200), 2.5)
                 painter.setPen(pen)
                 painter.drawLine(QPointF(cx + math.cos(a) * br * 0.3, cy + math.sin(a) * br * 0.3),
                                QPointF(cx + math.cos(a) * br * 1.55, cy + math.sin(a) * br * 1.55))
-        elif energy == "pulse":
+            # Plasma flames (animated)
             for i in range(8):
-                a = self._a1 + i * TAU / 8
+                a = self._a1 * 0.35 + i * TAU / 8
+                r = br * 1.0 + br * 0.15 * math.sin(self._elapsed * 2.5 + i)
+                x1 = cx + math.cos(a) * br * 0.8
+                y1 = cy + math.sin(a) * br * 0.8
+                x2 = cx + math.cos(a + 0.12 * math.sin(self._elapsed * 3 + i)) * r
+                y2 = cy + math.sin(a + 0.12 * math.sin(self._elapsed * 3 + i)) * r
+                pen = QPen(QColor(255, 220, 120, 180), 3)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+            # Golden sparks
+            for i in range(10):
+                a = self._a1 * 0.6 + i * TAU / 10
+                r = br * (0.5 + 0.5 * ((self._elapsed * 1.8 + i * 0.08) % 1.0))
+                sx = cx + math.cos(a) * r
+                sy = cy + math.sin(a) * r
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 230, 150, 200))
+                painter.drawEllipse(QPointF(sx, sy), 2, 2)
+        elif energy == "pulse":
+            # Magenta data pulses + network particles
+            for i in range(10):
+                a = self._a1 + i * TAU / 10
                 r = br * 0.8
                 nx = cx + math.cos(a) * r
                 ny = cy + math.sin(a) * r
-                pulse_pos = (self._elapsed * 0.5 + i * 0.1) % 1.0
+                pulse_pos = (self._elapsed * 0.7 + i * 0.08) % 1.0
                 pr = br * 0.08 * (0.5 + 0.5 * pulse_pos)
                 g = QRadialGradient(nx, ny, pr * 2.5)
-                gc = QColor(primary); gc.setAlpha(int(200 * pulse_pos))
+                gc = QColor(primary); gc.setAlpha(int(220 * pulse_pos))
                 g.setColorAt(0, gc)
                 gc2 = QColor(primary); gc2.setAlpha(0)
                 g.setColorAt(1, gc2)
                 painter.setBrush(g); painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawEllipse(QPointF(nx, ny), pr * 2.5, pr * 2.5)
+            # Moving data dots between network nodes
+            for i in range(10):
+                j = (i + 3) % 10
+                a1 = self._a1 + i * TAU / 10
+                a2 = self._a1 + j * TAU / 10
+                t = (self._elapsed * 1.0 + i * 0.15) % 1.0
+                nx = (math.cos(a1) * 0.8 * (1 - t) + math.cos(a2) * 0.8 * t) * br
+                ny = (math.sin(a1) * 0.8 * (1 - t) + math.sin(a2) * 0.8 * t) * br
+                painter.setBrush(QColor(255, 150, 220, 200))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawEllipse(QPointF(cx + nx, cy + ny), 2, 2)
         elif energy == "inward":
+            # Inward-pulling particles + distorted ring energy
             for layer in range(3):
-                for i in range(8):
-                    a = self._a2 + i * TAU / 8 + layer * 0.5
-                    t = (self._elapsed * 0.4 + i * 0.08 + layer * 0.3) % 1.0
+                for i in range(10):
+                    a = self._a2 + i * TAU / 10 + layer * 0.5
+                    t = (self._elapsed * 0.5 + i * 0.08 + layer * 0.3) % 1.0
                     r = br * (0.15 + 0.85 * (1.0 - t))
                     x = cx + math.cos(a) * r
                     y = cy + math.sin(a) * r
-                    c = QColor(primary); c.setAlpha(int(200 * (1.0 - t)))
+                    c = QColor(primary); c.setAlpha(int(220 * (1.0 - t)))
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.setBrush(c)
                     painter.drawEllipse(QPointF(x, y), 1 + layer, 1 + layer)
