@@ -21,6 +21,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Optional
 
+from desktop_app.key_names import invalid_key_reason, is_valid_canonical_key
 from jarvis.debug import debug_log
 
 
@@ -125,6 +126,12 @@ class GlobalHotkey:
         mode = str(mode or "auto").lower()
         if mode not in ("auto", "hold", "toggle"):
             mode = "auto"
+        if not is_valid_canonical_key(self.key):
+            self._mode = None
+            self._status = (f"Global registration failed: {invalid_key_reason(self.key)} "
+                            "No global shortcut registered.")
+            debug_log(f"[PTT-KEY] refusing invalid PTT key {self.key!r}", "ptt")
+            return False, self._status
         try:
             from PyQt6.QtGui import QGuiApplication
             platform = QGuiApplication.platformName().lower()
@@ -142,7 +149,12 @@ class GlobalHotkey:
     def _start_wayland(self, mode: str) -> tuple[bool, str]:
         helper_path = _find_helper()
         helper_reason = ""
+        debug_log(f"[PTT-KEY] wayland mode={mode} key={self.key!r} "
+                  f"helper={helper_path or 'none'}", "ptt")
         if helper_path and mode in ("hold", "toggle", "auto"):
+            helper_key = _helper_key(self.key)
+            debug_log(f"[PTT-KEY] helper key conversion {self.key!r} -> {helper_key!r}",
+                      "ptt")
             try:
                 from desktop_app.kglobalaccel_helper_client import KGlobalAccelHelperClient
                 if mode == "toggle":
@@ -174,10 +186,12 @@ class GlobalHotkey:
                     _release,
                     on_disconnect=self._on_helper_disconnect,
                 )
-                ok, reason = client.start(key=_helper_key(self.key))
+                ok, reason = client.start(key=helper_key)
                 if ok:
                     self._helper = client
                     self._mode = "toggle" if mode == "toggle" else "hold"
+                    debug_log(f"[PTT-KEY] helper active mode={self._mode} "
+                              f"status={reason}", "ptt")
                     if mode == "toggle":
                         reason = ("native KGlobalAccel helper ready (global single-key "
                                   f"toggle; press again to stop); {reason}")

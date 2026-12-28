@@ -7,6 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from desktop_app import global_hotkey
+from desktop_app.key_names import is_valid_canonical_key
 
 
 def _write_script(path, body):
@@ -28,6 +29,35 @@ def test_helper_key_conversion():
     assert global_hotkey._helper_key("Key.page_down") == "PageDown"
     assert global_hotkey._helper_key("Key.ctrl") == "Ctrl"
     assert global_hotkey._portal_trigger("Key.f9") == "F9"
+
+
+def test_invalid_canonical_keys_are_rejected():
+    assert is_valid_canonical_key("Key.f9")
+    assert is_valid_canonical_key("Key.f24")
+    assert is_valid_canonical_key("Key.ctrl")
+    assert is_valid_canonical_key("char:a")
+    assert is_valid_canonical_key("char: ")
+    assert not is_valid_canonical_key("Key.16781571")
+    assert not is_valid_canonical_key("Key.bad")
+    assert not is_valid_canonical_key("Key.25")
+
+
+def test_invalid_key_does_not_start_helper(tmp_path):
+    helper = tmp_path / "fake_invalid_helper"
+    _fake_helper(helper)
+    hotkey = global_hotkey.GlobalHotkey(
+        "Key.16781571",
+        on_press=lambda key: None,
+        on_release=lambda key: None,
+    )
+    with patch.dict(os.environ, {"JARVIS_KGLOBALACCEL_HELPER": str(helper)}), \
+            patch("desktop_app.kglobalaccel_helper_client.KGlobalAccelHelperClient") as client_cls:
+        ok, reason = hotkey.start("hold")
+    assert not ok
+    assert hotkey.mode is None
+    assert "Invalid PTT key" in reason
+    assert "No global shortcut registered" in reason
+    client_cls.assert_not_called()
 
 
 def test_wayland_hold_uses_helper(tmp_path):

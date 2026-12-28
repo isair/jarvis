@@ -17,7 +17,11 @@ from PyQt6.QtCore import QObject, QEvent, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from jarvis.debug import debug_log
-from desktop_app.key_names import normalize_configured_key
+from desktop_app.key_names import (
+    invalid_key_reason,
+    is_valid_canonical_key,
+    normalize_configured_key,
+)
 
 
 class PTTState(str, Enum):
@@ -104,6 +108,17 @@ class PushToTalkController(QObject):
             mode = str(getattr(load_settings(), "push_to_talk_mode", "auto") or "auto")
         except Exception:
             mode = "auto"
+        debug_log(f"[PTT-KEY] global hotkey start mode={mode} "
+                  f"key={self.key!r} global_capture={self.global_capture}", "ptt")
+        if not is_valid_canonical_key(self.key):
+            self._global_hotkey_status = (
+                f"Global registration failed: {invalid_key_reason(self.key)} "
+                "Focused capture only; no global shortcut registered."
+            )
+            self.global_hotkey_status.emit(self._global_hotkey_status)
+            debug_log(f"[PTT-KEY] invalid PTT key {self.key!r}; "
+                      "not starting global hotkey", "ptt")
+            return False, self._global_hotkey_status
         self._global_hotkey = GlobalHotkey(
             self.key,
             self._on_press,

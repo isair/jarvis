@@ -3,8 +3,10 @@
 //   {"event":"ready", ...}
 //   {"event":"press"}
 //   {"event":"release"}
-// Registers a single global QAction via KGlobalAccel and forwards its
-// press/release state. Registration and shutdown diagnostics go to stderr.
+// Registration diagnostics (requested vs actual shortcut, component/action,
+// conflicts/autoloading) and signal events go to stderr with timestamps.
+// The helper refuses to emit ready if the registered shortcut does not match
+// the requested key.
 
 #include <QGuiApplication>
 #include <QAction>
@@ -14,6 +16,9 @@
 #include <QDebug>
 #include <QTimer>
 #include <QObject>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QList>
 #include <cstdio>
 #include <csignal>
 #include <atomic>
@@ -26,6 +31,16 @@ QAction *g_action = nullptr;
 KGlobalAccel *g_kga = nullptr;
 std::atomic<bool> g_terminate{false};
 
+void log_line(const QString &message)
+{
+    const QString timestamp = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    fprintf(stderr, "[KGLOBALACCEL] %s pid=%lld %s\n",
+            timestamp.toUtf8().constData(),
+            static_cast<long long>(QCoreApplication::applicationPid()),
+            message.toUtf8().constData());
+    fflush(stderr);
+}
+
 void handle_signal(int) { g_terminate.store(true); }
 
 void emit_json(const QJsonObject &obj)
@@ -35,6 +50,15 @@ void emit_json(const QJsonObject &obj)
         qWarning() << "failed to write helper output";
     }
     fflush(stdout);
+}
+
+QString describe_key(const QKeySequence &sequence)
+{
+    if (sequence.isEmpty())
+        return QStringLiteral("<invalid>");
+    return QStringLiteral("%1 (keycode=%2)")
+        .arg(sequence.toString())
+        .arg(sequence[0].toCombined());
 }
 
 } // namespace
@@ -48,6 +72,9 @@ int main(int argc, char **argv)
     QGuiApplication app(argc, argv);
 
     const QString shortcut = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("F9");
+    const QKeySequence requested_seq(shortcut);
+    log_line(QString("requested=%1 parsed=%2")
+                .arg(shortcut, describe_key(requested_seq)));
 
     auto *action = new QAction(&app);
     action->setObjectName(QStringLiteral("jarvis_ptt"));
@@ -57,15 +84,22 @@ int main(int argc, char **argv)
     // so the helper has a stable, human-friendly component/action id.
     action->setProperty("componentName", QStringLiteral("jarvis-kglobalaccel-helper"));
     action->setProperty("componentDisplayName", QStringLiteral("Jarvis"));
+    log_line(QString("objectName=%1 component=%2 display=%3")
+                .arg(action->objectName(),
+                     action->property("componentName").toString(),
+                     action->property("componentDisplayName").toString()));
 
     auto *kga = KGlobalAccel::self();
     if (!kga) {
-        qCritical() << "KGlobalAccel::self() unavailable";
+        log_line("ERROR KGlobalAccel::self() unavailable");
         return 2;
     }
 
     QObject::connect(kga, &KGlobalAccel::globalShortcutActiveChanged,
                      [action](QAction *, bool active) {
+        log_line(QString("active=%1 event=%2")
+                    .arg(active ? "true" : "false",
+                         active ? "press" : "release"));
         QJsonObject obj;
         obj["event"] = active ? "press" : "release";
         emit_json(obj);
@@ -90,33 +124,46 @@ int main(int argc, char **argv)
 
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [kga, action] {
         if (kga && action) {
+            log_line("shutting down, requesting shortcut unregister");
             kga->removeAllShortcuts(action);
         }
-        fprintf(stderr, "helper: shutting down, shortcut unregistered\n");
-        fflush(stderr);
+        log_line("shutdown complete");
     });
 
-    fprintf(stderr, "helper: registering component=%s action=%s shortcut=%s\n",
-            qPrintable(action->property("componentName").toString()),
-            qPrintable(action->objectName()),
-            qPrintable(shortcut));
-    fflush(stderr);
-
-    const bool ok = kga->setGlobalShortcut(action, QKeySequence(shortcut));
+    // NoAutoloading avoids a previously saved assignment for this component/
+    // action replacing the requested key. The actual shortcut is verified
+    // below; a mismatch is a hard error, not a silent wrong key.
+    const bool ok = kga->setShortcut(
+        action, QList<QKeySequence>{requested_seq}, KGlobalAccel::NoAutoloading);
+    log_line(QString("setShortcut result=%1 loadFlag=NoAutoloading").arg(ok));
     if (!ok) {
-        qCritical() << "setGlobalShortcut failed for" << shortcut;
+        log_line("ERROR setShortcut failed");
         return 3;
     }
+
+    const QList<QKeySequence> actual = kga->shortcut(action);
+    log_line(QString("actual_count=%1").arg(actual.size()));
+    for (int i = 0; i < actual.size(); ++i) {
+        log_line(QString("actual[%1]=%2").arg(i).arg(describe_key(actual[i])));
+    }
+    const bool match = !actual.isEmpty() && actual.first() == requested_seq;
+    if (!match) {
+        log_line("ERROR registered shortcut does not match requested; "
+                 "refusing ready (autoload/conflict?)");
+        return 4;
+    }
+    log_line("registration verified: requested==actual");
 
     QJsonObject ready;
     ready["event"] = "ready";
     ready["shortcut"] = shortcut;
+    ready["requested"] = shortcut;
+    ready["actual"] = actual.first().toString();
+    ready["key_code"] = actual.first()[0].toCombined();
+    ready["match"] = true;
     ready["component"] = QStringLiteral("jarvis-kglobalaccel-helper");
     ready["action"] = QStringLiteral("jarvis_ptt");
     emit_json(ready);
-    fprintf(stderr, "helper: ready shortcut=%s component=jarvis-kglobalaccel-helper action=jarvis_ptt\n",
-            qPrintable(shortcut));
-    fflush(stderr);
-
+    log_line("ready");
     return app.exec();
 }

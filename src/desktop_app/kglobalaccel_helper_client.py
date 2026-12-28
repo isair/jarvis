@@ -18,9 +18,17 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
+from datetime import datetime
 from typing import Callable, Optional
+
+try:
+    from jarvis.debug import debug_log
+except Exception:  # direct/host use without the Jarvis package
+    def debug_log(message: str, category: str = "debug") -> None:
+        print(f"[{category}] {message}", file=sys.stderr)
 
 
 class KGlobalAccelHelperClient:
@@ -59,6 +67,10 @@ class KGlobalAccelHelperClient:
     def details(self) -> dict[str, object]:
         return dict(self._ready_info)
 
+    def _log(self, message: str) -> None:
+        timestamp = datetime.now().isoformat(timespec="milliseconds")
+        debug_log(f"[PTT-KEY] {timestamp} {message}", "ptt")
+
     def start(self, key: Optional[str] = None) -> tuple[bool, str]:
         if not os.path.isfile(self.executable) or not os.access(self.executable, os.X_OK):
             return False, f"helper not executable: {self.executable}"
@@ -76,6 +88,7 @@ class KGlobalAccelHelperClient:
         except Exception as exc:
             return False, f"helper start failed: {exc}"
 
+        self._log(f"helper start path={self.executable} key={key or '<default>'}")
         self._active = True
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._stderr_thread = threading.Thread(target=self._read_stderr, daemon=True)
@@ -85,6 +98,7 @@ class KGlobalAccelHelperClient:
         deadline = time.monotonic() + self._ready_timeout
         while time.monotonic() < deadline:
             if self._ready.wait(0.1):
+                self._log(f"helper ready details={self._ready_info}")
                 return True, self._ready_reason()
             if self._process.poll() is not None:
                 # Give the reader a moment to flush the stderr tail.
@@ -97,9 +111,13 @@ class KGlobalAccelHelperClient:
         shortcut = self._ready_info.get("shortcut", "the configured key")
         component = self._ready_info.get("component", "jarvis-kglobalaccel-helper")
         action = self._ready_info.get("action", "jarvis_ptt")
+        actual = self._ready_info.get("actual", shortcut)
+        key_code = self._ready_info.get("key_code", "")
+        match = self._ready_info.get("match", True)
         return (
             "native KGlobalAccel helper ready "
-            f"(component={component}, action={action}, shortcut={shortcut})"
+            f"(component={component}, action={action}, shortcut={shortcut}, "
+            f"actual={actual}, key_code={key_code}, match={match})"
         )
 
     def _failure_reason(self) -> str:
@@ -119,6 +137,7 @@ class KGlobalAccelHelperClient:
                 if line:
                     with self._lock:
                         self._stderr_lines.append(line)
+                    self._log(f"helper stderr: {line}")
         except Exception:
             pass
 
@@ -141,10 +160,13 @@ class KGlobalAccelHelperClient:
                         self._ready_info.update(
                             {k: v for k, v in event.items() if k != "event"}
                         )
+                    self._log(f"helper ready event: {line}")
                     self._ready.set()
                 elif kind == "press":
+                    self._log(f"helper event=press line={line}")
                     self._on_press()
                 elif kind == "release":
+                    self._log(f"helper event=release line={line}")
                     self._on_release()
                 # Unknown events are ignored so future helper events do not
                 # accidentally start or stop recording.
@@ -157,6 +179,7 @@ class KGlobalAccelHelperClient:
             if self._ready.is_set() and not self._stop.is_set():
                 # The helper exited after it was registered. Stop any active
                 # recording and report it instead of leaving a hanging state.
+                self._log("helper exited/disconnected after ready")
                 try:
                     if self._on_disconnect is not None:
                         self._on_disconnect("KGlobalAccel helper exited")
@@ -181,6 +204,7 @@ class KGlobalAccelHelperClient:
                 pass
 
     def stop(self) -> None:
+        self._log("helper stop requested")
         self._stop.set()
         self._stop_process()
         with self._lock:

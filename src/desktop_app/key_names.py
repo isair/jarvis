@@ -59,6 +59,39 @@ def qt_key_value_to_canonical(value: int) -> str:
     return mapping.get(int(value), f"Key.{int(value)}")
 
 
+_VALID_SPECIAL_KEYS = {
+    "ctrl", "alt", "shift", "meta", "escape", "caps_lock", "num_lock",
+    "print", "scroll_lock", "pause", "insert", "home", "end", "page_up",
+    "page_down", "left", "right", "up", "down",
+}
+
+
+def is_valid_canonical_key(key: str) -> bool:
+    """Return True for a canonical key that can be registered globally.
+
+    Numeric Qt key values (for example "Key.16781571") are rejected. They are
+    not stable user-facing key names and QKeySequence can misinterpret them,
+    which previously registered a garbage global key instead of the requested
+    one. The settings UI and the global hotkey path both use this check.
+    """
+    text = str(key)
+    if text.startswith("char:"):
+        return len(text) > 5 and len(text[5:]) == 1
+    if text.startswith("Key."):
+        name = text[4:]
+        if name.isdigit():
+            return False
+        if name.startswith("f") and name[1:].isdigit():
+            return 1 <= int(name[1:]) <= 24
+        return name in _VALID_SPECIAL_KEYS
+    return False
+
+
+def invalid_key_reason(key: str) -> str:
+    return (f"Invalid PTT key {str(key)!r}. Use a key name such as 'Key.f9' "
+            "or 'char:a' in Settings, then restart Jarvis.")
+
+
 def normalize_configured_key(key: str) -> str:
     """Normalize configured key names, including old numeric Qt key values.
 

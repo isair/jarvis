@@ -923,6 +923,14 @@ class SettingsWindow(QDialog):
         self._voice_widgets["reset_key_button"] = reset_key_btn
         form.addRow("", reset_key_btn)
 
+        key_warning = QLabel("")
+        key_warning.setWordWrap(True)
+        key_warning.setStyleSheet("color: #f59e0b; font-size: 11px;")
+        key_warning.setVisible(False)
+        self._voice_widgets["key_warning"] = key_warning
+        form.addRow("", key_warning)
+        self._refresh_voice_key()
+
         self._ptt_group = QWidget()
         ptt_layout = QVBoxLayout(self._ptt_group)
         ptt_layout.setContentsMargins(0, 0, 0, 0)
@@ -1010,10 +1018,36 @@ class SettingsWindow(QDialog):
     def _refresh_voice_key(self) -> None:
         key = str(self._merged.get("push_to_talk_key", "Key.ctrl"))
         try:
-            from desktop_app.push_to_talk import format_pynput_key
-            self._voice_widgets["key_label"].setText(format_pynput_key(key))
+            from desktop_app.key_names import format_pynput_key, is_valid_canonical_key
+            valid = is_valid_canonical_key(key)
+            text = format_pynput_key(key)
         except Exception:
-            self._voice_widgets["key_label"].setText(key)
+            valid = True
+            text = key
+        label = self._voice_widgets.get("key_label")
+        if label is not None:
+            if valid:
+                label.setText(text)
+                label.setStyleSheet("font-weight: 600;")
+                label.setToolTip("")
+            else:
+                label.setText(f"{text} (invalid)")
+                label.setStyleSheet("color: #f59e0b; font-weight: 600;")
+                label.setToolTip(
+                    "Invalid PTT key. Choose a valid key (e.g. F9) with "
+                    "'Set Push-to-Talk Key'."
+                )
+        warning = self._voice_widgets.get("key_warning")
+        if warning is not None:
+            if valid:
+                warning.setText("")
+                warning.setVisible(False)
+            else:
+                warning.setText(
+                    f"Invalid PTT key {key!r}. The global helper will not register "
+                    "it. Choose a valid key (e.g. F9) with 'Set Push-to-Talk Key'."
+                )
+                warning.setVisible(True)
 
     def _capture_push_to_talk_key(self) -> None:
         """Capture the next key using Qt focus events.
