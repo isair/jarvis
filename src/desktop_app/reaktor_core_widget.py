@@ -649,23 +649,37 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Star rays
+        # Star rays (12 + 6 secondary)
         for i in range(12):
             a = self._a1 * 0.3 + i * TAU / 12
             pen = QPen(primary, 1)
             painter.setPen(pen)
             painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * R * 1.4, cy + math.sin(a) * R * 1.4))
-        # Hexagonal ice crystal
-        for ring in range(1, 4):
-            r = R * ring * 0.35
+        for i in range(6):
+            a = self._a1 * 0.5 + i * TAU / 6 + 0.3
+            pen = QPen(primary, 0.5)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(a) * R * 1.0, cy + math.sin(a) * R * 1.0))
+        # Hexagonal ice crystal layers
+        for ring in range(1, 5):
+            r = R * ring * 0.3
             pen = QPen(primary, 1)
             painter.setPen(pen)
             pts = []
             for i in range(6):
-                a = self._a2 + i * TAU / 6
+                a = self._a2 + i * TAU / 6 + ring * 0.05
                 pts.append(QPointF(cx + math.cos(a) * r, cy + math.sin(a) * r))
             for i in range(6):
                 painter.drawLine(pts[i], pts[(i+1)%6])
+        # Ice fragments
+        for i in range(8):
+            a = self._a1 + i * TAU / 8
+            r = R * 0.7
+            x = cx + math.cos(a) * r
+            y = cy + math.sin(a) * r
+            pen = QPen(primary, 1)
+            painter.setPen(pen)
+            painter.drawEllipse(QPointF(x, y), 3, 3)
         # Core
         glow = QRadialGradient(cx, cy, R * 0.5)
         gc = QColor(self._core_color); gc.setAlpha(180)
@@ -685,18 +699,37 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Radiating rays
+        # Radiating rays (16 + 8 secondary)
         for i in range(16):
             a = self._a1 * 0.2 + i * TAU / 16
             pen = QPen(primary, 2)
             painter.setPen(pen)
             painter.drawLine(QPointF(cx + math.cos(a) * R * 0.3, cy + math.sin(a) * R * 0.3),
                            QPointF(cx + math.cos(a) * R * 1.6, cy + math.sin(a) * R * 1.6))
+        for i in range(8):
+            a = self._a1 * 0.4 + i * TAU / 8 + 0.2
+            pen = QPen(primary, 1)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx + math.cos(a) * R * 0.5, cy + math.sin(a) * R * 0.5),
+                           QPointF(cx + math.cos(a) * R * 1.3, cy + math.sin(a) * R * 1.3))
         # Corona rings
-        for r in [0.6, 0.9, 1.2, 1.5]:
+        for r in [0.6, 0.9, 1.2, 1.5, 1.8]:
             pen = QPen(primary, 1)
             painter.setPen(pen)
             painter.drawEllipse(QPointF(cx, cy), R * r, R * r)
+        # Plasma flames
+        for i in range(8):
+            a = self._a1 * 0.3 + i * TAU / 8
+            r = R * 1.0
+            x = cx + math.cos(a) * r
+            y = cy + math.sin(a) * r
+            glow = QRadialGradient(x, y, R * 0.3)
+            gc = QColor(self._core_color); gc.setAlpha(120)
+            glow.setColorAt(0, gc)
+            gc2 = QColor(self._core_color); gc2.setAlpha(0)
+            glow.setColorAt(1, gc2)
+            painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(x, y), R * 0.3, R * 0.3)
         # Core
         glow = QRadialGradient(cx, cy, R)
         gc = QColor(self._core_color); gc.setAlpha(255)
@@ -716,20 +749,27 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Distorted rings (pulled inward)
-        for i in range(5):
-            r = R * (1.0 - i * 0.15)
+        # Distorted accretion rings
+        for i in range(7):
+            r = R * (1.0 - i * 0.12)
             pen = QPen(primary, 1)
             painter.setPen(pen)
             painter.drawEllipse(QPointF(cx, cy), r, r * (0.8 + 0.2 * math.sin(self._elapsed + i)))
-        # Inward particles
-        for i in range(20):
-            a = self._a2 + i * TAU / 20
-            r = R * (0.3 + 0.7 * (1.0 - (self._elapsed * 0.5 + i * 0.1) % 1.0))
-            x = cx + math.cos(a) * r
-            y = cy + math.sin(a) * r
-            painter.setPen(QPen(primary, 2))
-            painter.drawPoint(QPointF(x, y))
+        # Inward particles (3 layers)
+        for layer in range(3):
+            for i in range(12):
+                a = self._a2 + i * TAU / 12 + layer * 0.5
+                t = (self._elapsed * 0.4 + i * 0.08 + layer * 0.3) % 1.0
+                r = R * (0.2 + 0.8 * (1.0 - t))
+                x = cx + math.cos(a) * r
+                y = cy + math.sin(a) * r
+                size = 1 + layer
+                alpha = int(200 * (1.0 - t))
+                c = QColor(self._core_color)
+                c.setAlpha(max(20, alpha))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(c)
+                painter.drawEllipse(QPointF(x, y), size, size)
         # Dark core
         glow = QRadialGradient(cx, cy, R * 0.4)
         gc = QColor(self._core_color); gc.setAlpha(100)
@@ -738,6 +778,11 @@ class ReaktorCoreWidget(QWidget):
         glow.setColorAt(1, gc2)
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(cx, cy), R * 0.4, R * 0.4)
+        # Outer distortion ring
+        pen = QPen(primary, 1)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.drawEllipse(QPointF(cx, cy), R * 1.3, R * 1.1)
 
     def draw_neural(self, painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params):
         """Neural Core: network nodes, energy channels, data pulses."""
@@ -749,30 +794,40 @@ class ReaktorCoreWidget(QWidget):
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
         primary = QColor(self._core_color)
-        # Network nodes
+        # Network nodes (12 nodes in 2 rings)
         nodes = []
         for i in range(8):
             a = self._a1 + i * TAU / 8
             r = R * 0.8
             nodes.append((cx + math.cos(a) * r, cy + math.sin(a) * r))
-        # Connections
+        for i in range(4):
+            a = self._a1 * 0.5 + i * TAU / 4
+            r = R * 0.4
+            nodes.append((cx + math.cos(a) * r, cy + math.sin(a) * r))
+        # Connections (inner and outer)
         for i in range(8):
             for j in range(i+1, 8):
                 if (i + j) % 3 == 0:
                     pen = QPen(primary, 1)
                     painter.setPen(pen)
                     painter.drawLine(QPointF(*nodes[i]), QPointF(*nodes[j]))
+        for i in range(8, 12):
+            for j in range(8):
+                if (i + j) % 4 == 0:
+                    pen = QPen(primary, 0.5)
+                    painter.setPen(pen)
+                    painter.drawLine(QPointF(*nodes[i]), QPointF(*nodes[j]))
         # Data pulses
         for i, (x, y) in enumerate(nodes):
             pulse_pos = (self._elapsed * 0.5 + i * 0.1) % 1.0
-            r = R * 0.1 * (0.5 + 0.5 * pulse_pos)
-            glow = QRadialGradient(x, y, r)
+            r = R * 0.08 * (0.5 + 0.5 * pulse_pos)
+            glow = QRadialGradient(x, y, r * 2)
             gc = QColor(self._core_color); gc.setAlpha(int(200 * pulse_pos))
             glow.setColorAt(0, gc)
             gc2 = QColor(self._core_color); gc2.setAlpha(0)
             glow.setColorAt(1, gc2)
             painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(QPointF(x, y), r, r)
+            painter.drawEllipse(QPointF(x, y), r * 2, r * 2)
         # Central core
         glow = QRadialGradient(cx, cy, R * 0.3)
         gc = QColor(self._core_color); gc.setAlpha(255)
