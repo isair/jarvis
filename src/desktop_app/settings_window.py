@@ -315,6 +315,12 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("push_to_talk_global", "Global Push-to-Talk",
       "Use a system-wide hotkey when supported (Wayland may fall back to focused capture)",
       "voice_control", "bool")
+    f("push_to_talk_mode", "Global PTT Mode",
+      "Hold-to-Talk (X11) or single-key Toggle (Wayland)",
+      "voice_control", "choice",
+      choices=[("auto", "Auto (Hold where supported, else Toggle)"),
+               ("hold", "Hold-to-Talk"),
+               ("toggle", "Single-Key Toggle")])
 
     # --- Appearance / Theme ---
     f("ui_theme", "Theme", "Application color theme",
@@ -941,12 +947,10 @@ class SettingsWindow(QDialog):
         if not _glob:
             _txt = "Global capture: disabled (focused capture only)"
         elif "wayland" in _plat:
-            _txt = ("Global hold-to-talk: not supported on this Wayland session "
-                    "(no raw key press/release API). Focused capture is used; "
-                    "a KDE-native component would be required for true global "
-                    "hold-to-talk.")
+            _txt = ("Global: Toggle aktiv (XDG portal, single-key toggle; "
+                    "Wayland has no raw key-up for hold-to-talk)")
         else:
-            _txt = "Global capture: enabled (X11 global key listener)"
+            _txt = "Global: Hold-to-Talk aktiv (X11 global key listener)"
         global_status.setText(_txt)
         ptt_layout.addWidget(global_status)
 

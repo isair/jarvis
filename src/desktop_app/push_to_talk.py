@@ -95,8 +95,13 @@ class PushToTalkController(QObject):
 
     def _try_global_hotkey(self) -> tuple[bool, str]:
         from desktop_app.global_hotkey import GlobalHotkey
+        try:
+            from jarvis.config import load_settings
+            mode = str(getattr(load_settings(), "push_to_talk_mode", "auto") or "auto")
+        except Exception:
+            mode = "auto"
         self._global_hotkey = GlobalHotkey(self.key, self._on_press, self._on_release)
-        return self._global_hotkey.start()
+        return self._global_hotkey.start(mode)
 
     def _global_capture_available(self) -> bool:
         try:
