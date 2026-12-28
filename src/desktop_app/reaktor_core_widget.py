@@ -13,7 +13,7 @@ import random
 import time
 
 from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF
-from PyQt6.QtGui import QColor, QPen, QPainter, QRadialGradient
+from PyQt6.QtGui import QColor, QPen, QPainter, QRadialGradient, QPixmap
 from PyQt6.QtWidgets import QWidget
 
 from jarvis.activity import JarvisState, get_jarvis_state
@@ -119,10 +119,11 @@ class ReaktorCoreWidget(QWidget):
         # not. When shown again the next tick paints immediately.
         if not self.isVisible():
             return
-        now = time.monotonic()
-        if now - getattr(self, "_last_paint", 0.0) >= 1.0 / 30.0:
-            self._last_paint = now
-            self.update()
+        # The QTimer interval (33 ms) already paces the animation at ~30 fps.
+        # The old extra `_last_paint >= 1/30s` gate made the effective rate
+        # ~15 fps because 33 ms < 33.3 ms skipped every other tick
+        # (Phase 63.1). Just request the repaint on every tick.
+        self.update()
 
     def _style_params(self):
         """Return visual parameters for the current render style."""
@@ -767,44 +768,90 @@ class ReaktorCoreWidget(QWidget):
         self._draw_variant(painter, w, h, cx, cy, R, level, think, speak, listen, pulse, params)
 
     def draw_aura(self, painter, cx, cy, R, color_hex, layers=7):
-        """Draw a large cinematic multi-layer additive aura around the core."""
-        for i in range(layers):
-            r = R * (2.0 + i * 1.2)
-            glow = QRadialGradient(cx, cy, r)
+        """Draw a large cinematic multi-layer additive aura around the core.
+
+        Phase 63.1: the aura is a pure function of the widget geometry and
+        the theme colour (no animation). Cache it as a QPixmap keyed on
+        (w, h, cx, cy, R, color, layers) so the four gradient ellipses are
+        rasterised once instead of every frame. The cached image is drawn
+        with CompositionMode_Plus to reproduce the original additive blend.
+        """
+        widget_w = self.width()
+        widget_h = self.height()
+        key = (widget_w, widget_h, round(cx, 1), round(cy, 1), round(R, 1),
+               color_hex, layers)
+        cache = getattr(self, "_aura_cache", None)
+        pixmap = None
+        if cache is not None and cache[0] == key:
+            pixmap = cache[1]
+        if pixmap is None:
+            pixmap = QPixmap(widget_w, widget_h)
+            pixmap.fill(QColor(0, 0, 0, 0))
+            pp = QPainter(pixmap)
+            pp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for i in range(layers):
+                r = R * (2.0 + i * 1.2)
+                glow = QRadialGradient(cx, cy, r)
+                c = QColor(color_hex)
+                c.setAlpha(int((0.18 - i * 0.025) * 255))
+                glow.setColorAt(0, c)
+                c2 = QColor(color_hex)
+                c2.setAlpha(0)
+                glow.setColorAt(0.5, c2)
+                glow.setColorAt(1, c2)
+                pp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                pp.setBrush(glow)
+                pp.setPen(Qt.PenStyle.NoPen)
+                pp.drawEllipse(QPointF(cx, cy), r, r)
+            # Inner bright core glow
+            inner_glow = QRadialGradient(cx, cy, R * 1.5)
             c = QColor(color_hex)
-            c.setAlpha(int((0.18 - i * 0.025) * 255))
-            glow.setColorAt(0, c)
+            c.setAlpha(200)
+            inner_glow.setColorAt(0, c)
             c2 = QColor(color_hex)
             c2.setAlpha(0)
-            glow.setColorAt(0.5, c2)
-            glow.setColorAt(1, c2)
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-            painter.setBrush(glow)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(QPointF(cx, cy), r, r)
-        # Inner bright core glow
-        inner_glow = QRadialGradient(cx, cy, R * 1.5)
-        c = QColor(color_hex)
-        c.setAlpha(200)
-        inner_glow.setColorAt(0, c)
-        c2 = QColor(color_hex)
-        c2.setAlpha(0)
-        inner_glow.setColorAt(0.4, c2)
-        inner_glow.setColorAt(1, c2)
-        painter.setBrush(inner_glow)
-        painter.drawEllipse(QPointF(cx, cy), R * 1.5, R * 1.5)
+            inner_glow.setColorAt(0.4, c2)
+            inner_glow.setColorAt(1, c2)
+            pp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+            pp.setBrush(inner_glow)
+            pp.drawEllipse(QPointF(cx, cy), R * 1.5, R * 1.5)
+            pp.end()
+            self._aura_cache = (key, pixmap)
+
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        painter.drawPixmap(0, 0, pixmap)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
     def draw_depth_rings(self, painter, cx, cy, R, color_hex, count=5, rotation=0.0):
-        """Draw concentric depth rings with metallic shading."""
+        """Draw concentric depth rings with metallic shading.
+
+        Phase 63.1: the static ring ellipses (shadow + main) are cached as a
+        QPixmap keyed on geometry/colour; only the rotating highlight arcs
+        are drawn live.
+        """
+        key = (self.width(), self.height(), round(cx, 1), round(cy, 1),
+               round(R, 1), color_hex, count)
+        cache = getattr(self, "_depth_rings_cache", None)
+        pixmap = None
+        if cache is not None and cache[0] == key:
+            pixmap = cache[1]
+        if pixmap is None:
+            pixmap = QPixmap(self.width(), self.height())
+            pixmap.fill(QColor(0, 0, 0, 0))
+            pp = QPainter(pixmap)
+            pp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for i in range(count):
+                r = R * (0.3 + i * 0.15)
+                pp.setPen(QPen(QColor(0, 0, 0, 80), 3))
+                pp.drawEllipse(QPointF(cx + 2, cy + 2), r, r)
+                pp.setPen(QPen(QColor(color_hex), 1.5))
+                pp.drawEllipse(QPointF(cx, cy), r, r)
+            pp.end()
+            self._depth_rings_cache = (key, pixmap)
+
+        painter.drawPixmap(0, 0, pixmap)
         for i in range(count):
             r = R * (0.3 + i * 0.15)
-            pen = QPen(QColor(0, 0, 0, 80), 3)
-            painter.setPen(pen)
-            painter.drawEllipse(QPointF(cx + 2, cy + 2), r, r)
-            pen = QPen(QColor(color_hex), 1.5)
-            painter.setPen(pen)
-            painter.drawEllipse(QPointF(cx, cy), r, r)
             pen = QPen(QColor(255, 255, 255, 60), 0.5)
             painter.setPen(pen)
             painter.drawArc(QRectF(cx - r, cy - r, r * 2, r * 2),
