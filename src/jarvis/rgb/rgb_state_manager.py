@@ -219,14 +219,74 @@ class RGBStateManager:
             return colors
 
         if state == JarvisRGBState.THINKING:
-            # Slow flowing wave in white (#ffffff).
+            # Neural thinking: dimmed core background + travelling wave +
+            # expanding central pulse + sparse synapse sparks.
+            core = self._base_color
             white = RGBColor(0xFF, 0xFF, 0xFF)
+            # Highlight color mixes the core color with white.
+            highlight = RGBColor(
+                min(255, int(core.r * 0.5 + white.r * 0.5)),
+                min(255, int(core.g * 0.5 + white.g * 0.5)),
+                min(255, int(core.b * 0.5 + white.b * 0.5)),
+            )
+            # Period of the central pulse varies slightly (1.5-2.5 s).
+            pulse_period = 2.0 + 0.4 * math.sin(phase * 0.37)
+            pulse_age = phase % pulse_period
+            pulse_active = pulse_age < 0.7
+            pulse_progress = (pulse_age / 0.7) if pulse_active else 1.0
+            pulse_radius = 0.15 + pulse_progress * 0.55
+
+            # Wave travels left->right then right->left.
+            wave_cycle = (phase * 0.45) % 2.0
+            if wave_cycle < 1.0:
+                wave_center = wave_cycle
+            else:
+                wave_center = 2.0 - wave_cycle
+
             for index in range(count):
-                wave = 0.5 + 0.5 * math.sin(
-                    phase * math.tau * 0.5 - index * 0.18
-                )
-                brightness = 28 + wave * 42
-                colors.append(white.scaled(brightness / 100.0 * global_scale))
+                pos = index / max(1, count - 1)
+
+                # 1. Dimmed core background (10-20%).
+                r = int(core.r * 0.15 * global_scale)
+                g = int(core.g * 0.15 * global_scale)
+                b = int(core.b * 0.15 * global_scale)
+
+                # 2. Travelling neural wave with soft glow.
+                dist = abs(pos - wave_center)
+                wave = max(0.0, 1.0 - dist * 2.6)
+                wave = wave * wave  # soften
+                glow = max(0.0, 1.0 - dist * 1.6)
+                glow = glow * glow * 0.6
+                wfactor = (wave * 0.85 + glow * 0.4) * global_scale
+                r = min(255, r + int(highlight.r * wfactor))
+                g = min(255, g + int(highlight.g * wfactor))
+                b = min(255, b + int(highlight.b * wfactor))
+
+                # 3. Central expanding pulse.
+                if pulse_active:
+                    pdist = abs(pos - 0.5)
+                    if pdist < pulse_radius:
+                        falloff = 1.0 - (pdist / max(1e-6, pulse_radius))
+                        falloff = falloff * falloff
+                        p_brightness = falloff * (1.0 - pulse_progress) * 0.9 * global_scale
+                        r = min(255, r + int(white.r * p_brightness))
+                        g = min(255, g + int(white.g * p_brightness))
+                        b = min(255, b + int(white.b * p_brightness))
+
+                # 4. Synapse sparks (sparse, deterministic).
+                spark = 0.0
+                for k in range(3):
+                    spark_pos = (phase * 0.6 + k * 0.317) % 1.0
+                    sd = abs(pos - spark_pos)
+                    if sd < 0.025:
+                        spark = max(spark, (1.0 - sd / 0.025) * 0.7)
+                if spark > 0:
+                    sf = spark * global_scale
+                    r = min(255, r + int(white.r * sf))
+                    g = min(255, g + int(white.g * sf))
+                    b = min(255, b + int(white.b * sf))
+
+                colors.append(RGBColor(r, g, b))
             return colors
 
         if state == JarvisRGBState.LISTENING:
