@@ -361,7 +361,7 @@ class RGBStateManager:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
         try:
-            self._client.disconnect()
+            self._client.disconnect(restore=True)
         except Exception:
             pass
         self._connected = False

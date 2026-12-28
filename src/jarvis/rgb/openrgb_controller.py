@@ -416,6 +416,9 @@ class OpenRGBClient:
         self._last_error: Optional[str] = None
         self._protocol_version = 0
         self._custom_mode_devices: set[int] = set()
+        # device_id -> (active_mode, mode, original_colors) captured before
+        # Jarvis switched the device to a custom/static mode.
+        self._original_states: dict[int, tuple[int, Optional[RGBMode], list[RGBColor]]] = {}
 
     @property
     def connected(self) -> bool:
@@ -576,9 +579,15 @@ class OpenRGBClient:
                 self._close_locked()
                 return False
 
-    def disconnect(self) -> None:
-        """Close the SDK connection."""
+    def disconnect(self, restore: bool = False) -> None:
+        """Close the SDK connection, optionally restoring original modes/colors."""
         with self._lock:
+            if restore and self._sock is not None:
+                for device_id in list(self._original_states):
+                    self._restore_original_locked(device_id)
+                # Give the server a moment to apply the restore frames.
+                time.sleep(0.2)
+                self._original_states.clear()
             self._close_locked()
 
     def get_devices(self) -> list[RGBDevice]:
@@ -614,11 +623,59 @@ class OpenRGBClient:
     # Writes
     # ------------------------------------------------------------------
     def _ensure_custom_mode_locked(self, device: RGBDevice) -> None:
-        """Switch a device to a static/custom mode once per connection."""
+        """Switch a device to a static/custom mode once per connection.
+
+        The original active mode and colors are captured first so they can
+        be restored on a clean shutdown.
+        """
+        if device.id not in self._original_states:
+            mode = None
+            if 0 <= device.active_mode < len(device.modes):
+                mode = device.modes[device.active_mode]
+            self._original_states[device.id] = (
+                device.active_mode,
+                mode,
+                list(device.colors),
+            )
         if device.id in self._custom_mode_devices:
             return
         self._send_locked(device.id, _CMD_SET_CUSTOM_MODE, b"")
         self._custom_mode_devices.add(device.id)
+
+    @staticmethod
+    def _pack_mode_v3(mode: RGBMode, colors: list[RGBColor]) -> bytes:
+        body = _pack_string(mode.name)
+        body += struct.pack("<i", mode.value)
+        body += struct.pack("<I", mode.flags)
+        body += struct.pack("<II", mode.speed_min, mode.speed_max)
+        body += struct.pack("<II", mode.brightness_min, mode.brightness_max)
+        body += struct.pack("<II", mode.colors_min, mode.colors_max)
+        body += struct.pack("<II", mode.speed, mode.brightness)
+        body += struct.pack("<II", mode.direction, mode.color_mode)
+        body += struct.pack("<H", len(colors))
+        for color in colors:
+            body += _pack_color(color)
+        return struct.pack("<I", 8 + len(body)) + struct.pack("<i", mode.index) + body
+
+    def _restore_original_locked(self, device_id: int) -> None:
+        saved = self._original_states.get(device_id)
+        if saved is None or self._sock is None:
+            return
+        _active_mode, mode, original_colors = saved
+        try:
+            if mode is not None:
+                self._send_locked(
+                    device_id,
+                    _CMD_UPDATE_MODE,
+                    self._pack_mode_v3(mode, mode.colors or original_colors),
+                )
+            self._send_locked(
+                device_id,
+                _CMD_UPDATE_LEDS,
+                self._led_colors_payload(original_colors),
+            )
+        except OpenRGBError as exc:
+            logger.debug("RGB restore for device %s failed: %s", device_id, exc)
 
     def _send_locked(self, device_id: int, command: int, payload: bytes = b"") -> None:
         if self._sock is None:

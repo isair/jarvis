@@ -51,7 +51,7 @@ def _recv_exact(conn: socket.socket, size: int) -> bytes:
 
 
 def _encode_controller(name: str, vendor: str, colors: list[RGBColor],
-                      device_type: int = 5) -> bytes:
+                      device_type: int = 5, active_mode: int = 0) -> bytes:
     """Build a protocol-v3 controller data block."""
     rest = struct.pack("<i", device_type)
     rest += _pack_string(name)
@@ -63,7 +63,7 @@ def _encode_controller(name: str, vendor: str, colors: list[RGBColor],
 
     # One mode: Direct.
     rest += struct.pack("<H", 1)
-    rest += struct.pack("<i", 0)  # active mode
+    rest += struct.pack("<i", active_mode)  # active mode
     rest += _pack_string("Direct\x00")
     rest += struct.pack("<i", 0)  # mode value (v3)
     rest += struct.pack("<I", 0)  # flags
@@ -155,11 +155,17 @@ class FakeOpenRGB:
                             self.devices[device_id]["vendor"],
                             self.devices[device_id]["colors"],
                             self.devices[device_id].get("type", 5),
+                            self.devices[device_id].get("active_mode", 0),
                         )
                     self._send(conn, device_id, 1, data)
                 elif command == 1100:
                     # SetCustomMode: no response in v3.
                     pass
+                elif command == 1101:
+                    # UpdateMode: data_size + mode_idx + mode data.
+                    mode_idx = struct.unpack_from("<i", body, 4)[0]
+                    with self._lock:
+                        self.devices[device_id]["active_mode"] = mode_idx
                 elif command == 1050:
                     # data_size(u32) + num_colors(u16) + RGBx3
                     count = struct.unpack_from("<H", body, 4)[0]
@@ -505,6 +511,32 @@ class TestRGBStateManager:
                 color.r == 255 and color.g == 0 and color.b == 0
                 for color in fake.writes[-1][1]
             )
+        finally:
+            if manager is not None:
+                manager.stop()
+            fake.stop()
+
+    def test_stop_restores_original_mode_and_colors(self):
+        fake = FakeOpenRGB([{
+            "name": "HyperX Keyboard", "vendor": "HyperX",
+            "colors": [RGBColor(0, 255, 255)] * 3, "type": 5,
+            "active_mode": 0,
+        }])
+        original_colors = list(fake.devices[0]["colors"])
+        original_mode = fake.devices[0]["active_mode"]
+        manager = None
+        try:
+            manager = _make_manager(fake, base_color_hex="#ffa500")
+            manager.start()
+            assert _wait_for(lambda: manager.connected and manager.selected_device_names)
+            manager.set_state(JarvisRGBState.ERROR)
+            assert _wait_for(lambda: fake.writes and all(
+                color.r == 255 and color.g == 0 and color.b == 0
+                for color in fake.writes[-1][1]
+            ), 3.0)
+            manager.stop()
+            assert fake.devices[0]["active_mode"] == original_mode
+            assert fake.devices[0]["colors"] == original_colors
         finally:
             if manager is not None:
                 manager.stop()
