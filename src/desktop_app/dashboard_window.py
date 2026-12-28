@@ -814,13 +814,13 @@ class DashboardWindow(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
 
         # Title row
         title_row = QHBoxLayout()
         title = QLabel("JARVIS")
-        title.setStyleSheet("font-size: 22px; font-weight: 800; letter-spacing: 4px;")
+        title.setStyleSheet("font-size: 26px; font-weight: 900; letter-spacing: 6px; color: #fbbf24;")
         title_row.addWidget(title)
         title_row.addStretch()
         self.status_label = QLabel("● ONLINE")
