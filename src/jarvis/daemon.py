@@ -893,17 +893,16 @@ def _on_rgb_ptt_state(state_value: str) -> None:
         return
     try:
         from jarvis.rgb import JarvisRGBState
+        # _set_state in PushToTalkEngine already maps PTTState values to
+        # lowercase Jarvis state names before invoking this callback.
         mapping = {
-            "IDLE": JarvisRGBState.IDLE,
-            "ACTIVATION_SOUND": JarvisRGBState.LISTENING,
-            "RECORDING": JarvisRGBState.LISTENING,
-            "DEACTIVATION_SOUND": JarvisRGBState.THINKING,
-            "TRANSCRIBING": JarvisRGBState.THINKING,
-            "PROCESSING": JarvisRGBState.THINKING,
-            "SPEAKING": JarvisRGBState.SPEAKING,
-            "ERROR": JarvisRGBState.ERROR,
+            "idle": JarvisRGBState.IDLE,
+            "listening": JarvisRGBState.LISTENING,
+            "thinking": JarvisRGBState.THINKING,
+            "speaking": JarvisRGBState.SPEAKING,
+            "error": JarvisRGBState.ERROR,
         }
-        rgb_state = mapping.get(state_value)
+        rgb_state = mapping.get(str(state_value).lower())
         if rgb_state is not None:
             _global_rgb_manager.set_state(rgb_state)
     except Exception:
