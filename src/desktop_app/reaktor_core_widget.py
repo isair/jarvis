@@ -851,9 +851,6 @@ class ReaktorCoreWidget(QWidget):
         self._hovered = False
         self.update()
         super().leaveEvent(event)
-        c = QColor(self._core_color)
-        c.setAlpha(alpha)
-        return c
 
     def draw_aura(self, painter, cx, cy, R, color_hex, layers=5):
         """Draw a large cinematic multi-layer additive aura around the core."""
