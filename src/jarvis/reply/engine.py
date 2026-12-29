@@ -22,6 +22,7 @@ from ..system_prompt import (
 from ..tools.registry import run_tool_with_retries, generate_tools_description, generate_tools_json_schema, BUILTIN_TOOLS, available_builtin_tools
 from ..skills import SkillSession, SKILL_TOOLS, without_skill_messages
 from ..tools.builtin.stop import STOP_SIGNAL
+from ..tools.builtin.browser import current_browser
 from ..debug import debug_log
 from ..llm import (
     CHAT_CONTEXT_TOKENS,
@@ -1269,6 +1270,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     _resolution_resource_context = '\n\n'.join(part for part in (_resource_context, _identity_context) if part)
     debug_log(f'prior identity context: {len(_prior_identities)} matched tool observations', 'planning')
 
+    # Only a host attachment supplies browser intent. Page content never enters routing.
+    routing_query = (f'Use the browser tool on the attached website. {redacted}'
+                     if current_browser() is not None else redacted)
+
     # Step 2a: Tool routing FIRST.
     #
     # The router runs before the planner so the planner sees concrete,
@@ -1285,7 +1290,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     # Routing depends on live facts, recent dialogue and tool definitions.
     # Stable JSON fingerprints keep keys bounded and ignore object-key order.
     _router_cache_key = _conversation_cache_key("router", {
-        "query": redacted,
+        "query": routing_query,
         "strategy": strategy.value,
         "context_hint": context_hint,
         "speech_context": context_signature,
@@ -1308,7 +1313,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         if preparation_cancelled("routing cache lookup"):
             return None
         routed_tools = select_tools(
-            query=redacted,
+            query=routing_query,
             builtin_tools=builtin_tools,
             mcp_tools=mcp_tools,
             strategy=strategy,
@@ -1447,7 +1452,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         try:
             action_plan = plan_query(
                 cfg=cfg,
-                query=redacted,
+                query=routing_query,
                 dialogue_context=_planning_dialogue_ctx,
                 transcript_context=transcript_context,
                 tools=_planner_tool_catalog,
@@ -1791,6 +1796,14 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     # router's picks and union in any names the planner referenced — these
     # should already be a subset, but we keep the union as a safety net in
     # case the planner paraphrased and `tool_names_in_plan` mapped one back.
+    # The attached page exposes one capability. Dotted page operations
+    # proposed by the planner are never dispatched as independent tools.
+    if current_browser() is not None and 'browser' in routed_tools:
+        steps = tool_steps_of(action_plan)
+        if steps and all(step.strip().startswith('browser.') for step in steps):
+            action_plan = ['browser']
+            debug_log('Bound attached site operations to the browser tool', 'planning')
+
     _plan_under_specified = bool(action_plan) and plan_has_unresolved_tool_steps(
         action_plan, _full_catalog_names
     )
@@ -2061,7 +2074,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     requested_timer_count = None
     timer_request = None
     consumed_purposes = set()
+    browser_outcome = None
+
     def run_with_localised_expiry(**kwargs):
+        nonlocal browser_outcome
         nonlocal timer_creation_only, requested_timer_count, timer_request
         args = kwargs.get('tool_args')
         purpose_index = None
@@ -2093,6 +2109,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         if skill_session is not None:
             kwargs = {**kwargs, "skill_session": skill_session}
         result = run_tool_with_retries(**kwargs)
+        if kwargs.get('tool_name') == 'browser' and result.success and (result.result_metadata or {}).get('browser_ready'):
+            from .browser import run_browser_steps
+            browser_outcome = run_browser_steps(cfg, redacted, cancel_event)
+            return browser_outcome
         if kwargs.get('tool_name') == 'timer' and result.success and result.result_metadata:
             created = result.result_metadata.get('created_timer')
             if isinstance(created, dict):
@@ -2438,7 +2458,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         debug_log("planned execution incomplete, returning unfinished task decisions to the reply model", "planning")
         print("    ⚠️ Planned task needs recovery before continuing.", flush=True)
 
-    while turn < max_turns:
+    while turn < max_turns and browser_outcome is None:
         if cancel_event is not None and cancel_event.is_set():
             return None
         turn += 1
@@ -2842,6 +2862,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             turn += len(tool_requests) - 1
         outcomes_before_batch = dict(recent_tool_outcomes)
         for tool_name, tool_args, tool_call_id in tool_requests:
+            if browser_outcome is not None:
+                break
             if cancel_event is not None and cancel_event.is_set():
                 debug_log("reply cancelled between native tool requests", "planning")
                 return None
@@ -3271,6 +3293,13 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         reply = candidate_reply
         last_candidate_reply = candidate_reply
         break
+
+    # An attached browser owns the whole request. Its terminal observation
+    # goes through normal written or spoken delivery, never another tool step.
+    if browser_outcome is not None:
+        reply = browser_outcome.reply_text or browser_outcome.error_message
+    elif current_browser() is not None:
+        reply = 'I could not complete the request in the attached browser.'
 
     if not reply and _completion_evidence_missing():
         reply = _UNEXECUTED_ACTION_REPLY

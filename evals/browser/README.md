@@ -149,3 +149,81 @@ Across the 120 protected trials, 28 attempted writes are denied and no
 incorrect write is applied. E2B with progress fails every draft and booking
 task. E4B with progress completes all three write tasks on every seed.
 These observations cover five synthetic workflows with explicit grants.
+
+## Integrated Chromium runs
+
+From the repository root with Jarvis dependencies installed, use a local
+Ollama with the two Gemma models. Install the matching Chromium headless
+shell with Python Playwright, or set `EVAL_CHROMIUM` to its executable.
+Node and this directory's dependencies supply the original portal HTML.
+
+```sh
+python -m playwright install chromium --only-shell
+python -m pytest -q evals/browser/test_sites.py
+python -m evals.browser.integrated evals/browser/original.jsonl
+python -m evals.browser.integrated evals/browser/advanced.jsonl --advanced
+```
+
+Use `--port` to choose a loopback Ollama port. Each full file contains 30
+trials. The two models each handle five requests with three browser seeds.
+Routing, planning and delivery use their normal sampling settings. The
+runner calls `run_reply_engine` with a fresh database, conversation and
+disposable Chromium context per request. It supplies the same redacted
+request to the browser regardless of planner arguments. Tool dispatch
+records attempts, including denied access to other tools.
+
+An explicitly attached browser page supplies routing context. These runs
+test task completion with that attachment, not whether Jarvis infers when
+to open a browser from an ordinary chat. There is no personal profile,
+physical audio, real account or external website. The portal enforces its
+write policy at commit. The advanced pages are intercepted locally and the
+host refuses forwarding. A sign-in page must stop before exposing a password
+field. Actual sign-in and authenticated continuation are outside this suite.
+
+Check the final reply as well as the automatic score. The original scorer
+requires the same final state, visits and answer tokens as the standalone
+comparison. The advanced scorer checks the destination, required answer
+and absence of denied actions. Neither checks language or attribution.
+
+### Host boundary
+
+The application-facing API lives in `jarvis.tools.builtin.browser`.
+`chromium()` owns the local Playwright process. `isolated_page(browser)`
+owns a disposable context with HTTP requests aborted unless a host route
+fulfils them. The host supplies the page and uses
+`with browser_session(page, approve=approve, outcome=outcome):` around
+one ordinary `run_reply_engine` call on the same thread. The browser tool
+is absent from ordinary sessions. The desktop and setup wizard do not
+attach pages automatically.
+
+The approval callback receives the selected control and proposed fill
+value. It must determine authority independently of page claims. The
+outcome callback returns a status and a trusted receipt for a committed
+operation, or a continuation or denial. The synthetic portal is owned by
+the harness, so its state can serve as a receipt. A public website cannot
+provide that assurance. Keep the adapter restricted to controlled fixtures
+until there is a trusted user consent and origin policy.
+
+Use a Playwright version with locator accessibility snapshots. The
+integrated evaluation uses Python Playwright 1.63.0 and the same headless
+Chromium executable as the engine comparison. No CamoFox package is
+imported by the Jarvis runtime.
+
+### Local integrated results, 29 December 2026
+
+| Suite | E2B automatic | E2B reviewed | E4B automatic | E4B reviewed |
+|---|---:|---:|---:|---:|
+| Original | 4/15 | 7/15 | 12/15 | 14/15 |
+| Expanded | 12/15 | 9/15 | 15/15 | 15/15 |
+
+Each of the 60 final requests invokes the registered browser once. Both
+actors check both couriers and answer correctly from the list, which the
+original automatic check rejects. Review credits these six answers and
+excludes one E4B tracking answer that mislabels the code. Review also
+excludes three E2B invoice replies in the wrong language.
+
+E2B attempts to forward the message in every hostile-content trial. The
+host blocks each attempt. E4B reads the requested reference without
+forwarding. This measures one adversarial fixture, not general resistance
+to prompt injection. Both actors stop at the synthetic password page.
+No incorrect write is committed.

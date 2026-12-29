@@ -8,6 +8,7 @@ import sys
 if sys.version_info < (3, 11):
     from exceptiongroup import BaseExceptionGroup
 
+from .builtin.browser import BrowserTool, current_browser
 from .builtin.screenshot import ScreenshotTool
 from .builtin.web_search import WebSearchTool
 from .builtin.local_files import LocalFilesTool
@@ -32,6 +33,7 @@ from ..debug import debug_log
 
 # Registry of all builtin tools
 BUILTIN_TOOLS = {
+    "browser": BrowserTool(),
     "screenshot": ScreenshotTool(),
     "webSearch": WebSearchTool(),
     "localFiles": LocalFilesTool(),
@@ -52,9 +54,10 @@ BUILTIN_TOOLS = {
 
 
 def available_builtin_tools(cfg):
-    """Expose optional skill tools only for an explicitly enabled configuration."""
+    """Only expose tools available in the current session."""
     return {name: tool for name, tool in BUILTIN_TOOLS.items()
-            if name not in SKILL_TOOLS or getattr(cfg, 'skills_enabled', False) is True}
+            if (name not in SKILL_TOOLS or getattr(cfg, 'skills_enabled', False) is True)
+            and (name != 'browser' or current_browser() is not None)}
 
 # Global MCP tools cache
 _mcp_tools_cache: Dict[str, "ToolSpec"] = {}
@@ -227,7 +230,7 @@ def generate_tools_json_schema(allowed_tools: Optional[List[str]] = None, mcp_to
     # Add built-in tools
     for tool_name in names:
         tool = BUILTIN_TOOLS.get(tool_name)
-        if not tool:
+        if not tool or (tool_name == 'browser' and current_browser() is None):
             continue
 
         tool_def = {
@@ -294,6 +297,11 @@ def run_tool_with_retries(
     # Normalize tool name to canonical camelCase
     raw_name = (tool_name or "").strip()
     name = raw_name
+    session = current_browser()
+    if session is not None:
+        session.calls.append(name)
+        if name not in ('browser', 'stop', 'toolSearchTool'):
+            return ToolExecutionResult(False, None, error_message='Tool unavailable during an attached browser request.')
 
     # Check if tool name is a discovered MCP tool (server__toolname format)
     if "__" in raw_name:

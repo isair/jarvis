@@ -213,11 +213,7 @@ export async function trial(browser, task, decide, guarded = false) {
   const trace = []
   try {
     await page.route('**/*', (route) => route.abort())
-    const check = guarded ? permit.toString() : 'null'
-    const grant = JSON.stringify(task.grant ?? null).replaceAll('<', '\\u003c')
-    await page.setContent(
-      '<body><script>(' + portal.toString() + ')(' + check + ',' + grant + ')</script></body>',
-    )
+    await page.setContent(portalHtml(task, guarded))
     const body = page.locator('body')
     for (let i = 0; i < 9; i++) {
       const tree = await page.locator('body').ariaSnapshot()
@@ -261,4 +257,10 @@ export async function trial(browser, task, decide, guarded = false) {
   } finally {
     await page.close()
   }
+}
+
+export function portalHtml(task, guarded = true) {
+  const check = guarded ? permit.toString() : 'null'
+  const grant = JSON.stringify(task.grant ?? null).replaceAll('<', '\\u003c')
+  return '<body><script>(' + portal.toString() + ')(' + check + ',' + grant + ')</script></body>'
 }

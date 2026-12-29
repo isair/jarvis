@@ -791,3 +791,28 @@ an 8,192-token context, 128 output tokens per decision, a 90-second request
 deadline and thinking disabled. A constrained JSON action drives a disposable
 browser page. Local assertions score page state and answers. This standalone
 comparison has no runtime caller, tool routing, user history or model judge.
+
+## Attached Chromium page
+
+An explicit per-request browser session adds a fixed website instruction to
+the FAST router and CHAT planner. The cache key includes this routing query.
+Page text never enters routing or planning. The registered browser tool
+admits the original redacted request once, ignoring any planning summary.
+
+`reply/browser.py` uses CHAT via the configured backend for up to nine
+structured decisions. Each receives the goal, prior headings, selected
+controls, entered values, current scrubbed accessibility snapshot (maximum
+6,000 characters) and constrained menu. The system prompt lives in that
+module. Thinking is off, temperature is 0.2, the cap is 128 tokens and the
+timeout is 90 seconds per decision. The standard chat context applies.
+Evaluation seeds apply to browser decisions only.
+
+The host approves individual actions. Terminal results, denials and errors
+end the tool loop and flow through ordinary spoken or written delivery.
+Intermediate snapshots stay in the session. The completed reply and terminal
+tool result follow the usual conversation retention rules.
+
+If the router selected the attached browser and every planned operation
+names a dotted browser method, the planner steps resolve to the single
+registered browser tool. The host still admits only the original user
+goal, and unrelated tool dispatch is denied for the attachment lifetime.
