@@ -13,6 +13,7 @@ IDLE after speech/processing, or ERROR.
 """
 
 from __future__ import annotations
+from typing import Optional
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
@@ -31,6 +32,8 @@ class VoiceHUDController(QObject):
         parent=None,
         enabled: bool = True,
         watchdog_ms: int = 6000,
+        display_mode: str = "always_large",
+        small_position: str = "bottom_right",
     ):
         super().__init__(parent)
         self._hud = hud
@@ -64,6 +67,8 @@ class VoiceHUDController(QObject):
         self._preview_active = False
         self._preview_token = 0
         self._preview_core = None
+        self._display_mode = str(display_mode or "always_large")
+        self._small_position = str(small_position or "bottom_right")
         self._shutdown = False
 
     # -- public API ---------------------------------------------------------
@@ -77,7 +82,8 @@ class VoiceHUDController(QObject):
         return self._state
 
     def configure(self, screen=None, theme=None, size_percent=None,
-                  output_metadata=None) -> bool:
+                  output_metadata=None, display_mode=None, small_position=None,
+                  small_size_percent=None) -> bool:
         if screen is not None:
             self._screen = screen
         if output_metadata is not None:
@@ -87,14 +93,33 @@ class VoiceHUDController(QObject):
             self._theme = theme
         if size_percent is not None:
             self._size_percent = max(1, min(100, int(size_percent)))
+        if display_mode is not None:
+            self._display_mode = str(display_mode)
+        if small_position is not None:
+            self._small_position = str(small_position)
         kwargs = {
             "screen": self._screen,
             "theme": self._theme,
             "size_percent": self._size_percent,
+            "display_mode": self._display_mode,
+            "small_position": self._small_position,
         }
         if getattr(self, "_output_metadata", None) is not None:
             kwargs["output_metadata"] = self._output_metadata
-        return self._overlay.configure(**kwargs)
+        try:
+            return self._overlay.configure(**kwargs)
+        except TypeError:
+            fallback = {
+                "screen": self._screen,
+                "theme": self._theme,
+                "size_percent": self._size_percent,
+            }
+            if getattr(self, "_output_metadata", None) is not None:
+                fallback["output_metadata"] = self._output_metadata
+            try:
+                return self._overlay.configure(**fallback)
+            except TypeError:
+                return self._overlay.configure(self._screen, self._theme, self._size_percent)
 
     def _ensure_configured(self) -> None:
         if self._screen is not None or self._theme is not None:
@@ -231,12 +256,9 @@ class VoiceHUDController(QObject):
         try:
             self.configure(screen=screen, theme=core_theme,
                            size_percent=size_percent,
-                           output_metadata=output_metadata)
-        except TypeError:
-            try:
-                self.configure(screen, core_theme, size_percent)
-            except Exception:
-                pass
+                           output_metadata=output_metadata,
+                           display_mode="always_large",
+                           small_position=self._small_position)
         except Exception:
             pass
 
@@ -270,6 +292,28 @@ class VoiceHUDController(QObject):
             return
         self._cancel_preview()
         self._set_state("HIDDEN")
+
+    def set_display_mode(self, mode: str, position: Optional[str] = None) -> None:
+        self._display_mode = str(mode or "always_large")
+        if position is not None:
+            self._small_position = str(position)
+        try:
+            self.configure(self._screen, self._theme, self._size_percent,
+                           output_metadata=self._output_metadata,
+                           display_mode=self._display_mode,
+                           small_position=self._small_position)
+        except Exception:
+            pass
+
+    def set_small_position(self, position: str) -> None:
+        self._small_position = str(position or "bottom_right")
+        try:
+            self.configure(self._screen, self._theme, self._size_percent,
+                           output_metadata=self._output_metadata,
+                           display_mode=self._display_mode,
+                           small_position=self._small_position)
+        except Exception:
+            pass
 
     def shutdown(self) -> None:
         if self._shutdown:

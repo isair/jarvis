@@ -334,6 +334,12 @@ class Settings:
     # Phase 69: system-wide voice HUD shown during push-to-talk turns.
     # Defaults to on; can be disabled from the tray menu or config.
     voice_hud_enabled: bool = True
+    jarvis_display_mode: str = "always_large"
+    display_mode: str = "always_large"
+    hud_display_mode: str = "always_large"
+    small_jarvis_position: str = "bottom_right"
+    small_position: str = "bottom_right"
+    small_jarvis_corner: str = "bottom_right"
 
 
 
@@ -599,6 +605,12 @@ def get_default_config() -> Dict[str, Any]:
         # Runtime flags
         "use_stdin": False,
         "voice_hud_enabled": True,
+        "jarvis_display_mode": "always_large",
+        "display_mode": "always_large",
+        "hud_display_mode": "always_large",
+        "small_jarvis_position": "bottom_right",
+        "small_position": "bottom_right",
+        "small_jarvis_corner": "bottom_right",
 
 
         # Text-to-Speech
@@ -989,6 +1001,40 @@ def load_settings() -> Settings:
     ui_core_theme = _raw_core
     core_theme = ui_core_theme
     ai_core_theme = ui_core_theme
+
+    _display_aliases = ("jarvis_display_mode", "display_mode", "hud_display_mode")
+    _raw_display = ""
+    for _k in _display_aliases:
+        _v = merged.get(_k)
+        if _v:
+            _raw_display = str(_v)
+            break
+    if not _raw_display:
+        _raw_display = "always_large"
+    _valid_display = {"always_large", "small_while_thinking", "always_small"}
+    if _raw_display not in _valid_display:
+        _raw_display = "always_large"
+    jarvis_display_mode = _raw_display
+    display_mode = jarvis_display_mode
+    hud_display_mode = jarvis_display_mode
+    hud_display_mode = jarvis_display_mode
+
+    _position_aliases = ("small_jarvis_position", "small_position", "small_jarvis_corner")
+    _raw_position = ""
+    for _k in _position_aliases:
+        _v = merged.get(_k)
+        if _v:
+            _raw_position = str(_v)
+            break
+    if not _raw_position:
+        _raw_position = "bottom_right"
+    _valid_positions = {"bottom_left", "bottom_right"}
+    if _raw_position not in _valid_positions:
+        _raw_position = "bottom_right"
+    small_jarvis_position = _raw_position
+    small_position = small_jarvis_position
+    small_jarvis_corner = small_jarvis_position
+
     low_power_mode = bool(merged.get("low_power_mode", False))
     echo_energy_threshold = float(merged.get("echo_energy_threshold", 2.0))
     echo_tolerance = float(merged.get("echo_tolerance", 0.3))
@@ -1222,6 +1268,12 @@ def load_settings() -> Settings:
         ui_core_theme=ui_core_theme,
         core_theme=core_theme,
         ai_core_theme=ai_core_theme,
+        jarvis_display_mode=jarvis_display_mode,
+        display_mode=display_mode,
+        hud_display_mode=hud_display_mode,
+        small_jarvis_position=small_jarvis_position,
+        small_position=small_position,
+        small_jarvis_corner=small_jarvis_corner,
         core_style=ui_core_theme,
         energy_core=ui_core_theme,
         reactor_theme=ui_core_theme,

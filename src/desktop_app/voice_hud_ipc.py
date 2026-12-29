@@ -289,7 +289,8 @@ class OverlayProcess:
 
     def configure(self, screen: Optional[str] = None, theme: Optional[str] = None,
                   size_percent: Optional[int] = None,
-                  output_metadata=None) -> bool:
+                  output_metadata=None, display_mode=None, small_position=None,
+                  small_size_percent=None) -> bool:
         with self._lock:
             if screen is not None:
                 self._screen = screen
@@ -300,6 +301,10 @@ class OverlayProcess:
                 self._theme = theme
             if size_percent is not None:
                 self._size_percent = max(1, min(100, int(size_percent)))
+            if display_mode is not None:
+                self._display_mode = str(display_mode)
+            if small_position is not None:
+                self._small_position = str(small_position)
             if not self._ensure_process_locked():
                 self._last_error = self._last_error or "overlay did not become ready"
                 self._note_start_failure(self._last_error)
@@ -313,6 +318,8 @@ class OverlayProcess:
             "screen": self._screen,
             "theme": self._theme,
             "size_percent": self._size_percent,
+            "display_mode": getattr(self, "_display_mode", "always_large"),
+            "small_position": getattr(self, "_small_position", "bottom_right"),
         }
         if self._output_metadata is not None:
             payload.update(self._output_metadata.as_header())
@@ -392,10 +399,14 @@ class IPCOverlay:
         return self._proc.last_error
 
     def configure(self, screen=None, theme=None, size_percent=None,
-                  output_metadata=None) -> bool:
+                  output_metadata=None, display_mode=None, small_position=None,
+                  small_size_percent=None) -> bool:
         return self._proc.configure(screen=screen, theme=theme,
                                     size_percent=size_percent,
-                                    output_metadata=output_metadata)
+                                    output_metadata=output_metadata,
+                                    display_mode=display_mode,
+                                    small_position=small_position,
+                                    small_size_percent=small_size_percent)
 
     def set_state(self, state: str) -> bool:
         return self._proc.set_state(state)
@@ -415,7 +426,8 @@ class InProcessOverlay:
         self._theme = None
 
     def configure(self, screen=None, theme=None, size_percent=None,
-                  output_metadata=None) -> bool:
+                  output_metadata=None, display_mode=None, small_position=None,
+                  small_size_percent=None) -> bool:
         if theme is not None:
             self._hud.set_core_theme(str(theme))
         if size_percent is not None:

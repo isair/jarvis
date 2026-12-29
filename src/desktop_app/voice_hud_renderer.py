@@ -50,14 +50,31 @@ class _CommandBridge(QObject):
 class VoiceHUDRenderer:
     def __init__(self, size_percent: int = 65, screen: Optional[str] = None,
                  theme: Optional[str] = None,
-                 output_metadata: Optional[voice_hud_output.OutputMetadata] = None):
+                 output_metadata: Optional[voice_hud_output.OutputMetadata] = None,
+                 display_mode: str = "always_large",
+                 small_position: str = "bottom_right"):
         self._size_percent = max(1, min(100, int(size_percent)))
         self._requested_screen = screen
         self._theme = theme
-        # Real desktop output supplied by the main process. The offscreen Qt
-        # screen is virtual; when this is None the renderer must not publish
-        # its virtual screen as desktop geometry.
         self._output_metadata = output_metadata
+        self._display_mode = str(display_mode or "always_large")
+        self._small_position = str(small_position or "bottom_right")
+        # Animated geometry state. The renderer owns the smooth transition so
+        # the KWin effect simply draws the latest published rectangle.
+        self._base_core_size = 0
+        self._base_core_x = 0
+        self._base_core_y = 0
+        self._current_core_x = 0
+        self._current_core_y = 0
+        self._current_core_size = 0
+        self._target_core_x = 0
+        self._target_core_y = 0
+        self._target_core_size = 0
+        self._anim_from = (0, 0, 0)
+        self._anim_to = (0, 0, 0)
+        self._anim_start = 0.0
+        self._anim_duration = 0.5
+        self._animating = False
         self._screen = None
         self._core: Optional[ReaktorCoreWidget] = None
         self._frame: Optional[QImage] = None
@@ -113,6 +130,15 @@ class VoiceHUDRenderer:
             self._core_size = side_physical
             self._core_x = (self._screen_width - side_physical) // 2
             self._core_y = (self._screen_height - side_physical) // 2
+            self._base_core_size = self._core_size
+            self._base_core_x = self._core_x
+            self._base_core_y = self._core_y
+            self._current_core_size = self._core_size
+            self._current_core_x = self._core_x
+            self._current_core_y = self._core_y
+            self._target_core_size = self._core_size
+            self._target_core_x = self._core_x
+            self._target_core_y = self._core_y
             return
 
         full = screen.geometry()
@@ -133,6 +159,15 @@ class VoiceHUDRenderer:
         self._logical_width = full.width()
         self._logical_height = full.height()
         self._dpr = dpr
+        self._base_core_size = self._core_size
+        self._base_core_x = self._core_x
+        self._base_core_y = self._core_y
+        self._current_core_size = self._core_size
+        self._current_core_x = self._core_x
+        self._current_core_y = self._core_y
+        self._target_core_size = self._core_size
+        self._target_core_x = self._core_x
+        self._target_core_y = self._core_y
 
     def _ensure_core(self) -> None:
         if self._core is None:
@@ -220,10 +255,67 @@ class VoiceHUDRenderer:
         visible = self._fade > 0.001
         self._write_header(visible=visible, opacity=self._fade)
 
+    def _target_geometry(self) -> tuple[int, int, int]:
+        large = max(1, int(self._base_core_size or self._core_size or 1))
+        small = max(128, int(round(large * 0.35)))
+        mode = str(self._display_mode or "always_large")
+        if mode == "always_small":
+            use_small = True
+        elif mode == "small_while_thinking" and self._state in ("PROCESSING", "THINKING"):
+            use_small = True
+        else:
+            use_small = False
+        size = small if use_small else large
+        dpr = float(self._dpr or 1.0)
+        margin = max(1, int(round(96.0 * dpr)))
+        if use_small and self._small_position == "bottom_left":
+            x = margin
+        elif use_small:
+            x = max(0, self._screen_width - margin - size)
+        else:
+            x = max(0, (self._screen_width - size) // 2)
+        y = (max(0, (self._screen_height - size) // 2) if not use_small
+             else max(0, self._screen_height - margin - size))
+        return int(x), int(y), int(size)
+
     def _tick(self) -> None:
         now = time.monotonic()
         dt = min(0.1, max(0.0, now - self._last_tick))
         self._last_tick = now
+
+        tx, ty, tsize = self._target_geometry()
+        if (tx, ty, tsize) != (self._target_core_x, self._target_core_y, self._target_core_size):
+            self._anim_from = (self._current_core_x, self._current_core_y, self._current_core_size)
+            self._anim_to = (tx, ty, tsize)
+            self._target_core_x, self._target_core_y, self._target_core_size = tx, ty, tsize
+            self._anim_start = now
+            self._animating = True
+        if self._animating:
+            elapsed = now - self._anim_start
+            t = min(1.0, elapsed / max(1e-4, self._anim_duration))
+            # Ease-in-out (smoothstep).
+            eased = t * t * (3.0 - 2.0 * t)
+            fx, fy, fs = self._anim_from
+            tx, ty, ts = self._anim_to
+            self._current_core_x = int(round(fx + (tx - fx) * eased))
+            self._current_core_y = int(round(fy + (ty - fy) * eased))
+            self._current_core_size = max(1, int(round(fs + (ts - fs) * eased)))
+            if t >= 1.0:
+                self._animating = False
+                self._current_core_x, self._current_core_y, self._current_core_size = tx, ty, ts
+        else:
+            self._current_core_x, self._current_core_y, self._current_core_size = (
+                self._target_core_x, self._target_core_y, self._target_core_size)
+
+        self._core_x = self._current_core_x
+        self._core_y = self._current_core_y
+        self._core_size = max(1, self._current_core_size)
+        if self._core is not None:
+            self._core.setFixedSize(self._core_size, self._core_size)
+        if self._frame is None or self._frame.size() != (self._core_size, self._core_size):
+            self._frame = QImage(self._core_size, self._core_size,
+                                 QImage.Format.Format_ARGB32_Premultiplied)
+            self._frame.fill(Qt.GlobalColor.transparent)
         if self._fade != self._fade_target:
             step = dt / 0.16  # 160 ms fade
             if self._fade < self._fade_target:
@@ -309,6 +401,16 @@ class VoiceHUDRenderer:
             self._theme = str(theme)
         if screen_name is not None:
             self._requested_screen = str(screen_name)
+        display_mode = message.get("display_mode")
+        if display_mode is None:
+            display_mode = message.get("displayMode")
+        if display_mode is not None:
+            self._display_mode = str(display_mode)
+        small_position = message.get("small_position")
+        if small_position is None:
+            small_position = message.get("smallPosition")
+        if small_position is not None:
+            self._small_position = str(small_position)
         metadata = voice_hud_output.metadata_from_mapping(message)
         if metadata is not None:
             self._output_metadata = metadata
@@ -319,6 +421,14 @@ class VoiceHUDRenderer:
             return
         self._compute_layout(screen)
         self._ensure_core()
+        # Reset animation to the configured target immediately on configure.
+        tx, ty, ts = self._target_geometry()
+        self._target_core_x, self._target_core_y, self._target_core_size = tx, ty, ts
+        self._current_core_x, self._current_core_y, self._current_core_size = tx, ty, ts
+        self._core_x, self._core_y, self._core_size = tx, ty, ts
+        self._animating = False
+        if self._core is not None:
+            self._core.setFixedSize(self._core_size, self._core_size)
         self._fade = 0.0 if self._state in HIDDEN_STATES else self._fade
         self._fade_target = 0.0 if self._state in HIDDEN_STATES else 1.0
         if self._state in VISIBLE_STATES:
@@ -416,6 +526,8 @@ def main() -> int:
     parser.add_argument("--output-dpr", type=float, default=1.0)
     parser.add_argument("--output-logical-width", type=int, default=0)
     parser.add_argument("--output-logical-height", type=int, default=0)
+    parser.add_argument("--display-mode", default=None)
+    parser.add_argument("--small-position", default=None)
     args = parser.parse_args()
     output_metadata = None
     if args.output_name and args.output_width > 0 and args.output_height > 0:
@@ -432,6 +544,8 @@ def main() -> int:
         screen=args.screen,
         theme=args.theme,
         output_metadata=output_metadata,
+        display_mode=args.display_mode or "always_large",
+        small_position=args.small_position or "bottom_right",
     )
     return renderer.run()
 

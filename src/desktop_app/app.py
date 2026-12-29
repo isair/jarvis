@@ -1899,8 +1899,13 @@ class JarvisSystemTray:
                 _hud_enabled = bool(getattr(_hud_cfg, "voice_hud_enabled", True))
             except Exception:
                 _hud_enabled = True
-            _overlay = build_voice_hud_overlay(size_percent=65)
-            self._voice_hud = VoiceHUDController(overlay=_overlay, enabled=_hud_enabled)
+            _display_mode = getattr(_hud_cfg, "jarvis_display_mode", "always_large")
+            _small_position = getattr(_hud_cfg, "small_jarvis_position", "bottom_right")
+            _overlay = build_voice_hud_overlay(size_percent=65, display_mode=_display_mode,
+                                             small_position=_small_position)
+            self._voice_hud = VoiceHUDController(overlay=_overlay, enabled=_hud_enabled,
+                                                 display_mode=_display_mode,
+                                                 small_position=_small_position)
             # Initial target screen/theme. The overlay starts asynchronously;
             # configure/state calls made before READY are queued in order.
             _screen_name = None
@@ -1923,7 +1928,9 @@ class JarvisSystemTray:
             _theme = getattr(_hud_cfg, "ui_core_theme", None)
             if _hud_enabled:
                 _configure_kwargs = {"screen": _screen_name, "theme": _theme,
-                                     "size_percent": 65}
+                                     "size_percent": 65,
+                                     "display_mode": _display_mode,
+                                     "small_position": _small_position}
                 if _output_metadata is not None:
                     _configure_kwargs["output_metadata"] = _output_metadata
                 try:
@@ -2275,7 +2282,9 @@ class JarvisSystemTray:
             screen_name, theme, output_metadata = self._voice_hud_target()
             try:
                 self._voice_hud.configure(screen_name, theme, 65,
-                                          output_metadata=output_metadata)
+                                          output_metadata=output_metadata,
+                                          display_mode=getattr(self._voice_hud, "_display_mode", "always_large"),
+                                          small_position=getattr(self._voice_hud, "_small_position", "bottom_right"))
             except TypeError:
                 self._voice_hud.configure(screen_name, theme, 65)
         except Exception as exc:
@@ -2290,7 +2299,9 @@ class JarvisSystemTray:
                     screen_name, theme, output_metadata = self._voice_hud_target()
                     try:
                         self._voice_hud.configure(screen_name, theme, 65,
-                                                  output_metadata=output_metadata)
+                                                  output_metadata=output_metadata,
+                                                  display_mode=getattr(self._voice_hud, "_display_mode", "always_large"),
+                                                  small_position=getattr(self._voice_hud, "_small_position", "bottom_right"))
                     except TypeError:
                         self._voice_hud.configure(screen_name, theme, 65)
                 except Exception as exc:
@@ -3043,7 +3054,9 @@ class JarvisSystemTray:
                 screen_name, _theme, output_metadata = self._voice_hud_target()
                 try:
                     self._voice_hud.configure(screen_name, core_theme, 65,
-                                              output_metadata=output_metadata)
+                                              output_metadata=output_metadata,
+                                              display_mode=getattr(self._voice_hud, "_display_mode", "always_large"),
+                                              small_position=getattr(self._voice_hud, "_small_position", "bottom_right"))
                 except TypeError:
                     self._voice_hud.configure(screen_name, core_theme, 65)
         except Exception as e:

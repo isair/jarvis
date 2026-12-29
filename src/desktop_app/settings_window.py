@@ -333,6 +333,30 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("ui_core_theme", "Energy Core", "Selectable Jarvis energy core theme",
       "ui", "choice",
       choices=list(CORE_THEME_CHOICES))
+    f("jarvis_display_mode", "Jarvis Display Mode",
+      "How the reactor HUD is shown during a turn",
+      "ui", "choice",
+      choices=[("always_large", "Always Large Jarvis"),
+               ("small_while_thinking", "Small Only While Thinking"),
+               ("always_small", "Always Small Jarvis")])
+    for _alias in ("display_mode", "hud_display_mode"):
+        f(_alias, "Jarvis Display Mode",
+          "How the reactor HUD is shown during a turn",
+          "ui", "choice",
+          choices=[("always_large", "Always Large Jarvis"),
+                   ("small_while_thinking", "Small Only While Thinking"),
+                   ("always_small", "Always Small Jarvis")])
+    f("small_jarvis_position", "Small Jarvis Position",
+      "Corner used for the small reactor",
+      "ui", "choice",
+      choices=[("bottom_left", "Bottom Left"),
+               ("bottom_right", "Bottom Right")])
+    for _alias in ("small_position", "small_jarvis_corner"):
+        f(_alias, "Small Jarvis Position",
+          "Corner used for the small reactor",
+          "ui", "choice",
+          choices=[("bottom_left", "Bottom Left"),
+                   ("bottom_right", "Bottom Right")])
     for _alias in ("core_theme", "ai_core_theme", "core_style", "energy_core", "reactor_theme", "ai_core_style",
                    "ui_core", "ui_core_style", "ui_energy_core", "core", "style"):
         f(_alias, "Energy Core", "Selectable Jarvis energy core theme",

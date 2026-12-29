@@ -54,9 +54,12 @@ def _stderr_warn(message: str) -> None:
 class KWinEffectOverlay:
     """Overlay adapter used by VoiceHUDController for the KWin effect."""
 
-    def __init__(self, size_percent: int = 65, startup_timeout: float = 8.0):
+    def __init__(self, size_percent: int = 65, startup_timeout: float = 8.0,
+                 display_mode: str = "always_large", small_position: str = "bottom_right"):
         self._status_file = None
         self._size_percent = max(1, min(100, int(size_percent)))
+        self._display_mode = str(display_mode or "always_large")
+        self._small_position = str(small_position or "bottom_right")
         self._startup_timeout = float(startup_timeout)
         self._proc: Optional[subprocess.Popen] = None
         self._lock = threading.RLock()
@@ -117,6 +120,10 @@ class KWinEffectOverlay:
             "desktop_app.voice_hud_renderer",
             "--size-percent",
             str(self._size_percent),
+            "--display-mode",
+            self._display_mode,
+            "--small-position",
+            self._small_position,
         ]
         if self._screen:
             cmd.extend(["--screen", self._screen])
@@ -232,7 +239,10 @@ class KWinEffectOverlay:
 
     def configure(self, screen: Optional[str] = None, theme: Optional[str] = None,
                   size_percent: Optional[int] = None,
-                  output_metadata: Optional[voice_hud_output.OutputMetadata] = None) -> bool:
+                  output_metadata: Optional[voice_hud_output.OutputMetadata] = None,
+                  display_mode: Optional[str] = None,
+                  small_position: Optional[str] = None,
+                  small_size_percent: Optional[int] = None) -> bool:
         with self._lock:
             if screen is not None:
                 self._screen = screen
@@ -243,6 +253,10 @@ class KWinEffectOverlay:
                 self._theme = theme
             if size_percent is not None:
                 self._size_percent = max(1, min(100, int(size_percent)))
+            if display_mode is not None:
+                self._display_mode = str(display_mode)
+            if small_position is not None:
+                self._small_position = str(small_position)
             if not self._launch_locked():
                 self._last_error = self._last_error or "renderer did not become ready"
                 self._note_start_failure(self._last_error)
@@ -256,6 +270,8 @@ class KWinEffectOverlay:
             "screen": self._screen,
             "theme": self._theme,
             "size_percent": self._size_percent,
+            "display_mode": self._display_mode,
+            "small_position": self._small_position,
         }
         if self._output_metadata is not None:
             payload.update(self._output_metadata.as_header())
@@ -368,15 +384,8 @@ def kwin_effect_installed_and_enabled() -> bool:
         return False
 
 
-def build_voice_hud_overlay(size_percent: int = 65):
-    """Return the HUD overlay backend selected for this session.
-
-    auto uses the native KWin effect on a KDE Plasma Wayland session when the
-    effect is installed and enabled, and falls back to the LayerShell overlay
-    otherwise. Explicit JARVIS_VOICE_HUD_BACKEND=kwin/layershell overrides the
-    auto choice. A missing explicit KWin installation falls back to LayerShell
-    with a logged warning rather than showing a blocking window.
-    """
+def build_voice_hud_overlay(size_percent: int = 65, display_mode: str = "always_large",
+                            small_position: str = "bottom_right"):
     backend = os.environ.get("JARVIS_VOICE_HUD_BACKEND", "auto").strip().lower()
     if backend in ("", "auto"):
         use_kwin = (
@@ -388,13 +397,13 @@ def build_voice_hud_overlay(size_percent: int = 65):
         use_kwin = backend == "kwin"
 
     if use_kwin:
-        return KWinEffectOverlay(size_percent=size_percent)
+        return KWinEffectOverlay(size_percent=size_percent, display_mode=display_mode,
+                                 small_position=small_position)
 
     if backend == "kwin":
         _log("JARVIS_VOICE_HUD_BACKEND=kwin but the effect is not installed/enabled; "
              "using the LayerShell overlay instead")
         _stderr_warn("voice-hud: KWin effect not installed/enabled; using LayerShell")
-    # Resolve through the module so tests can patch IPCOverlay.
     from desktop_app import voice_hud_ipc
 
     return voice_hud_ipc.IPCOverlay(size_percent=size_percent)
