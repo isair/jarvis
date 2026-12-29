@@ -220,6 +220,8 @@ from .planner import (
     is_search_memory_step,
     resolve_next_tool_call as _resolve_plan_step,
 )
+from .intent import Intent
+from .intent_resolver import resolve_intent
 from ..tools.selection import select_tools, ToolSelectionStrategy
 import re
 import uuid
@@ -1422,6 +1424,266 @@ def _build_enrichment_context_hint(cfg, recent_messages: list) -> Optional[str]:
     return "\n\n".join(parts) if parts else None
 
 
+def _format_tool_step(tool: str, args: dict) -> str:
+    """Format a validated resolver intent as a precomputed planner step."""
+    parts = [tool]
+    for key, value in (args or {}).items():
+        if isinstance(value, str):
+            parts.append(f"{key}={value!r}")
+        else:
+            parts.append(f"{key}={value}")
+    return " ".join(parts)
+
+
+def _router_reported_no_tools(routed_tools: Optional[list[str]]) -> bool:
+    """True when the router returned no domain-specific tool.
+
+    ``stop``/``toolSearchTool`` are generic control/escape-hatch tools, not a
+    positive tool selection. A bounded 2-tool fallback that contains only those
+    must not suppress the opt-in intent resolver for short follow-ups.
+    """
+    if routed_tools is None:
+        return False
+    generic = {"stop", "toolSearchTool"}
+    return all(name in generic for name in routed_tools)
+
+
+def _context_tool_for_followup(
+    query: str,
+    recent_messages: list[dict],
+    tool_schemas: dict[str, dict],
+) -> Optional[Intent]:
+    """Use the most recent prior tool result for an explicit follow-up.
+
+    This is the deterministic context fallback when the resolver cannot produce
+    a valid tool (unknown model output, timeout, etc.). It reuses the prior
+    tool and its metric/entity instead of letting the planner invent a new
+    tool such as webSearch. Only applies to reference/follow-up queries.
+    """
+    from .coreference import entity_from_text, has_reference_cue, is_followup_reference
+
+    if not (has_reference_cue(query) and is_followup_reference(query)):
+        return None
+
+    # Deterministic context fallback from the most recent user turn + the
+    # assistant's metric report (e.g. "Wie viel RAM…" -> "RAM: 50.2%…").
+    # This covers the common case where the prior tool result was stored as a
+    # normal dialogue message rather than a tool message.
+    system_metric_tools = {
+        "ram": ("getSystemStats", {"metric": "ram"}),
+        "cpu": ("getSystemStats", {"metric": "cpu"}),
+        "disk": ("getSystemStats", {"metric": "disk"}),
+        "temperature": ("getSystemStats", {"metric": "temperature"}),
+    }
+    last_user_idx = max(
+        (i for i, m in enumerate(recent_messages) if m.get("role") == "user"),
+        default=-1,
+    )
+    if last_user_idx >= 0:
+        prior_entity = entity_from_text(str(recent_messages[last_user_idx].get("content", "")))
+        if prior_entity in system_metric_tools:
+            tool_name, args = system_metric_tools[prior_entity]
+            for message in recent_messages[last_user_idx + 1:]:
+                if message.get("role") != "assistant":
+                    continue
+                content = str(message.get("content", ""))
+                if not re.search(r"\d+\s*(?:%|gb|mb|percent)", content, re.IGNORECASE):
+                    continue
+                if prior_entity not in entity_from_text(content):
+                    continue
+                schema = tool_schemas.get(tool_name) or {}
+                input_schema = schema.get("inputSchema", schema) if isinstance(schema, dict) else {}
+                properties = input_schema.get("properties") or {}
+                required = input_schema.get("required") or []
+                if "metric" not in properties or any(n not in args for n in required):
+                    continue
+                enum = (properties.get("metric") or {}).get("enum")
+                if enum and prior_entity not in enum:
+                    continue
+                return Intent(
+                    kind="tool", tool=tool_name, args=args,
+                    confidence=0.9, source="context",
+                )
+
+    for message in reversed(recent_messages):
+        if message.get("role") != "tool":
+            continue
+        tool_name = message.get("tool_name")
+        if tool_name not in tool_schemas:
+            continue
+        structured = message.get("structured")
+        metric = None
+        if isinstance(structured, dict):
+            metric = structured.get("metric") or structured.get("entity")
+        if not metric:
+            metric = entity_from_text(str(message.get("content", "")))
+        if not metric:
+            continue
+        schema = tool_schemas.get(tool_name) or {}
+        input_schema = schema.get("inputSchema", schema) if isinstance(schema, dict) else {}
+        properties = input_schema.get("properties") or {}
+        required = input_schema.get("required") or []
+        if "metric" in properties:
+            args = {"metric": metric}
+        elif "entity" in properties:
+            args = {"entity": metric}
+        else:
+            args = {}
+        # Never fabricate a tool call that is missing a required argument or
+        # uses a value outside the schema enum.
+        if any(name not in args for name in required):
+            continue
+        metric_prop = properties.get("metric") or properties.get("entity") or {}
+        enum = metric_prop.get("enum") if isinstance(metric_prop, dict) else None
+        if enum and metric not in enum:
+            continue
+        return Intent(
+            kind="tool",
+            tool=tool_name,
+            args=args,
+            confidence=0.9,
+            source="context",
+        )
+    return None
+
+
+def _resolver_router_allowed(
+    routed_tools: Optional[list[str]],
+    query: str,
+    cfg,
+    *,
+    reply_only: bool,
+    greeting: bool,
+    knowledge: bool,
+) -> bool:
+    """Whether the resolver may run given the router's selection.
+
+    A confident single tool (or no tools) leaves the decision to the existing
+    path. Multiple non-generic tools are an uncertain bounded keyword fallback;
+    for short/referential turns the resolver may choose the single best tool.
+    Long explicit queries stay with the router/planner.
+    """
+    if _router_reported_no_tools(routed_tools):
+        return True
+    # Implicit references ("davon", "das", "es") are exactly where keyword
+    # routing misresolves; allow the resolver to resolve them with context.
+    from .coreference import has_reference_cue, is_followup_reference
+    if (has_reference_cue(query) and is_followup_reference(query)
+            and len(query.split()) <= 12):
+        return True
+    generic = {"stop", "toolSearchTool"}
+    non_generic = [name for name in (routed_tools or []) if name not in generic]
+    if len(non_generic) <= 1:
+        return False
+    return _intent_resolver_candidate(
+        cfg, query, greeting=greeting, reply_only=reply_only, knowledge=knowledge
+    )
+
+
+def _maybe_resolve_intent(
+    cfg,
+    query: str,
+    recent_messages: list[dict],
+    tool_schemas: dict[str, dict],
+) -> Optional[Intent]:
+    """Run the opt-in intent resolver, returning None when disabled or failed.
+
+    The resolver is one bounded LLM call. Any exception, invalid JSON,
+    unknown tool, placeholder or missing required argument yields None (or a
+    validated clarification); it never raises into the reply pipeline.
+    """
+    if not getattr(cfg, "intent_resolver_enabled", False):
+        return None
+    try:
+        backend = get_llm_backend(cfg)
+        model = resolve_model(cfg, Tier.FAST) or getattr(cfg, "llm_chat_model", "")
+        return resolve_intent(
+            cfg=cfg,
+            query=query,
+            recent_messages=recent_messages,
+            tool_schemas=tool_schemas,
+            llm_backend=backend,
+            llm_model=model,
+            timeout_sec=float(getattr(cfg, "intent_resolver_timeout_sec", 8.0)),
+            confidence_threshold=float(
+                getattr(cfg, "intent_confidence_threshold", 0.55)
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - resolver must not break replies
+        debug_log(f"intent_resolver unavailable: {exc}", "intent")
+        return None
+
+
+def _intent_resolver_candidate(
+    cfg,
+    query: str,
+    *,
+    greeting: bool,
+    reply_only: bool,
+    knowledge: bool,
+) -> bool:
+    """Whether the resolver may run for this turn.
+
+    The resolver is only for ambiguous/follow-up turns after the deterministic
+    router found no usable tool. Greetings, pure chat/explanation requests and
+    any turn with a confident deterministic hit are excluded to avoid an extra
+    LLM round-trip. Short queries and reference cues qualify; long explicit
+    questions stay with the existing router/planner.
+    """
+    if not getattr(cfg, "intent_resolver_enabled", False):
+        return False
+    if greeting or reply_only or knowledge:
+        return False
+    from .coreference import has_reference_cue
+    if has_reference_cue(query):
+        return True
+    return len(query.split()) <= 8
+
+
+def _intent_resolver_decision(
+    cfg,
+    query: str,
+    recent_messages: list[dict],
+    tool_schemas: dict[str, dict],
+    *,
+    router_said_no_tools: bool,
+    reply_only: bool,
+    greeting: bool,
+    knowledge: bool,
+) -> tuple[Optional[Intent], str]:
+    """Return ``(intent, action)`` where action is none/chat/tool/clarify.
+
+    Pure decision logic (no side effects) so it can be unit-tested without the
+    full reply pipeline. Deterministic routing wins: the resolver only runs
+    when the router reported no tools and the turn is not explicitly chat.
+    """
+    if not router_said_no_tools or reply_only or greeting:
+        return None, "none"
+    if not _intent_resolver_candidate(
+        cfg, query, greeting=greeting, reply_only=reply_only, knowledge=knowledge
+    ):
+        return None, "none"
+    intent = _maybe_resolve_intent(cfg, query, recent_messages, tool_schemas)
+    if intent is None:
+        context_intent = _context_tool_for_followup(
+            query, recent_messages, tool_schemas
+        )
+        if context_intent is not None:
+            return context_intent, "tool"
+        return None, "none"
+    if intent.kind == "clarify":
+        return intent, "clarify"
+    # A validated tool wins even if the model also set kind="chat"; the
+    # resolver's tool is schema-validated and the webSearch guard applies.
+    # Clarification requests (needs_clarification) take precedence over a
+    # speculative tool field.
+    if intent.tool and not intent.needs_clarification:
+        return intent, "tool"
+    if intent.kind == "chat":
+        return intent, "chat"
+    return None, "none"
+
+
 def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                     text: str, dialogue_memory: "DialogueMemory",
                     language: Optional[str] = None,
@@ -1967,11 +2229,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     # longer tool-free queries that might need memory still reach the
     # planner for a `searchMemory` directive. Language-agnostic: word count
     # splits on whitespace, which works for every script-separated language.
-    _router_said_no_tools = (
-        routed_tools is not None
-        and len(routed_tools) <= 1
-        and ("stop" in routed_tools or not routed_tools)
-    )
+    _router_said_no_tools = _router_reported_no_tools(routed_tools)
     _query_word_count = len(redacted.split()) if redacted else 0
     # Short queries usually skip the planner to avoid an extra LLM round
     # trip. Memory-related short queries must not be skipped: otherwise
@@ -1990,6 +2248,60 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         and getattr(cfg, "planner_enabled", True)
         and not _MEMORY_CUE_RE.search(redacted)
     )
+
+    # Phase 68.2: opt-in intent resolver for ambiguous/follow-up turns.
+    # Deterministic hits win; this only runs when the router reported no tools
+    # and the query is short/referential. The resolver's validated decision
+    # either produces a chat reply, a clarification, or constrains the planner
+    # to the resolved tool (never an unvalidated execution).
+    _knowledge_fn = locals().get("looks_knowledge_chat")
+    _knowledge = bool(_knowledge_fn and _knowledge_fn(redacted))
+    _resolver_intent, _resolver_action = _intent_resolver_decision(
+        cfg,
+        redacted,
+        recent_messages,
+        {
+            name: {"description": tool.description, "inputSchema": tool.inputSchema}
+            for name, tool in builtin_tools.items()
+        },
+        router_said_no_tools=_resolver_router_allowed(
+            routed_tools,
+            redacted,
+            cfg,
+            reply_only=_reply_only_no_tools,
+            greeting=_is_greeting,
+            knowledge=_knowledge,
+        ),
+        reply_only=_reply_only_no_tools,
+        greeting=_is_greeting,
+        knowledge=_knowledge,
+    )
+    if _resolver_action == "clarify" and _resolver_intent is not None:
+        _log_routing("intent_clarification", "reply")
+        debug_log("fallback: clarification from validated intent", "fallback")
+        return clarification_reply(
+            _resolver_intent.clarification_question or "Kannst du das präzisieren?"
+        )
+    if _resolver_action == "chat" and _resolver_intent is not None:
+        routed_tools = []
+        action_plan = ["Reply to the user."]
+        _plan_precomputed = True
+        _reply_only_no_tools = True
+        debug_log("intent resolver: chat, skipping router/planner", "planning")
+    if _resolver_action == "tool" and _resolver_intent is not None:
+        # Execute the resolver's validated tool/args directly instead of
+        # re-planning: this prevents the planner from adding unrelated tools
+        # (e.g. webSearch) or inventing different arguments.
+        routed_tools = [_resolver_intent.tool]
+        action_plan = [_format_tool_step(_resolver_intent.tool, _resolver_intent.args)]
+        _plan_precomputed = True
+        _reply_only_no_tools = False
+        debug_log(
+            f"intent resolver: direct-exec {_resolver_intent.tool} "
+            f"args={_resolver_intent.args!r} confidence={_resolver_intent.confidence:.2f}",
+            "planning",
+        )
+
     _planner_ran = False
     if _plan_precomputed:
         debug_log(

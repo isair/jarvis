@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from PyQt6.QtGui import QFont
-from PyQt6.QtCore import QPropertyAnimation, Qt, QTimer
+from PyQt6.QtCore import QPropertyAnimation, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
@@ -708,6 +708,8 @@ def _human_bytes(num_bytes: int) -> str:
 
 
 class DashboardWindow(QWidget):
+    core_preview_requested = pyqtSignal(str)
+
     """Responsive Jarvis HUD with a central AI core, four status cards, a
     compact system metric strip and a performance strip."""
 
@@ -1236,6 +1238,10 @@ class DashboardWindow(QWidget):
 
     def _on_core_selected(self, core_name: str) -> None:
         self.apply_core_theme(core_name)
+        try:
+            self.core_preview_requested.emit(core_name)
+        except Exception:
+            pass
         try:
             from jarvis.config import get_config_path, _save_json
             import json

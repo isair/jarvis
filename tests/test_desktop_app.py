@@ -1930,16 +1930,17 @@ class TestListeningWindowVisibility:
         tray.face_window.show.assert_called_once()
         tray.face_window.raise_.assert_called_once()
 
-    def test_launch_flow_wires_launch_windows_after_daemon_start(self):
-        """main() still auto-opens the windows on launch, but through the
-        launch hook rather than inside start_daemon (which stays
-        visibility-neutral)."""
+    def test_launch_flow_does_not_open_windows_on_startup(self):
+        """Phase 70: main() runs in the background (tray only) and does NOT
+        auto-open the log/face windows. The user opens them on demand via the
+        tray menu. start_daemon remains visibility-neutral."""
         import inspect
         from desktop_app.app import main
 
         source = inspect.getsource(main)
-        show_idx = source.index("show_launch_windows")
-        start_idx = source.index("start_daemon")
-        assert show_idx > start_idx, (
-            "the launch windows must open after the daemon auto-start"
+        # show_launch_windows must not be called during launch.
+        assert "tray_instance.show_launch_windows()" not in source, (
+            "launch must not auto-open the log/face windows (Phase 70)"
         )
+        # start_daemon is still called for the voice pipeline.
+        assert "start_daemon" in source

@@ -1,0 +1,18 @@
+[
+  {"category":"pc","query":"Wie viel Speicher ist noch frei?","expected_tool":"getSystemStats","expected_args":{"metric":"ram"}},
+  {"category":"pc","query":"Ist mein Rechner gerade ausgelastet?","expected_tool":"getSystemStats","expected_args":{"metric":"cpu"}},
+  {"category":"pc","query":"Was läuft momentan im Hintergrund?","expected_tool":"getSystemStats","expected_args":{"metric":"processes"}},
+  {"category":"smart_home","query":"Hier ist es ziemlich dunkel.","expected_tool":"setLight","expected_args":{"action":"on"}},
+  {"category":"smart_home","query":"Mach es etwas gemütlicher.","expected_tool":"setLight","expected_args":null},
+  {"category":"smart_home","query":"Schalte das wieder aus.","expected_tool":"setLight","expected_args":{"action":"off"}},
+  {"category":"volume","query":"Ich verstehe kaum etwas.","expected_tool":"setVolume","expected_args":{"action":"up"}},
+  {"category":"volume","query":"Dreh den Ton etwas hoch.","expected_tool":"setVolume","expected_args":{"action":"up"}},
+  {"category":"volume","query":"Es ist mir zu laut.","expected_tool":"setVolume","expected_args":{"action":"down"}},
+  {"category":"general","query":"Erklär mir das einfacher.","expected_tool":null,"expected_args":null},
+  {"category":"general","query":"Warum ist das so?","expected_tool":null,"expected_args":null},
+  {"category":"general","query":"Kannst du das für mich berechnen?","expected_tool":null,"expected_args":null},
+  {"category":"general","query":"Was würdest du empfehlen?","expected_tool":null,"expected_args":null},
+  {"category":"context","query":"Wie viel RAM habe ich?","expected_tool":"getSystemStats","expected_args":{"metric":"ram"}},
+  {"category":"context","query":"Und wie viel davon ist frei?","expected_tool":"getSystemStats","expected_args":{"metric":"ram"}},
+  {"category":"context","query":"Was war gerade der höchste Wert?","expected_tool":null,"expected_args":null}
+]

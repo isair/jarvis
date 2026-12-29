@@ -1820,11 +1820,11 @@ def _run_daemon(smoke_test: bool = False) -> None:
         # Home Assistant parameters
         home_assistant_url=getattr(
             cfg, "tts_home_assistant_url",
-            "http://192.168.178.105:8123",
+            "http://homeassistant.local:8123",
         ),
         home_assistant_entity_id=getattr(
             cfg, "tts_home_assistant_entity_id",
-            "tts.zubairs_zimmer_pico_tts_de_de",
+            "tts.pico_tts",
         ),
         home_assistant_token_file=getattr(
             cfg, "tts_home_assistant_token_file",

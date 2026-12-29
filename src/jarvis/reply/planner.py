@@ -335,6 +335,43 @@ def _is_stop_step(step: str) -> bool:
     return step.strip().lower().rstrip(".,!?;:") == "stop"
 
 
+_REPLY_STEP_RE = re.compile(r"^(?:reply|synthes(?:is|e|es|ed|ing)?)\b", re.IGNORECASE)
+
+
+def _is_reply_step(step: str) -> bool:
+    return bool(_REPLY_STEP_RE.match(step.strip().lower()))
+
+
+def _normalize_plan_steps(steps: List[str], tools: Sequence[Tuple[str, str]]) -> List[str]:
+    """Remove stray stop clauses and enforce the plan's final synthesis step.
+
+    Small models sometimes append a bare ``stop`` to a tool step or put a
+    reply step in the middle.  A trailing tool-only plan would make
+    ``tool_steps_of`` mistake the last real tool for synthesis, so a final
+    tool step is followed by an explicit reply step.
+    """
+    known = [name for name, _ in tools if name != "stop"]
+    cleaned: List[str] = []
+    for step in steps:
+        text = step.strip()
+        # A standalone stop step is meaningful (termination/dismissal) and
+        # must be preserved. Only strip a stop clause appended to a tool
+        # step, which is formatting noise from small models.
+        if not _is_stop_step(text):
+            text = re.sub(r"\s+stop\s*[.!]?\s*$", "", text, flags=re.IGNORECASE)
+        cleaned.append(text)
+    if not cleaned:
+        return []
+    if len(cleaned) > 1:
+        cleaned = [
+            step for index, step in enumerate(cleaned)
+            if index == len(cleaned) - 1 or not _is_reply_step(step)
+        ]
+        if tool_names_in_plan([cleaned[-1]], known):
+            cleaned.append("Reply to the user.")
+    return cleaned
+
+
 def is_search_memory_step(step: str) -> bool:
     """Is this step the planner's `searchMemory` directive?"""
     return step.strip().lower().startswith(SEARCH_MEMORY_DIRECTIVE.lower())
@@ -514,7 +551,7 @@ def plan_query(
         debug_log("planner: empty LLM response", "planning")
         return []
 
-    steps = _parse_plan(raw)
+    steps = _normalize_plan_steps(_parse_plan(raw), tools)
     if not steps:
         return []
     # Conversation termination cannot precede pending tool work. Runtime
@@ -619,7 +656,10 @@ _STEP_RESOLVER_SYSTEM = (
     "Use an actual recorded label only when label-based scope is requested.\n"
     "Compose concrete arguments using entities discovered in the prior "
     "tool results — substitute any `<placeholder>` in the step text with "
-    "the actual value from the results. The NEXT PLANNED STEP is a distinct "
+    "the actual value from the results. If a placeholder cannot be resolved "
+    "from prior results, resolve it from the ORIGINAL CURRENT USER REQUEST. "
+    "If it is still absent or unclear, return the JSON literal `null`; "
+    "never echo the placeholder or invent a location. The NEXT PLANNED STEP is a distinct "
     "requested action, even when its arguments match a completed earlier step. If the next "
     "step is a synthesis / reply step (e.g. `Reply to the user ...`), "
     "return the JSON literal `null`.\n"
@@ -1110,6 +1150,15 @@ def resolve_next_tool_call(
                 "planning",
             )
         args = filtered
+    if any(
+        isinstance(value, str) and re.fullmatch(r"<[^<>]*>", value.strip())
+        for value in args.values()
+    ):
+        debug_log(
+            "planner.resolve_next_tool_call: unresolved placeholder in arguments",
+            "planning",
+        )
+        return None
     if not _has_required_arguments(name, args, parameter_schemas):
         return None
     try:

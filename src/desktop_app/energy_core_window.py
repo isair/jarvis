@@ -24,6 +24,8 @@ from jarvis.core_themes import CORE_THEMES, resolve_core_theme, core_hex
 
 
 class EnergyCoreWindow(QWidget):
+    core_preview_requested = pyqtSignal(str)
+
     def __init__(self, parent=None, theme: str = "dark_amber", accent: str | None = None,
                  core_theme: str | None = None, **kwargs):
         super().__init__(parent)
@@ -144,6 +146,10 @@ class EnergyCoreWindow(QWidget):
         self._core_theme = key
         if hasattr(self.core, "apply_core_theme"):
             self.core.apply_core_theme(key)
+        try:
+            self.core_preview_requested.emit(key)
+        except Exception:
+            pass
         # Sync RGB
         try:
             from jarvis.core_themes import core_hex

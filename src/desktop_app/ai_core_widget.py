@@ -109,6 +109,11 @@ class AICoreWidget(QWidget):
         self._timer.setInterval(30)
         self._timer.timeout.connect(self._tick)
         self._visible = True
+        # HUD-only override: the main dashboard keeps using the global
+        # JarvisState. The overlay process sets this while a PTT turn is
+        # active so the original core renders the voice lifecycle without
+        # changing the main interface's state source.
+        self._hud_state_override = None
 
     def _apply_core_palette(self):
         ct = CORE_THEMES[self._core_theme_name]
@@ -170,6 +175,38 @@ class AICoreWidget(QWidget):
         self._click_time = self._elapsed
         self._energy_waves.append({"radius": 0.08, "life": 1.0, "speed": 2.8})
 
+    def set_hud_state(self, state) -> None:
+        """Force the HUD core to a voice state without touching global state."""
+        if isinstance(state, JarvisState):
+            target = state
+        else:
+            mapping = {
+                "LISTENING": JarvisState.LISTENING,
+                "PROCESSING": JarvisState.THINKING,
+                "THINKING": JarvisState.THINKING,
+                "SPEAKING": JarvisState.SPEAKING,
+            }
+            target = mapping.get(str(state).upper())
+        if target is None:
+            return
+        self._hud_state_override = target
+        self._state = target
+        if target in (JarvisState.LISTENING, JarvisState.THINKING,
+                      JarvisState.SPEAKING, JarvisState.DICTATING,
+                      JarvisState.DICTATION_PROCESSING):
+            self._target_activation = 1.0
+        elif target == JarvisState.IDLE:
+            self._target_activation = 0.5
+        else:
+            self._target_activation = 0.15
+        self.update()
+
+    def clear_hud_state(self) -> None:
+        """Return the core to the global activity state (used on hide)."""
+        self._hud_state_override = None
+        self._target_activation = 0.5 if self._state == JarvisState.IDLE else 0.15
+        self.update()
+
     def set_core_theme(self, name):
         self._core_theme_name = _resolve_core_theme(name)
         self._apply_core_palette()
@@ -229,15 +266,21 @@ class AICoreWidget(QWidget):
         self._hover += (self._target_hover - self._hover) * 0.15
         self._click_pulse = max(0.0, self._click_pulse - dt * 1.3)
 
+        effective = self._hud_state_override
         try:
             st = get_jarvis_state().state
-            self._state = st
+            if effective is not None:
+                self._state = effective
+            else:
+                self._state = st
+            state_for_activation = self._state
             if self._forced_error:
                 self._target_activation = 0.35
-            elif st in (JarvisState.LISTENING, JarvisState.THINKING, JarvisState.SPEAKING,
-                      JarvisState.DICTATING, JarvisState.DICTATION_PROCESSING):
+            elif state_for_activation in (JarvisState.LISTENING, JarvisState.THINKING,
+                                         JarvisState.SPEAKING, JarvisState.DICTATING,
+                                         JarvisState.DICTATION_PROCESSING):
                 self._target_activation = 1.0
-            elif st == JarvisState.IDLE:
+            elif state_for_activation == JarvisState.IDLE:
                 self._target_activation = 0.5
             else:
                 self._target_activation = 0.15

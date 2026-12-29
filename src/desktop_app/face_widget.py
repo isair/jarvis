@@ -454,7 +454,11 @@ class FaceWindow(QWidget):
     def contextMenuEvent(self, event) -> None:
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        apply_theme(menu)
+        # Use the detailed original stylesheet for menus to preserve
+        # action geometry (QMenu::item padding, border-radius, etc.).
+        from desktop_app.themes import JARVIS_THEME_STYLESHEET, _ensure_icons, _ICON_STYLESHEET_TEMPLATE
+        icons = _ensure_icons()
+        menu.setStyleSheet(JARVIS_THEME_STYLESHEET + _ICON_STYLESHEET_TEMPLATE.format(**icons))
         menu.addAction("👤 Hide Face", self.hide)
         if self._tray_menu is not None:
             menu.addSeparator()

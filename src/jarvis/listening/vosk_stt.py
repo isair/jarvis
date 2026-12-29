@@ -20,9 +20,9 @@ from ..debug import debug_log
 class VoskSTT:
     def __init__(self, cfg) -> None:
         self.cfg = cfg
-        self.host = str(getattr(cfg, "vosk_wyoming_host", "192.168.178.105"))
+        self.host = str(getattr(cfg, "vosk_wyoming_host", "homeassistant.local"))
         self.port = int(getattr(cfg, "vosk_wyoming_port", 10400))
-        self.ha_url = str(getattr(cfg, "vosk_ha_url", "http://192.168.178.105:8123")).rstrip("/")
+        self.ha_url = str(getattr(cfg, "vosk_ha_url", "http://homeassistant.local:8123")).rstrip("/")
         self.ha_entity = str(getattr(cfg, "vosk_ha_entity", "stt.vosk"))
         self.language = str(getattr(cfg, "vosk_language", "de"))
         self.model = str(getattr(cfg, "vosk_model", "vosk-model-small-de-0.15"))

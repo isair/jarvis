@@ -44,7 +44,9 @@ Linux x64 packages are built on Ubuntu 24.04.
 
 **2. Choose your local models.** Jarvis uses exactly one chat model: `qwen3-0.6b` on [LM Studio](https://lmstudio.ai). Start LM Studio's local server on `http://127.0.0.1:1234/v1`, load that model, and leave the default settings. Speech recognition uses Vosk via Home Assistant Wyoming and TTS uses Home Assistant Pico; neither runs a model on the PC. Simple system commands are handled deterministically and never call LM Studio. Embeddings are optional and off by default.
 
-**3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
+**3. Configure your servers.** Copy `config.example.json` to `~/.config/jarvis/config.json` and fill in your LM Studio (or Ollama) URL, model, STT host/port and Home Assistant TTS details. Your personal config is never overwritten by updates.
+
+**4. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
 
 > “Jarvis, help me think through my day.”
 
@@ -75,6 +77,7 @@ Memory needs depend on model size, quantisation, context length and speech recog
 - **Experimental local skills.** Reuse instructions from local `SKILL.md` packages in voice and text chat. Add a library of any size; Jarvis searches descriptions and loads relevant instructions and references within a bounded reply context.
 - **Dictate into other apps.** Hold a hotkey, speak, then release to paste locally transcribed text. See the [platform limitations](#known-limitations) first.
 - **Type when you need to.** The companion chat shares your voice conversation and memory. Text replies are silent, and you can rewind a sent message to regenerate from that point.
+- **See Jarvis work in your desktop.** A system-wide voice HUD appears at the centre of the monitor that contains the pointer while push-to-talk is active. It shows LISTENING, PROCESSING and SPEAKING, follows the real end of playback, and never steals focus or blocks mouse clicks.
 - **Optional background work.** Enable Background Tasks in Settings to queue work locally, follow results and cancel requests. Off by default.
 
 ### Bring Jarvis into the discussion
@@ -160,6 +163,14 @@ Open Chat for silent replies in the same conversation. **Pause Voice Listening**
 <p align="center">
   <img src="docs/img/chat-window.png" alt="Jarvis companion chat in its rounded graphite phone-style window, showing illustrative messages and an amber composer" width="480">
 </p>
+
+### Voice HUD
+
+When push-to-talk is active, Jarvis can show a system-wide overlay in the middle of the monitor that contains the pointer. The overlay is frameless, stays on top while active, does not accept focus and, on X11/KDE Plasma, lets mouse clicks pass through to the desktop. It shows a small animated AI core and one of three states: LISTENING while the microphone is open, PROCESSING while the request is transcribed or handled, and SPEAKING while audio is played. It hides as soon as playback finishes, not after a guessed duration.
+
+The HUD is independent of the main Jarvis window, dashboard and chat window. It uses the existing push-to-talk key, speech recognition and TTS pipeline; it does not add a second hotkey, microphone or audio output. The tray menu has a checkable **Voice HUD** entry to turn it off without changing the voice setup. The setting is `voice_hud_enabled` (default `true`).
+
+On X11/KDE Plasma the overlay is full-screen and click-through. On Wayland, Qt clients cannot reliably create a full-screen click-through layer-shell surface, so Jarvis uses a compact, non-focusable window as a safe alternative. Check your compositor before relying on click-through behaviour there.
 
 ## Known limitations
 

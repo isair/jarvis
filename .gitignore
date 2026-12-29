@@ -37,3 +37,14 @@ MagicMock/
 .kilo2/
 scripts/benchmark_stt.py
 scripts/diagnose.py
+
+# Personal/local configuration (never commit)
+.config/jarvis/
+~/.config/jarvis/
+config.json
+*.local.json
+ha_token
+
+# Local reports and diagnostics
+reports/
+*.log

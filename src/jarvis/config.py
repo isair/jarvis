@@ -276,6 +276,12 @@ class Settings:
     # the critical path — a long timeout would dominate first-token
     # latency for every query. Planner fails open on timeout.
     planner_timeout_sec: float
+    # Phase 68: opt-in general intent resolver (default off). When enabled,
+    # ambiguous/follow-up queries that got no deterministic tool hit are sent
+    # to the chat model for a structured, schema-validated decision.
+    intent_resolver_enabled: bool
+    intent_resolver_timeout_sec: float
+    intent_confidence_threshold: float
 
     # Location Services
     location_enabled: bool
@@ -325,6 +331,9 @@ class Settings:
     home_assistant_url: str
     home_assistant_token_file: str
     home_assistant_light_entity: str
+    # Phase 69: system-wide voice HUD shown during push-to-talk turns.
+    # Defaults to on; can be disabled from the tray menu or config.
+    voice_hud_enabled: bool = True
 
 
 
@@ -574,9 +583,9 @@ def get_default_config() -> Dict[str, Any]:
         "embedding_api_key": "",
         "embedding_model": "",
         "embeddings_enabled": False,
-        "home_assistant_url": "http://192.168.178.105:8123",
+        "home_assistant_url": "http://homeassistant.local:8123",
         "home_assistant_token_file": "~/.config/jarvis/ha_token",
-        "home_assistant_light_entity": "light.zubairs_zimmer",
+        "home_assistant_light_entity": "light.living_room",
         "ollama_base_url": "http://127.0.0.1:11434",
         "ollama_embed_model": DEFAULT_EMBEDDING_MODEL,
         "ollama_chat_model": DEFAULT_CHAT_MODEL,
@@ -589,6 +598,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Runtime flags
         "use_stdin": False,
+        "voice_hud_enabled": True,
 
 
         # Text-to-Speech
@@ -596,8 +606,8 @@ def get_default_config() -> Dict[str, Any]:
         "tts_engine": "home_assistant",  # Home Assistant Pico TTS (default)
         "tts_voice": None,
         "tts_rate": 200,  # Words per minute (WPM), 200=normal
-        "tts_home_assistant_url": "http://192.168.178.105:8123",
-        "tts_home_assistant_entity_id": "tts.zubairs_zimmer_pico_tts_de_de",
+        "tts_home_assistant_url": "http://homeassistant.local:8123",
+        "tts_home_assistant_entity_id": "tts.pico_tts",
         "tts_home_assistant_token_file": "~/.config/jarvis/ha_token",
         "tts_chatterbox_device": "cuda",  # "cuda" (recommended), "auto", or "cpu"
         "tts_chatterbox_audio_prompt": None,  # Path to audio file for voice cloning
@@ -640,9 +650,9 @@ def get_default_config() -> Dict[str, Any]:
 
         # Speech-to-Text Engine
         "stt_engine": "vosk",  # "vosk", "whisper", or "auto"
-        "vosk_wyoming_host": "192.168.178.105",
+        "vosk_wyoming_host": "homeassistant.local",
         "vosk_wyoming_port": 10400,
-        "vosk_ha_url": "http://192.168.178.105:8123",
+        "vosk_ha_url": "http://homeassistant.local:8123",
         "vosk_ha_entity": "stt.vosk",
         "vosk_language": "de",
         "vosk_model": "vosk-model-small-de-0.15",
@@ -745,6 +755,11 @@ def get_default_config() -> Dict[str, Any]:
         # Planning and step resolution both use the chat model.
         "planner_enabled": True,
         "planner_timeout_sec": 3.0,
+        # Phase 68: general intent resolver. Disabled by default; deterministic
+        # routing and the existing planner remain the default behaviour.
+        "intent_resolver_enabled": False,
+        "intent_resolver_timeout_sec": 8.0,
+        "intent_confidence_threshold": 0.55,
 
         # Stop Commands
         "stop_commands": ["stop", "quiet", "shush", "silence", "enough", "shut up"],
@@ -877,12 +892,12 @@ def load_settings() -> Settings:
     except Exception:
         tts_rate = None
     tts_home_assistant_url = str(
-        merged.get("tts_home_assistant_url", "http://192.168.178.105:8123")
+        merged.get("tts_home_assistant_url", "http://homeassistant.local:8123")
     ).rstrip("/")
     tts_home_assistant_entity_id = str(
         merged.get(
             "tts_home_assistant_entity_id",
-            "tts.zubairs_zimmer_pico_tts_de_de",
+            "tts.pico_tts",
         )
     ).strip()
     tts_home_assistant_token_file = _expand_path(
@@ -1018,6 +1033,16 @@ def load_settings() -> Settings:
         planner_timeout_sec = float(merged.get("planner_timeout_sec", 3.0))
     except (TypeError, ValueError):
         planner_timeout_sec = 3.0
+    intent_resolver_enabled = bool(merged.get("intent_resolver_enabled", False))
+    try:
+        intent_resolver_timeout_sec = float(merged.get("intent_resolver_timeout_sec", 8.0))
+    except (TypeError, ValueError):
+        intent_resolver_timeout_sec = 8.0
+    try:
+        intent_confidence_threshold = float(merged.get("intent_confidence_threshold", 0.55))
+    except (TypeError, ValueError):
+        intent_confidence_threshold = 0.55
+    intent_confidence_threshold = max(0.0, min(1.0, intent_confidence_threshold))
     try:
         tool_search_max_calls = int(merged.get("tool_search_max_calls", 3))
     except (TypeError, ValueError):
@@ -1056,9 +1081,9 @@ def load_settings() -> Settings:
     stt_engine = str(merged.get("stt_engine", "vosk")).lower()
     if stt_engine not in ("vosk", "whisper", "auto"):
         stt_engine = "vosk"
-    vosk_wyoming_host = str(merged.get("vosk_wyoming_host", "192.168.178.105"))
+    vosk_wyoming_host = str(merged.get("vosk_wyoming_host", "homeassistant.local"))
     vosk_wyoming_port = int(merged.get("vosk_wyoming_port", 10400))
-    vosk_ha_url = str(merged.get("vosk_ha_url", "http://192.168.178.105:8123"))
+    vosk_ha_url = str(merged.get("vosk_ha_url", "http://homeassistant.local:8123"))
     vosk_ha_entity = str(merged.get("vosk_ha_entity", "stt.vosk"))
     vosk_language = str(merged.get("vosk_language", "de"))
     vosk_model = str(merged.get("vosk_model", "vosk-model-small-de-0.15"))
@@ -1095,6 +1120,7 @@ def load_settings() -> Settings:
 
         # Runtime flags
         use_stdin=use_stdin,
+        voice_hud_enabled=bool(merged.get("voice_hud_enabled", True)),
         voice_debug=voice_debug,
 
         # Text-to-Speech
@@ -1216,7 +1242,7 @@ def load_settings() -> Settings:
         home_assistant_url=tts_home_assistant_url,
         home_assistant_token_file=tts_home_assistant_token_file,
         home_assistant_light_entity=str(
-            merged.get("home_assistant_light_entity", "light.zubairs_zimmer")
+            merged.get("home_assistant_light_entity", "light.living_room")
         ).strip(),
 
         # Transcript Buffer
@@ -1235,6 +1261,9 @@ def load_settings() -> Settings:
         tool_search_max_calls=tool_search_max_calls,
         planner_enabled=planner_enabled,
         planner_timeout_sec=planner_timeout_sec,
+        intent_resolver_enabled=intent_resolver_enabled,
+        intent_resolver_timeout_sec=intent_resolver_timeout_sec,
+        intent_confidence_threshold=intent_confidence_threshold,
 
         # Location Services
         location_enabled=location_enabled,

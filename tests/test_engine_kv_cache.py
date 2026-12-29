@@ -82,7 +82,10 @@ def test_context_block_at_tail_of_system_message(mock_config, db, dialogue_memor
 
     assert captured, "chat model should have been called"
     system = captured[0]
-    assert system.startswith("Persona:"), "persona must open the system message"
+    assert "Persona:" in system, "persona must be present in the system message"
+    assert "reply in german by default" in system.lower(), (
+        "German default language rule must be present"
+    )
     assert system.endswith("[Context: Monday, test-ville]"), (
         "context block must be the tail of the system message, not the head"
     )

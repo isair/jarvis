@@ -1560,8 +1560,8 @@ class HomeAssistantTTS(_QueuedSpeech):
         enabled: bool = True,
         voice: Optional[str] = None,
         rate: Optional[int] = None,
-        base_url: str = "http://192.168.178.105:8123",
-        entity_id: str = "tts.zubairs_zimmer_pico_tts_de_de",
+        base_url: str = "http://homeassistant.local:8123",
+        entity_id: str = "tts.pico_tts",
         token_file: str = "~/.config/jarvis/ha_token",
     ) -> None:
         self.enabled = enabled
@@ -1831,8 +1831,8 @@ def create_tts_engine(
     piper_noise_scale: float = 0.667,
     piper_noise_w: float = 0.8,
     piper_sentence_silence: float = 0.2,
-    home_assistant_url: str = "http://192.168.178.105:8123",
-    home_assistant_entity_id: str = "tts.zubairs_zimmer_pico_tts_de_de",
+    home_assistant_url: str = "http://homeassistant.local:8123",
+    home_assistant_entity_id: str = "tts.pico_tts",
     home_assistant_token_file: str = "~/.config/jarvis/ha_token",
 ):
     """Factory function to create the appropriate TTS engine.

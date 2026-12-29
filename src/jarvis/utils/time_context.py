@@ -17,6 +17,19 @@ except ImportError:  # pragma: no cover - Python < 3.9
 _UTC_FORMAT = "%A, %B %d, %Y at %H:%M UTC"
 _LOCAL_FORMAT = "%A, %B %d, %Y at %H:%M %Z"
 
+# German weekday/month names for natural German output (Phase 64).
+_GERMAN_WEEKDAYS = {
+    "Monday": "Montag", "Tuesday": "Dienstag", "Wednesday": "Mittwoch",
+    "Thursday": "Donnerstag", "Friday": "Freitag", "Saturday": "Samstag",
+    "Sunday": "Sonntag",
+}
+_GERMAN_MONTHS = {
+    "January": "Januar", "February": "Februar", "March": "März",
+    "April": "April", "May": "Mai", "June": "Juni",
+    "July": "Juli", "August": "August", "September": "September",
+    "October": "Oktober", "November": "November", "December": "Dezember",
+}
+
 
 def _format_local_clock(local: datetime, pattern: str) -> str:
     """Describe the selected clock with unambiguous local calendar dates."""

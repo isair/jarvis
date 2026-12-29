@@ -8,7 +8,12 @@ if [ ! -d .venv ]; then
   python3 -m venv .venv
 fi
 source .venv/bin/activate
-pip install -r requirements.txt
+
+STAMP=".venv/.deps_installed"
+if [ ! -f "$STAMP" ]; then
+  pip install -r requirements-core.txt
+  echo "$(sha256sum requirements-core.txt | cut -d' ' -f1)" > "$STAMP"
+fi
 
 # Build Swift capture helper (scaffold)
 if [ -d mac/CaptureCLI ]; then

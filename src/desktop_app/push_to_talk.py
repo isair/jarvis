@@ -44,6 +44,7 @@ class PushToTalkController(QObject):
     """Captures the configured global key and sends press/release to daemon."""
 
     state_changed = pyqtSignal(str)
+    key_released = pyqtSignal()
     transcript_ready = pyqtSignal(str)
     error = pyqtSignal(str)
     global_hotkey_unavailable = pyqtSignal(str)
@@ -320,6 +321,9 @@ class PushToTalkController(QObject):
                     or (self._state == PTTState.ERROR and self._press_sent)):
                 self._state = PTTState.IDLE
                 self._awaiting = ("release", request_id)
+        # Emitted before the transient IDLE acknowledgement so consumers can
+        # tell "key released, engine still working" from "turn finished".
+        self.key_released.emit()
         self.state_changed.emit(PTTState.IDLE.value)
         debug_log(f"[PTT-KEY] key released: {name}; request id={request_id}", "ptt")
         sent = self.send_command("release", request_id)

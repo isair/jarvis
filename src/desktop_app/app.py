@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 from PyQt6.QtWidgets import (QApplication, QSystemTrayIcon, QMenu, QMainWindow, QTextEdit,
                             QVBoxLayout, QHBoxLayout, QWidget, QLabel, QDialog, QPushButton,
                             QProgressBar, QScrollArea, QFrame, QMessageBox)
-from PyQt6.QtGui import QIcon, QAction, QFont, QTextCursor, QTextCharFormat, QColor
+from PyQt6.QtGui import QIcon, QAction, QFont, QTextCursor, QTextCharFormat, QColor, QGuiApplication, QCursor
 from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QObject, QThread, QUrl
 from desktop_app.qt_worker import KeepAliveWorker
 
@@ -1867,6 +1867,14 @@ class JarvisSystemTray:
             _core_theme = None
         self.dashboard_window = DashboardWindow(core_theme=_core_theme)
         self.energy_core_window = EnergyCoreWindow(core_theme=_core_theme)
+        try:
+            self.dashboard_window.core_preview_requested.connect(self._preview_core_theme)
+        except Exception:
+            pass
+        try:
+            self.energy_core_window.core_preview_requested.connect(self._preview_core_theme)
+        except Exception:
+            pass
         # Push-to-Talk key client: global/focused key capture runs here;
         # audio, Whisper and reply submission run in the daemon.
         self._sound_player = SoundPlayer()
@@ -1876,6 +1884,104 @@ class JarvisSystemTray:
         )
         self._ptt_controller.state_changed.connect(self._on_ptt_state_changed)
         self._ptt_controller.error.connect(self._on_ptt_error)
+        # Phase 69.2: standalone global Energy Core HUD. The overlay runs in
+        # its own process and hosts the original AICoreWidget; the controller
+        # only translates PTT states and sends IPC commands.
+        self._voice_hud = None
+        try:
+            from desktop_app.voice_hud_controller import VoiceHUDController
+            from desktop_app.voice_hud_effect_backend import build_voice_hud_overlay
+
+            try:
+                from jarvis.config import load_settings
+
+                _hud_cfg = load_settings()
+                _hud_enabled = bool(getattr(_hud_cfg, "voice_hud_enabled", True))
+            except Exception:
+                _hud_enabled = True
+            _overlay = build_voice_hud_overlay(size_percent=65)
+            self._voice_hud = VoiceHUDController(overlay=_overlay, enabled=_hud_enabled)
+            # Initial target screen/theme. The overlay starts asynchronously;
+            # configure/state calls made before READY are queued in order.
+            _screen_name = None
+            _output_metadata = None
+            try:
+                from desktop_app.voice_hud_output import resolve_output_metadata
+
+                _scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+                _screen_name = _scr.name()
+                _output_metadata = resolve_output_metadata(
+                    _screen_name,
+                    screen_lookup=lambda name: (
+                        QGuiApplication.screenAt(QCursor.pos())
+                        if name == _screen_name else None
+                    ),
+                    current_screen=lambda: _scr,
+                )
+            except Exception:
+                pass
+            _theme = getattr(_hud_cfg, "ui_core_theme", None)
+            if _hud_enabled:
+                _configure_kwargs = {"screen": _screen_name, "theme": _theme,
+                                     "size_percent": 65}
+                if _output_metadata is not None:
+                    _configure_kwargs["output_metadata"] = _output_metadata
+                try:
+                    _configure_ok = self._voice_hud.configure(**_configure_kwargs)
+                except TypeError:
+                    # Custom/test controllers may predate output metadata.
+                    _configure_ok = self._voice_hud.configure(_screen_name, _theme, 65)
+                if not _configure_ok:
+                    # Always warn the user (not only in voice-debug mode) so a
+                    # missing helper library is not silent.
+                    import sys as _sys
+
+                    _sys.stderr.write(
+                        "⚠️  Voice HUD overlay did not become ready; the Energy "
+                        "Core will not appear on F9. For the native KWin effect, "
+                        "install it with bash kwin/jarvis_reactor/install.sh and "
+                        "enable the jarvis-reactor plugin in KWin; or set "
+                        "JARVIS_VOICE_HUD_BACKEND=layershell and build the "
+                        "layer-shell helper. "
+                        f"Reason: {getattr(self._voice_hud, 'last_error', '')}\n"
+                    )
+                    _sys.stderr.flush()
+                    debug_log(
+                        "Voice HUD overlay did not become ready; will retry on next F9",
+                        "voice_hud",
+                    )
+            # Update the target screen/theme on each new press before the
+            # state handler runs (connection order matters).
+            self._ptt_controller.state_changed.connect(self._sync_voice_hud_target)
+            # Order matters: key_released must arrive before the transient
+            # IDLE acknowledgement so the overlay stays visible while the
+            # daemon is still transcribing/processing.
+            self._ptt_controller.key_released.connect(
+                self._voice_hud.handle_key_released
+            )
+            self._ptt_controller.state_changed.connect(
+                self._voice_hud.handle_ptt_state
+            )
+            self._ptt_controller.error.connect(self._voice_hud.handle_error)
+            self._voice_hud_enabled = _hud_enabled
+        except Exception as exc:
+            # The HUD is additive: never let an overlay failure prevent the
+            # existing voice assistant from starting. Stop an overlay that was
+            # already launched before failing.
+            if self._voice_hud is not None:
+                try:
+                    self._voice_hud.shutdown()
+                except Exception:
+                    pass
+            # Use the module-level debug_log imported at the top of this file.
+            # A local import here would bind debug_log as a function-local
+            # name and raise UnboundLocalError at the final log statement.
+            debug_log(
+                f"Voice HUD initialisation failed: {exc}",
+                "desktop",
+            )
+            self._voice_hud = None
+            self._voice_hud_enabled = False
         try:
             self.log_signals.ptt_status.connect(self._on_ptt_daemon_status)
             self.log_signals.ptt_transcript.connect(self._on_ptt_daemon_transcript)
@@ -2012,6 +2118,11 @@ class JarvisSystemTray:
     def cleanup_on_exit(self) -> None:
         """Cleanup when app is exiting."""
         debug_log("cleaning up on exit", "desktop")
+        try:
+            if getattr(self, "_voice_hud", None) is not None:
+                self._voice_hud.shutdown()
+        except Exception:
+            pass
         self._stop_ptt_poll_timer()
         if self.is_listening:
             self.stop_daemon()
@@ -2068,6 +2179,14 @@ class JarvisSystemTray:
         self.face_action = QAction("👤 Show Face")
         self.face_action.triggered.connect(self.show_face_window)
         self.menu.addAction(self.face_action)
+
+        # Phase 69: system-wide voice HUD toggle.
+        self.voice_hud_action = QAction("🌐 Voice HUD", checkable=True)
+        self.voice_hud_action.setChecked(bool(getattr(self, "_voice_hud_enabled", True)))
+        if getattr(self, "_voice_hud", None) is None:
+            self.voice_hud_action.setEnabled(False)
+        self.voice_hud_action.toggled.connect(self._on_voice_hud_toggled)
+        self.menu.addAction(self.voice_hud_action)
 
         # Setup wizard action
         self.setup_wizard_action = QAction("🔧 Setup Wizard")
@@ -2129,6 +2248,53 @@ class JarvisSystemTray:
 
         apply_theme(self.menu)
         self.tray_icon.setContextMenu(self.menu)
+
+    def _voice_hud_target(self):
+        """Return (screen name, selected core theme, output metadata) for the pointer monitor."""
+        from PyQt6.QtGui import QCursor, QGuiApplication
+
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        from jarvis.config import load_settings
+
+        output_metadata = None
+        try:
+            from desktop_app.voice_hud_output import output_metadata_for_screen
+
+            output_metadata = output_metadata_for_screen(screen)
+        except Exception:
+            output_metadata = None
+        return screen.name(), getattr(load_settings(), "ui_core_theme", None), output_metadata
+
+    def _sync_voice_hud_target(self, state: str) -> None:
+        """Keep the overlay on the pointer monitor and selected core theme."""
+        if self._voice_hud is None or not getattr(self, "_voice_hud_enabled", False):
+            return
+        if state not in ("KEY_HOLD_PENDING", "ACTIVATION_SOUND"):
+            return
+        try:
+            screen_name, theme, output_metadata = self._voice_hud_target()
+            try:
+                self._voice_hud.configure(screen_name, theme, 65,
+                                          output_metadata=output_metadata)
+            except TypeError:
+                self._voice_hud.configure(screen_name, theme, 65)
+        except Exception as exc:
+            debug_log(f"voice HUD target sync failed: {exc}", "voice_hud")
+
+    def _on_voice_hud_toggled(self, enabled: bool) -> None:
+        self._voice_hud_enabled = bool(enabled)
+        if getattr(self, "_voice_hud", None) is not None:
+            self._voice_hud.set_enabled(bool(enabled))
+            if enabled:
+                try:
+                    screen_name, theme, output_metadata = self._voice_hud_target()
+                    try:
+                        self._voice_hud.configure(screen_name, theme, 65,
+                                                  output_metadata=output_metadata)
+                    except TypeError:
+                        self._voice_hud.configure(screen_name, theme, 65)
+                except Exception as exc:
+                    debug_log(f"voice HUD enable sync failed: {exc}", "voice_hud")
 
     def _maybe_add_cuda_recovery_action(self) -> None:
         """Add the GPU-libraries reinstall action to the tray menu, when applicable."""
@@ -2812,7 +2978,6 @@ class JarvisSystemTray:
             self.dashboard_window.raise_()
             self.dashboard_window.activateWindow()
         except Exception as e:
-            from jarvis.debug import debug_log
             debug_log(f"dashboard show failed: {e}", "gui")
 
     def show_energy_core(self) -> None:
@@ -2825,7 +2990,6 @@ class JarvisSystemTray:
             self.energy_core_window.raise_()
             self.energy_core_window.activateWindow()
         except Exception as e:
-            from jarvis.debug import debug_log
             debug_log(f"show_energy_core failed: {e}", "gui")
 
     def _on_theme_changed(self, theme: str, accent: object) -> None:
@@ -2847,7 +3011,6 @@ class JarvisSystemTray:
                     except Exception:
                         pass
         except Exception as e:
-            from jarvis.debug import debug_log
             debug_log(f"theme apply failed: {e}", "gui")
 
     def _on_core_theme_changed(self, core_theme: str) -> None:
@@ -2856,7 +3019,6 @@ class JarvisSystemTray:
             if hasattr(self, "dashboard_window"):
                 self.dashboard_window.apply_core_theme(core_theme)
         except Exception as e:
-            from jarvis.debug import debug_log
             debug_log(f"core theme apply failed: {e}", "gui")
 
         # Keep the keyboard/mouse on the actual active core color.
@@ -2872,8 +3034,30 @@ class JarvisSystemTray:
                 if _global_rgb_manager is not None:
                     _global_rgb_manager.set_base_color(color)
         except Exception as e:
-            from jarvis.debug import debug_log
             debug_log(f"RGB core color sync failed: {e}", "gui")
+
+        # Forward the selected core to the standalone HUD overlay.
+        try:
+            if (getattr(self, "_voice_hud", None) is not None
+                    and getattr(self, "_voice_hud_enabled", False)):
+                screen_name, _theme, output_metadata = self._voice_hud_target()
+                try:
+                    self._voice_hud.configure(screen_name, core_theme, 65,
+                                              output_metadata=output_metadata)
+                except TypeError:
+                    self._voice_hud.configure(screen_name, core_theme, 65)
+        except Exception as e:
+            debug_log(f"voice HUD theme sync failed: {e}", "voice_hud")
+
+    def _preview_core_theme(self, core_name: str) -> None:
+        """Show the selected energy core on the desktop for 1 s (preview only)."""
+        try:
+            if getattr(self, "_voice_hud", None) is None:
+                return
+            self._voice_hud.preview_core(core_name)
+        except Exception as exc:
+            from jarvis.debug import debug_log
+            debug_log(f"core preview failed: {exc}", "voice_hud")
 
     def _make_rgb_actions(self) -> dict:
         """Return RGB test/reconnect actions for the settings dialog.
@@ -3322,6 +3506,11 @@ class JarvisSystemTray:
             return
         if self.is_listening:
             self.is_listening = False
+            try:
+                if getattr(self, "_voice_hud", None) is not None:
+                    self._voice_hud.shutdown()
+            except Exception:
+                pass
             self._chat_submit_fn = None
             self.toggle_action.setText("▶️ Turn On")
             self.status_action.setText("⚪ Status: Stopped")
@@ -4394,11 +4583,11 @@ def main() -> int:
         # Close splash screen
         splash.close_splash()
 
-        # Open the log and face windows once at launch. start_daemon and
-        # stop_daemon never change window visibility (the tray menu's
-        # View Logs / Show Face actions are the only controls after this),
-        # so the launch windows are opened here explicitly.
-        tray_instance.show_launch_windows()
+        # Phase 70: Jarvis starts in the background (tray only). The
+        # log viewer and Energy Core window are NOT shown on launch; the
+        # user opens them on demand via the tray menu. start_daemon and
+        # stop_daemon remain visibility-neutral.
+        # (launch windows are not auto-opened; tray menu only)
 
         if crash_log_file:
             # Show notification with log file location

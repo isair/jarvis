@@ -27,6 +27,7 @@ def _reply(cfg, db, memory, responses):
             patch.object(engine, 'run_tool_with_retries', side_effect=run_tool), \
             patch.object(engine, 'select_tools', return_value=['getWeather', 'stop']), \
             patch.object(engine, 'plan_query', return_value=[]), \
+            patch.object(engine, 'suggest_tool', return_value=None), \
             patch.object(engine, 'extract_search_params_for_memory', return_value={'keywords': []}):
         reply = engine.run_reply_engine(db, cfg, None, 'Weather in Ankara?', memory)
     return reply, operations

@@ -22,6 +22,10 @@ from jarvis.mic_level import read_mic_level
 
 TAU = math.pi * 2
 
+# Bumped when the aura geometry changes so cached pixmaps cannot reuse the
+# old full-frame radii after a bounds fix.
+_AURAS_VERSION = 2
+
 _UI_AUDIO_LEVEL: float = 0.0
 
 
@@ -65,8 +69,20 @@ class ReaktorCoreWidget(QWidget):
         self._accent = accent or self._core_color
         self._render_style = _STYLE_MAP.get(self._core_theme_name, "reactor")
         self._state = JarvisState.IDLE
+        # HUD-only override: the Energy Core screen keeps using the global
+        # JarvisState. The overlay process sets this while a PTT turn is
+        # active so the core renders the voice lifecycle without changing the
+        # global state source.
+        self._hud_state_override = None
         self._elapsed = 0.0
         self._last = time.monotonic()
+        # Smoothed audio level used by every draw path. Raw microphone/TTS
+        # levels are low-pass filtered here so rings, coils and the core react
+        # without abrupt jumps. Both names are kept for compatibility.
+        self._audio_level = 0.0
+        self._target_audio_level = 0.0
+        self._smoothed_audio_level = 0.0
+        self._audio_level_tau = 0.10
         self._a1 = 0.0
         self._a2 = 0.0
         self._a3 = 0.0
@@ -84,36 +100,79 @@ class ReaktorCoreWidget(QWidget):
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+        # Desktop integration: fade-in/fade-out envelope (0..1). The original
+        # render path is untouched; opacity is applied on the widget surface
+        # so the reactor keeps its exact geometry, rings, coils, particles and
+        # sparks. When no fade is requested the value stays 1.0.
+        self._fade = 1.0
+        self._fade_target = 1.0
+        self._fade_speed = 6.0  # ~1/6 s to reach target at full speed
+        self._enable_outer_glow = False
+        self._edge_light = False
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(16)
+        self._fade_timer.timeout.connect(self._tick_fade)
+        # Only run while a fade is in progress; start/stop is driven by
+        # set_visibility_opacity to avoid a permanent idle timer.
+        self._fade_timer.stop()
 
     def _tick(self):
         now = time.monotonic()
         dt = max(0.0, min(0.05, now - self._last))
         self._last = now
         self._elapsed += dt
+        effective = self._hud_state_override
         try:
-            st = get_jarvis_state().state
+            global_state = get_jarvis_state().state
+            if effective is not None:
+                self._state = effective
+            else:
+                self._state = global_state
         except Exception:
-            st = self._state
-        self._state = st
-        is_thinking = (st == JarvisState.THINKING)
-        is_speaking = (st == JarvisState.SPEAKING)
-        is_listening = (st == JarvisState.LISTENING)
+            if effective is not None:
+                self._state = effective
+            else:
+                pass
+        state_for_flags = self._state
+        is_thinking = (state_for_flags == JarvisState.THINKING)
+        is_speaking = (state_for_flags == JarvisState.SPEAKING)
+        is_listening = (state_for_flags == JarvisState.LISTENING)
+
+        # Raw target level: real TTS output while speaking, real mic level
+        # while listening, and a calm baseline otherwise.
         if is_speaking:
-            # Actual TTS audio level drives the reactor during speech.
-            level = get_ui_audio_level()
-        else:
-            level = 0.0
+            try:
+                raw_target = float(get_ui_audio_level())
+            except Exception:
+                raw_target = 0.0
+        elif is_listening:
+            raw_target = 0.0
             try:
                 ml = read_mic_level(max_age_s=0.75)
                 if ml is not None:
-                    level = float(ml)
+                    raw_target = float(ml)
             except Exception:
-                level = 0.0
+                raw_target = 0.0
+        else:
+            raw_target = 0.03 * (0.5 + 0.5 * math.sin(self._elapsed * math.tau * 0.12))
+        raw_target = max(0.0, min(1.0, raw_target))
+        self._target_audio_level = raw_target
+        self._audio_level_target = raw_target
+
+        # Frame-rate independent exponential smoothing (delta-time based).
+        tau = 0.06 if is_speaking else (0.10 if is_listening else 0.25)
+        if dt > 0.0:
+            alpha = 1.0 - math.exp(-dt / max(1e-4, tau))
+            self._audio_level += (raw_target - self._audio_level) * alpha
+            self._smoothed_audio_level = self._audio_level
+        self._audio_level = max(0.0, min(1.0, self._audio_level))
+        self._smoothed_audio_level = self._audio_level
+
         speed_think = 1.6 if is_thinking else (0.3 if is_speaking else 0.0)
         speed_speak = 0.5 if is_speaking else 0.0
         self._a1 += dt * (0.18 + speed_think + speed_speak * 0.3)
         self._a2 -= dt * (0.3 + speed_think * 1.3 + speed_speak * 0.5)
-        self._a3 += dt * (0.9 + speed_think * 2.5 + level * 2)
+        self._a3 += dt * (0.9 + speed_think * 2.5 + self._audio_level * 2)
         # Phase 63: skip repaint work when the widget is not visible (window
         # hidden/minimised). The timer keeps running (cheap), the paint does
         # not. When shown again the next tick paints immediately.
@@ -132,25 +191,25 @@ class ReaktorCoreWidget(QWidget):
         # accent colours and particle behaviours.
         params = {
             "reactor": {"bg": "#06222d", "rings": 5, "particles": 24, "speed": 1.0,
-                        "energy": "amber", "inward": False, "layers": 4},
-            "arc": {"bg": "#031018", "rings": 5, "particles": 24, "speed": 1.2,
-                    "energy": "lightning", "inward": False, "layers": 4},
-            "plasma": {"bg": "#0a0510", "rings": 5, "particles": 24, "speed": 0.8,
+                        "energy": "amber", "inward": False, "layers": 5},
+            "arc": {"bg": "#031018", "rings": 6, "particles": 30, "speed": 1.25,
+                    "energy": "lightning", "inward": False, "layers": 5},
+            "plasma": {"bg": "#0a0510", "rings": 4, "particles": 36, "speed": 0.75,
                        "energy": "plasma", "inward": False, "layers": 4},
-            "crystal": {"bg": "#05100a", "rings": 5, "particles": 24, "speed": 1.1,
-                        "energy": "flow", "inward": False, "layers": 4},
-            "crimson": {"bg": "#1a0505", "rings": 5, "particles": 24, "speed": 1.3,
+            "crystal": {"bg": "#05100a", "rings": 7, "particles": 20, "speed": 1.05,
+                        "energy": "flow", "inward": False, "layers": 6},
+            "crimson": {"bg": "#1a0505", "rings": 5, "particles": 32, "speed": 1.35,
                         "energy": "sparks", "inward": False, "layers": 4},
-            "frost": {"bg": "#05101a", "rings": 5, "particles": 24, "speed": 0.9,
-                      "energy": "crystal", "inward": False, "layers": 4},
-            "sun": {"bg": "#1a1005", "rings": 5, "particles": 24, "speed": 1.4,
+            "frost": {"bg": "#05101a", "rings": 8, "particles": 18, "speed": 0.85,
+                      "energy": "crystal", "inward": False, "layers": 6},
+            "sun": {"bg": "#1a1005", "rings": 5, "particles": 26, "speed": 1.45,
                     "energy": "sun", "inward": False, "layers": 4},
-            "neural": {"bg": "#050510", "rings": 5, "particles": 24, "speed": 1.0,
-                       "energy": "pulse", "inward": False, "layers": 4},
-            "void": {"bg": "#020205", "rings": 5, "particles": 24, "speed": 0.7,
+            "neural": {"bg": "#050510", "rings": 6, "particles": 28, "speed": 0.95,
+                       "energy": "pulse", "inward": False, "layers": 5},
+            "void": {"bg": "#020205", "rings": 4, "particles": 40, "speed": 0.65,
                      "energy": "inward", "inward": True, "layers": 4},
-            "lightning": {"bg": "#05051a", "rings": 5, "particles": 24, "speed": 1.5,
-                          "energy": "lightning", "inward": False, "layers": 4},
+            "lightning": {"bg": "#05051a", "rings": 6, "particles": 22, "speed": 1.55,
+                          "energy": "lightning", "inward": False, "layers": 5},
         }
         return params.get(style, params["reactor"])
         c = QColor(self._core_color)
@@ -163,17 +222,50 @@ class ReaktorCoreWidget(QWidget):
         w, h = self.width(), self.height()
         cx, cy = w / 2, h / 2
         R = min(w, h) * 0.30
+        # Apply the HUD fade envelope to every pixel, including the optional
+        # glow/edge light. At opacity 1.0 this is identical to the original
+        # render path; at 0..1 it fades the reactor art without changing it.
+        painter.setOpacity(self._fade)
+        # Desktop integration: no rectangular background. The widget surface
+        # is translucent (WA_TranslucentBackground) and only the reactor art
+        # is painted. A subtle theme-matching outer glow / edge light is
+        # drawn outside the core geometry when enabled.
+        if self._enable_outer_glow or self._edge_light:
+            from PyQt6.QtGui import QRadialGradient, QColor
+
+            glow_color = QColor(self._core_color)
+            glow_color.setAlpha(28 if self._enable_outer_glow else 0)
+            outer = QRadialGradient(cx, cy, R * 4.2)
+            outer.setColorAt(0.0, glow_color)
+            glow_color2 = QColor(self._core_color)
+            glow_color2.setAlpha(0)
+            outer.setColorAt(1.0, glow_color2)
+            if self._enable_outer_glow:
+                painter.setOpacity(self._fade)
+                painter.setOpacity(0.55)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(outer)
+                painter.drawEllipse(QPointF(cx, cy), R * 4.2, R * 4.2)
+            if self._edge_light:
+                # Very subtle edge light: a thin arc just outside the rings.
+                from PyQt6.QtGui import QPen
+
+                painter.setOpacity(self._fade)
+                painter.setOpacity(0.18)
+                pen = QPen(QColor(self._core_color))
+                pen.setWidthF(max(1.0, min(w, h) * 0.004))
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPointF(cx, cy), R * 1.22, R * 1.22)
+            # Restore the fade envelope before the reactor art.
+            painter.setOpacity(self._fade)
+
         st = self._state
         is_thinking = (st == JarvisState.THINKING)
         is_speaking = (st == JarvisState.SPEAKING)
         is_listening = (st == JarvisState.LISTENING)
-        level = 0.0
-        try:
-            ml = read_mic_level(max_age_s=0.75)
-            if ml is not None:
-                level = float(ml)
-        except Exception:
-            level = 0.0
+        # Use the smoothed, frame-rate independent audio level for all art.
+        level = max(0.0, min(1.0, float(self._audio_level)))
         think = 1.0 if is_thinking else 0.0
         speak = 1.0 if is_speaking else 0.0
         listen = 1.0 if is_listening else 0.0
@@ -213,7 +305,9 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(bg_color))
         bg.setColorAt(0.5, QColor("#030e14"))
         bg.setColorAt(1, QColor("#010406"))
-        painter.fillRect(0, 0, w, h, bg)
+        # No rectangular background: the widget surface is already
+        # translucent (WA_TranslucentBackground) and the desktop shows
+        # through. The reactor art is drawn on top of the desktop.
         self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 3))
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 4), self._a1)
         self.draw_particles(painter, cx, cy, R, self._core_color, params.get("particles", 16), params.get("speed", 1.0), params.get("inward", False))
@@ -223,13 +317,13 @@ class ReaktorCoreWidget(QWidget):
         # lighter composite via global alpha manual
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
         # core glow
-        glow = QRadialGradient(cx, cy, br * 3.6)
+        glow = QRadialGradient(cx, cy, br * 1.4)
         gc = QColor(self._core_color); gc.setAlpha(int((0.32 + level * 0.3) * 255))
         glow.setColorAt(0, gc)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
         glow.setColorAt(1, gc2)
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), br * 3.6, br * 3.6)
+        painter.drawEllipse(QPointF(cx, cy), br * 1.4, br * 1.4)
 
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
@@ -278,14 +372,14 @@ class ReaktorCoreWidget(QWidget):
                 )
 
         # soft ambient glow behind rings (bloom layer)
-        bloom = QRadialGradient(cx, cy, br * 1.5)
+        bloom = QRadialGradient(cx, cy, br * 1.4)
         bc = QColor(self._core_color); bc.setAlpha(int((0.18 + level * 0.25) * 255))
         bloom.setColorAt(0, bc)
         bc2 = QColor(self._core_color); bc2.setAlpha(0)
         bloom.setColorAt(1, bc2)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
         painter.setBrush(bloom); painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), br * 1.5, br * 1.5)
+        painter.drawEllipse(QPointF(cx, cy), br * 1.4, br * 1.4)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
         # outer circle
@@ -375,13 +469,13 @@ class ReaktorCoreWidget(QWidget):
 
         # core
         core_r = br * (0.24 + level * 0.12 + 0.05 * (1 if speak > 0.5 else 0))
-        core_glow = QRadialGradient(cx, cy, core_r * 4.6)
+        core_glow = QRadialGradient(cx, cy, core_r * 3.0)
         gc = QColor(self._core_color); gc.setAlpha(int((0.75 + level * 0.25) * 255))
         core_glow.setColorAt(0, gc)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
         core_glow.setColorAt(1, gc2)
         painter.setBrush(core_glow); painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), core_r * 4.6, core_r * 4.6)
+        painter.drawEllipse(QPointF(cx, cy), core_r * 3.0, core_r * 3.0)
 
         core_glow2 = QRadialGradient(cx, cy, core_r * 2)
         gc = QColor(235, 252, 255, 255)
@@ -408,7 +502,7 @@ class ReaktorCoreWidget(QWidget):
         if listen > 0.3:
             pen = QPen(QColor(170, 240, 255, int(((listen - 0.3) * 0.4 + level * 0.5) * 255)), 1.5)
             painter.setPen(pen)
-            painter.drawEllipse(QPointF(cx, cy), br * (1.36 + level * 0.2), br * (1.36 + level * 0.2))
+            painter.drawEllipse(QPointF(cx, cy), br * min(1.4, 1.36 + level * 0.2), br * min(1.4, 1.36 + level * 0.2))
 
         painter.setOpacity(1.0)
 
@@ -426,8 +520,7 @@ class ReaktorCoreWidget(QWidget):
         bg.setColorAt(0, QColor(params["bg"]))
         bg.setColorAt(0.5, QColor("#030e14"))
         bg.setColorAt(1, QColor("#010406"))
-        painter.fillRect(0, 0, w, h, bg)
-
+        # No rectangular background: the widget surface is translucent.
         # Aura + depth rings + particles (shared helpers)
         self.draw_aura(painter, cx, cy, R, self._core_color, params.get("layers", 4))
         self.draw_depth_rings(painter, cx, cy, R, self._core_color, params.get("rings", 5), self._a1)
@@ -441,13 +534,13 @@ class ReaktorCoreWidget(QWidget):
 
         # Core glow (same layering as BASIC)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-        glow = QRadialGradient(cx, cy, br * 3.6)
+        glow = QRadialGradient(cx, cy, br * 1.4)
         gc = QColor(self._core_color); gc.setAlpha(int((0.32 + level * 0.3) * 255))
         glow.setColorAt(0, gc)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
         glow.setColorAt(1, gc2)
         painter.setBrush(glow); painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), br * 3.6, br * 3.6)
+        painter.drawEllipse(QPointF(cx, cy), br * 1.4, br * 1.4)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
         # Outer coil ring (10 coils, theme-tinted)
@@ -647,7 +740,7 @@ class ReaktorCoreWidget(QWidget):
                 pen = QPen(QColor(primary.red(), primary.green(), primary.blue(), 200), 2.5)
                 painter.setPen(pen)
                 painter.drawLine(QPointF(cx + math.cos(a) * br * 0.3, cy + math.sin(a) * br * 0.3),
-                               QPointF(cx + math.cos(a) * br * 1.55, cy + math.sin(a) * br * 1.55))
+                               QPointF(cx + math.cos(a) * br * 1.45, cy + math.sin(a) * br * 1.45))
             # Plasma flames (animated)
             for i in range(8):
                 a = self._a1 * 0.35 + i * TAU / 8
@@ -711,13 +804,13 @@ class ReaktorCoreWidget(QWidget):
 
         # Core (identical structure to BASIC)
         core_r = br * (0.24 + level * 0.12 + 0.05 * (1 if speak > 0.5 else 0))
-        core_glow = QRadialGradient(cx, cy, core_r * 4.6)
+        core_glow = QRadialGradient(cx, cy, core_r * 3.0)
         gc = QColor(self._core_color); gc.setAlpha(int((0.75 + level * 0.25) * 255))
         core_glow.setColorAt(0, gc)
         gc2 = QColor(self._core_color); gc2.setAlpha(0)
         core_glow.setColorAt(1, gc2)
         painter.setBrush(core_glow); painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), core_r * 4.6, core_r * 4.6)
+        painter.drawEllipse(QPointF(cx, cy), core_r * 3.0, core_r * 3.0)
 
         core_glow2 = QRadialGradient(cx, cy, core_r * 2)
         gc = QColor(235, 252, 255, 255)
@@ -779,7 +872,7 @@ class ReaktorCoreWidget(QWidget):
         widget_w = self.width()
         widget_h = self.height()
         key = (widget_w, widget_h, round(cx, 1), round(cy, 1), round(R, 1),
-               color_hex, layers)
+               color_hex, layers, _AURAS_VERSION)
         cache = getattr(self, "_aura_cache", None)
         pixmap = None
         if cache is not None and cache[0] == key:
@@ -790,7 +883,7 @@ class ReaktorCoreWidget(QWidget):
             pp = QPainter(pixmap)
             pp.setRenderHint(QPainter.RenderHint.Antialiasing)
             for i in range(layers):
-                r = R * (2.0 + i * 1.2)
+                r = R * min(1.5, 1.0 + i * 0.15)
                 glow = QRadialGradient(cx, cy, r)
                 c = QColor(color_hex)
                 c.setAlpha(int((0.18 - i * 0.025) * 255))
@@ -895,3 +988,86 @@ class ReaktorCoreWidget(QWidget):
             self.update()
         except Exception:
             pass
+
+    @property
+    def core_theme_name(self) -> str:
+        return self._core_theme_name
+
+    def set_hud_state(self, state) -> None:
+        """Force the HUD core to a voice state without touching global state."""
+        if isinstance(state, JarvisState):
+            target = state
+        else:
+            mapping = {
+                "LISTENING": JarvisState.LISTENING,
+                "PROCESSING": JarvisState.THINKING,
+                "THINKING": JarvisState.THINKING,
+                "SPEAKING": JarvisState.SPEAKING,
+            }
+            target = mapping.get(str(state).upper())
+        if target is None:
+            return
+        self._hud_state_override = target
+        self._state = target
+        self.update()
+
+    def clear_hud_state(self) -> None:
+        """Return the core to the global activity state (used on hide)."""
+        self._hud_state_override = None
+        self.update()
+
+    def set_error(self, active: bool) -> None:
+        """No-op visual error handling; the overlay hides on error instead."""
+        self.update()
+
+    def set_visibility_opacity(self, opacity: float, duration_ms: int = 180) -> None:
+        """Fade the reactor surface smoothly (0..1).
+
+        The original render path is unchanged. Opacity is applied to the
+        widget surface; when opacity reaches 0 the caller should hide the
+        widget. The Energy Core screen does not call this (opacity 1.0).
+        """
+        opacity = max(0.0, min(1.0, float(opacity)))
+        if opacity == self._fade:
+            return
+        if abs(opacity - self._fade) < 0.01 and self._fade_timer.isActive():
+            # Already animating; let the timer finish.
+            return
+        # Smooth easing towards the target rather than a hard jump.
+        self._fade_target = opacity
+        # Move at least 0.01 per tick so the timer always terminates even
+        # when the requested step is very small (duration_ms very large).
+        self._fade_speed = max(0.01, 1000.0 / max(1, duration_ms) * 0.01)
+        self._fade_timer.start()
+        self._tick_fade()
+
+    def _tick_fade(self) -> None:
+        step = self._fade_speed
+        if self._fade < self._fade_target:
+            target = min(self._fade_target, self._fade + step)
+        elif self._fade > self._fade_target:
+            target = max(self._fade_target, self._fade - step)
+        else:
+            target = self._fade
+        # Clamp the last step so the timer always reaches the target exactly
+        # (floating-point accumulation otherwise leaves it one step short).
+        if abs(target - self._fade_target) <= step * 0.5:
+            target = self._fade_target
+        if target == self._fade:
+            self._fade_timer.stop()
+            self.update()
+            return
+        self._fade = target
+        if self._fade == self._fade_target:
+            self._fade_timer.stop()
+        self.update()
+
+    def set_outer_glow(self, enabled: bool) -> None:
+        """Enable a subtle outer glow matching the active theme colour."""
+        self._enable_outer_glow = bool(enabled)
+        self.update()
+
+    def set_edge_light(self, enabled: bool) -> None:
+        """Enable a very subtle edge light/reflection."""
+        self._edge_light = bool(enabled)
+        self.update()

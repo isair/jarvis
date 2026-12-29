@@ -271,6 +271,7 @@ class OpenAICompatibleBackend(LLMBackend):
         num_ctx: int = CHAT_CONTEXT_TOKENS,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         # ``num_ctx`` and ``thinking`` have no equivalent in the OpenAI
         # shape; servers that need a fixed context window configure it
@@ -290,6 +291,8 @@ class OpenAICompatibleBackend(LLMBackend):
             payload["temperature"] = temperature
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if response_format is not None:
+            payload["response_format"] = response_format
         if not thinking:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
 
