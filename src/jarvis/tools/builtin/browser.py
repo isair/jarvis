@@ -85,33 +85,78 @@ class BrowserSession:
     claimed: bool = False
     trace: list = field(default_factory=list)
 
+    desktop: bool = False
+    interrupted: Callable = lambda: False
+    take_over: Callable = lambda: None
+    screen_url: str = ""
+
+    def destination(self, control):
+        return (
+            self.surface()
+            .get_by_role(control.role, name=control.name, exact=True)
+            .evaluate("e => e.href || ''", timeout=1500)
+        )
+
     def surface(self):
         modal = self.page.locator("dialog[open]:visible, [aria-modal=true]:visible")
         return modal.last if modal.count() else self.page.locator("body")
 
     def snapshot(self):
+        if self.interrupted():
+            raise InterruptedError
+        self.screen_url = self.page.url
         self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
         if self.page.locator("input[type=password]:visible").count():
             raise SignInRequired
         tree = self.surface().aria_snapshot(timeout=3000)
+        if len(tree) > 6000:
+            main = self.surface().get_by_role("main")
+            if main.count() == 1:
+                tree = main.aria_snapshot(timeout=3000)
+            if len(tree) > 6000:
+                tree = "\n".join(
+                    line.strip()
+                    for line in tree.splitlines()
+                    if not line.strip().startswith("- /url:")
+                )
+        if self.interrupted() or self.page.url != self.screen_url:
+            raise InterruptedError
         if not tree or len(tree) > 6000:
             raise ValueError("Unsupported page size")
         return scrub_secrets(tree)
 
     def act(self, snapshot, control, value, cancel_event):
-        if cancel_event and cancel_event.is_set():
+        if (
+            self.interrupted()
+            or self.page.url != self.screen_url
+            or (cancel_event and cancel_event.is_set())
+        ):
             return "denied", None
-        if not self.approve(control, value) or self.snapshot() != snapshot:
-            return "denied", None
+        url = self.screen_url
         locator = self.surface().get_by_role(control.role, name=control.name, exact=True)
-        if locator.count() != 1 or (cancel_event and cancel_event.is_set()):
+        if locator.count() != 1:
+            return "denied", None
+        # Keep the reviewed node pinned. A locator alone can silently resolve
+        # to a replacement element with the same accessible name.
+        target = locator.element_handle(timeout=1500)
+        destination = self.destination(control) if control.role == "link" else None
+        if (
+            not self.approve(control, value)
+            or self.snapshot() != snapshot
+            or url != self.screen_url
+            or locator.count() != 1
+            or not locator.evaluate("(node, reviewed) => node === reviewed", target, timeout=1500)
+            or (destination is not None and destination != self.destination(control))
+            or self.interrupted()
+            or (cancel_event and cancel_event.is_set())
+        ):
             return "denied", None
         if control.action == "fill":
-            if len(value) > 512 or locator.get_attribute("type", timeout=1500) == "password":
+            if len(value) > 512 or (target.get_attribute("type") or "").lower() == "password":
                 return "denied", None
-            locator.fill(value, timeout=2500)
+            target.fill(value, timeout=2500)
         else:
-            locator.click(timeout=2500)
+            target.click(timeout=2500)
         return self.outcome(self.page)
 
 
@@ -120,6 +165,12 @@ _active = ContextVar("browser", default=None)
 
 def current_browser():
     return _active.get()
+
+
+def browser_goal(text):
+    """The leading desktop address selects a page, not a reply language."""
+    session = current_browser()
+    return (text.partition(" ")[2] or text) if session and session.desktop else text
 
 
 @contextmanager

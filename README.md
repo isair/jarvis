@@ -74,6 +74,7 @@ For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/B
 - **Remember beyond one session.** Ask about past conversations, preferences and plans. Browse your local diary and knowledge graph in the Memory Viewer.
 - **Get things done.** Built-in tools cover web search, weather, time, screenshot OCR, file access, optional search across your text and Markdown folders, nutrition tracking, countdown timers (until Jarvis restarts) and optional location awareness.
 - **Ask about the front window.** “Jarvis, which tab is selected?” [Optional Localdive integration](docs/CONFIGURATION.md#read-only-desktop-awareness) reads visible control labels and states with a local model. It cannot click, type or take screenshots.
+- **Browse with Jarvis.** Open a website in a separate Chromium profile, ask about the page and review each proposed click or edit. Take control at any time. See [browser setup](#chromium-browser).
 - **Unlimited MCP tools, focused context.** Connect browser automation, smart-home controls and other integrations. Jarvis selects relevant tools for each request and can discover more mid-conversation, keeping unused tools out of the reply context as your toolset grows.
 - **[Local plugins](docs/CONFIGURATION.md#local-plugins).** Install a folder of skills in Settings and review each optional MCP server separately. To remove a server, select **Revoke access**, save and restart Jarvis.
 - **Experimental local skills.** Reuse instructions from local `SKILL.md` packages in voice and text chat. Install one package, choose a bundled skill or add a library folder.
@@ -132,7 +133,7 @@ Open Chat for silent replies in the same conversation. **Pause Voice Listening**
 Jarvis is developed primarily on macOS. Windows and Linux behaviour may differ. See the [evaluation results](EVALS.md) for tested capabilities.
 
 - **Accuracy and speed depend on your models and hardware.** Smaller models can miss parts of complex requests, and slow speech recognition can drop utterances.
-- **Built-in Chromium control is experimental.** It runs on explicitly attached pages in [local browser evaluations](evals/browser/README.md#integrated-chromium-runs). Desktop browsing still requires a configured MCP server.
+- **Built-in Chromium control is experimental.** Large pages, pop-ups and sites that require WebSockets or multiple tabs may fail. Verify important results on the site. A model can miss a step or misread a page.
 - **Dictation is unavailable on macOS 26+** ([#172](https://github.com/isair/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
 - **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/isair/jarvis/issues/24)).
 - **No mobile app** is available ([#17](https://github.com/isair/jarvis/issues/17)).
@@ -155,6 +156,24 @@ instructions can influence which enabled tools Jarvis uses, including web search
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
 The guide covers local model servers, speech recognition, Low Power Mode, voices, dictation, location, MCP integrations and troubleshooting.
+
+### Chromium browser
+
+Enable **Settings → Features → Chromium Browser**, save and restart Jarvis.
+Use a model on this computer. Start your desktop voice or chat request with a
+single public HTTPS address, for example
+`https://www.python.org/doc/ Which resources are listed under Moderate?`.
+Jarvis asks before downloading Chromium if needed.
+
+The address opens automatically, including any signed-in session for that
+site. Only use addresses you trust. Websites receive normal browser requests.
+Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text
+to your configured local model. Your usual browser profile stays separate.
+
+Use **Allow once** or **Deny** in the Jarvis window for each click or fill.
+Choose **Take over** before interacting directly. Visible password fields
+trigger handover. **Finish** closes Chromium, as does the 15-minute handover
+limit. Start a new request to continue. Only approve actions you understand.
 
 ### Dictation at a glance
 

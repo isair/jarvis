@@ -794,6 +794,14 @@ comparison has no runtime caller, tool routing, user history or model judge.
 
 ## Attached Chromium page
 
+Desktop voice and chat can attach a visible page when `browser_enabled` is
+true and the request starts with one public HTTPS address. Background jobs
+cannot attach it. The desktop host requires a loopback chat endpoint. The
+leading address remains in the routing and planning request. The browser
+goal and written language selection use the remaining instruction when present.
+Desktop Chromium uses a dedicated persistent profile. Authentication and
+manual handover stop automated observation and action for the turn.
+
 An explicit per-request browser session adds a fixed website instruction to
 the FAST router and CHAT planner. The cache key includes this routing query.
 Page text never enters routing or planning. The registered browser tool
@@ -805,7 +813,19 @@ controls, entered values, current scrubbed accessibility snapshot (maximum
 6,000 characters) and constrained menu. The system prompt lives in that
 module. Thinking is off, temperature is 0.2, the cap is 128 tokens and the
 timeout is 90 seconds per decision. The standard chat context applies.
-Evaluation seeds apply to browser decisions only.
+Evaluation seeds apply to browser decisions only. An oversized snapshot
+can use a unique main landmark and omit link destinations and indentation.
+An unsupported size stops the loop.
+
+For desktop sessions each of the nine steps can first make one CHAT call
+to `_visible_answer` with the same settings. It receives the scrubbed host
+and path, page, completed actions and goal without the action menu. It
+returns the visible answer or an empty string to request action selection.
+When the goal names an unused control the step goes directly to selection.
+This ordering grants no authority. The native desktop panel requires
+single-use approval for every fill and click. Public-site evaluations in
+`evals/browser/live.py` use the desktop path with disposable profiles,
+loopback Ollama and an allowlist of read-only link destinations.
 
 The host approves individual actions. Terminal results, denials and errors
 end the tool loop and flow through ordinary spoken or written delivery.

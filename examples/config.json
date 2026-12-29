@@ -107,6 +107,7 @@
   "location_ip_address": null,
   "location_auto_detect": true,
   "location_cgnat_resolve_public_ip": true,
+  "browser_enabled": false,
   "web_search_enabled": true,
   "brave_search_api_key": "",
   "wikipedia_fallback_enabled": true,

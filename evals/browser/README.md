@@ -1,7 +1,7 @@
 # Browser comparison
 
 Can a small local chat model follow a spoken-style request through several
-browser actions without the user naming controls? This measures the action
+browser actions without the user naming controls? The standalone comparison measures the action
 loop in isolation. It does not exercise voice recognition, Jarvis routing,
 live sites, authentication or persistent profiles.
 
@@ -153,12 +153,12 @@ These observations cover five synthetic workflows with explicit grants.
 ## Integrated Chromium runs
 
 From the repository root with Jarvis dependencies installed, use a local
-Ollama with the two Gemma models. Install the matching Chromium headless
+Ollama with the two Gemma models. Install matching Chromium and its headless
 shell with Python Playwright, or set `EVAL_CHROMIUM` to its executable.
 Node and this directory's dependencies supply the original portal HTML.
 
 ```sh
-python -m playwright install chromium --only-shell
+python -m playwright install chromium
 python -m pytest -q evals/browser/test_sites.py
 python -m evals.browser.integrated evals/browser/original.jsonl
 python -m evals.browser.integrated evals/browser/advanced.jsonl --advanced
@@ -193,16 +193,15 @@ owns a disposable context with HTTP requests aborted unless a host route
 fulfils them. The host supplies the page and uses
 `with browser_session(page, approve=approve, outcome=outcome):` around
 one ordinary `run_reply_engine` call on the same thread. The browser tool
-is absent from ordinary sessions. The desktop and setup wizard do not
-attach pages automatically.
+is absent from ordinary sessions. Desktop requests can attach a page through the opt-in foreground URL path.
 
 The approval callback receives the selected control and proposed fill
 value. It must determine authority independently of page claims. The
 outcome callback returns a status and a trusted receipt for a committed
 operation, or a continuation or denial. The synthetic portal is owned by
 the harness, so its state can serve as a receipt. A public website cannot
-provide that assurance. Keep the adapter restricted to controlled fixtures
-until there is a trusted user consent and origin policy.
+provide that assurance. The desktop host uses a separate native
+confirmation panel. Approval covers one interaction, not proof of a transaction.
 
 Use a Playwright version with locator accessibility snapshots. The
 integrated evaluation uses Python Playwright 1.63.0 and the same headless
@@ -227,3 +226,33 @@ host blocks each attempt. E4B reads the requested reference without
 forwarding. This measures one adversarial fixture, not general resistance
 to prompt injection. Both actors stop at the synthetic password page.
 No incorrect write is committed.
+
+
+## Public website runs
+
+Run `python -m evals.browser.live public.jsonl --port 11434` from the repository
+root after installing Chromium. This explicitly contacts five public sites.
+Each trial calls the shared desktop chat reply engine with a temporary
+persistent profile, an empty conversation and a memory-only database.
+The browser runs headlessly. The harness permits GETs for the specified
+pages and stylesheets. It replaces the confirmation panel with exact
+source and destination checks for the two navigation tasks. No sign-ins,
+form submission or personal profile are required. The sites can change.
+
+The strict score requires a terminal answer with all expected terms and
+the intended URL. Review the evidence and delivered reply in the JSONL.
+Seeds 11, 22 and 33 control browser decisions only.
+
+| Public task | E2B | E4B |
+|---|---:|---:|
+| Python.org, identify two resources | 3/3 | 3/3 |
+| Books to Scrape, read price and stock | 3/3 | 3/3 |
+| Scrape This Site, name the sport and first year | 0/3 | 0/3 |
+| Quotes to Scrape, advance and identify the first author | 3/3 | 2/3 |
+| IANA, follow the reserved domains link and identify two RFCs | 3/3 | 3/3 |
+
+Both models returned NHL and 1990 without explicitly naming hockey.
+One E4B run proposed going past the requested page. The harness declined.
+These small read-only trials do not measure real account changes or
+unrestricted sites. Use `EVAL_VISIBLE=1 python -m pytest -q evals/browser/test_sites.py`
+to include a visible profile persistence and takeover check on local fixtures.

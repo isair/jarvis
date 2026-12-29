@@ -1799,6 +1799,8 @@ class JarvisSystemTray:
         if self.app is None:
             self.app = QApplication(sys.argv)
         self.app.setQuitOnLastWindowClosed(False)
+        from desktop_app.browser_controls import start_browser_controls
+        self.browser_controls = start_browser_controls()
 
         # Initialize state
         self.daemon_process: Optional[subprocess.Popen] = None

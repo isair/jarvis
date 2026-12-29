@@ -55,3 +55,136 @@ def test_chromium_lifetime_confines_storage_and_network():
             mount(other, advanced()[0])
             assert other.evaluate("localStorage.getItem('trial')") is None
     assert not browser.is_connected()
+
+
+def test_large_site_main_and_stale_link():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "<nav>" + "menu " * 1500 + "</nav><main><a href='https://example.org/'>Next</a></main>"
+        )
+
+        def approve(*_):
+            page.locator("a").evaluate("a=>a.href='https://example.net/'")
+            return True
+
+        with browser_session(page, approve=approve) as session:
+            tree = session.snapshot()
+            assert "Next" in tree and "menu" not in tree
+            assert (
+                session.act(tree, next(iter(controls(tree, []).values())), "", None)[0] == "denied"
+            )
+            assert page.url == "about:blank"
+
+
+def test_dedicated_profile_persists_and_manual_takeover_prevents_actions(tmp_path, monkeypatch):
+    from playwright.sync_api import BrowserType
+
+    from evals.helpers import MockConfig
+    from jarvis import browser_host
+
+    url = "https://jarvis.invalid/"
+    monkeypatch.setenv("JARVIS_BROWSER_CONTROLS", str(tmp_path))
+    monkeypatch.setattr(browser_host, "profile_path", lambda: tmp_path / "profile")
+    monkeypatch.setattr(browser_host, "public_https", lambda target: target == url)
+    launch = BrowserType.launch_persistent_context
+
+    def offline(browser, path, **options):
+        options["headless"] = not bool(os.getenv("EVAL_VISIBLE"))
+        context = launch(browser, path, **options)
+        context.pages[0].route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body="<button onclick='document.body.innerText=1'>Pay</button>",
+            ),
+        )
+        return context
+
+    monkeypatch.setattr(BrowserType, "launch_persistent_context", offline)
+    with browser_host.desktop_session(MockConfig(), url, None, None) as session:
+        session.page.evaluate("localStorage.setItem('demo','saved')")
+    with browser_host.desktop_session(MockConfig(), url, None, None) as session:
+        assert session.page.evaluate("localStorage.getItem('demo')") == "saved"
+        screen = session.snapshot()
+        session.take_over()
+        try:
+            assert (
+                session.act(screen, next(iter(controls(screen, []).values())), "", None)[0]
+                == "denied"
+            )
+            assert session.page.locator("button").inner_text() == "Pay"
+            with pytest.raises(InterruptedError):
+                session.snapshot()
+        finally:
+            session.page.close()
+
+
+def test_real_panel_allows_only_reviewed_effect(tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QApplication, QPushButton
+
+    from desktop_app.browser_controls import BrowserControls
+    from jarvis.browser_host import Panel
+    from jarvis.tools.builtin.browser import Control
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    window = BrowserControls(tmp_path)
+    folder = tmp_path / "request1"
+    folder.mkdir()
+    panel = Panel(folder, None)
+    decisions = iter(["Allow once", "Deny"])
+
+    def decide():
+        window.poll()
+        app.processEvents()
+        name = next(decisions)
+        next(button for button in window.findChildren(QPushButton) if button.text() == name).click()
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            '<label>Name<input></label><button onclick="document.body.innerText=1">Submit</button>'
+        )
+
+        def approve(control, value):
+            return panel.ask(control.name + " " + value, decide)
+
+        with browser_session(page, approve=approve) as session:
+            assert (
+                session.act(session.snapshot(), Control("textbox", "Name"), "Test", None)[0]
+                == "continue"
+            )
+            assert page.locator("input").input_value() == "Test"
+            assert (
+                session.act(session.snapshot(), Control("button", "Submit"), "", None)[0]
+                == "denied"
+            )
+            assert page.locator("button").inner_text() == "Submit"
+    window.close()
+
+
+def test_confirmation_cannot_be_reused_for_a_replacement_button():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content("<button>Confirm</button>")
+
+        def approve(*_):
+            page.locator("button").evaluate("""button=>{
+              const replacement=button.cloneNode(true)
+              replacement.onclick=()=>document.body.innerText="Changed"
+              button.replaceWith(replacement)
+            }""")
+            return True
+
+        with browser_session(page, approve=approve) as session:
+            tree = session.snapshot()
+            status, _ = session.act(tree, next(iter(controls(tree, []).values())), "", None)
+            assert page.locator("body").inner_text() == "Confirm"
+            assert status == "denied"

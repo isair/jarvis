@@ -103,6 +103,7 @@ def test_browser_snapshot_excludes_sensitive_fields_and_supports_cancellation():
     from jarvis.tools.builtin.browser import BrowserSession, Control
 
     class Page:
+        url = "about:blank"
         def locator(self, selector):
             return self
 

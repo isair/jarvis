@@ -22,7 +22,8 @@ from ..system_prompt import (
 from ..tools.registry import run_tool_with_retries, generate_tools_description, generate_tools_json_schema, BUILTIN_TOOLS, available_builtin_tools
 from ..skills import SkillSession, SKILL_TOOLS, without_skill_messages
 from ..tools.builtin.stop import STOP_SIGNAL
-from ..tools.builtin.browser import current_browser
+from ..browser_host import with_desktop_browser
+from ..tools.builtin.browser import browser_goal, current_browser
 from ..debug import debug_log
 from ..llm import (
     CHAT_CONTEXT_TOKENS,
@@ -1106,6 +1107,7 @@ def _build_enrichment_context_hint(cfg, recent_messages: list) -> Optional[str]:
     return "\n\n".join(parts) if parts else None
 
 
+@with_desktop_browser
 def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     text: str, dialogue_memory: "DialogueMemory",
                     language: Optional[str] = None,
@@ -2111,7 +2113,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         result = run_tool_with_retries(**kwargs)
         if kwargs.get('tool_name') == 'browser' and result.success and (result.result_metadata or {}).get('browser_ready'):
             from .browser import run_browser_steps
-            browser_outcome = run_browser_steps(cfg, redacted, cancel_event)
+            browser_outcome = run_browser_steps(cfg, browser_goal(redacted), cancel_event)
             return browser_outcome
         if kwargs.get('tool_name') == 'timer' and result.success and result.result_metadata:
             created = result.result_metadata.get('created_timer')
@@ -3381,7 +3383,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     elif (_delivery_guidance == SILENT_REPLY_GUIDANCE
             and not malformed_fallback and reply != _UNEXECUTED_ACTION_REPLY
             and any(_is_executed_tool_result(m) for m in messages[user_msg_index + 1:])):
-        rendered = render_written_reply(cfg, redacted, reply, cancel_event=cancel_event, **timer_delivery)
+        rendered = render_written_reply(cfg, browser_goal(redacted), reply, cancel_event=cancel_event, **timer_delivery)
         if not _is_malformed_model_output(rendered):
             reply = rendered
 
