@@ -1,0 +1,19 @@
+{
+  "KPlugin": {
+    "Id": "jarvis-reactor",
+    "Name": "Jarvis Reactor",
+    "Description": "Draws the Jarvis reactor core as a native KWin desktop effect with no window or input surface.",
+    "Category": "Plasma",
+    "Icon": "preferences-system-windows",
+    "EnabledByDefault": false,
+    "Authors": [
+      {
+        "Name": "Jarvis contributors"
+      }
+    ],
+    "License": "GPL-3.0-or-later",
+    "X-KDE-PluginInfo-Name": "jarvis-reactor",
+    "X-KDE-PluginInfo-Category": "Plasma",
+    "X-KDE-PluginInfo-EnabledByDefault": "false"
+  }
+}
