@@ -443,6 +443,11 @@ def _extract_german_arithmetic_expression(text: str) -> Optional[str]:
         if token in _GERMAN_OPERATOR_WORDS:
             output.append(_GERMAN_OPERATOR_WORDS[token])
             continue
+        # Accept plain digit tokens mixed with word operators, e.g.
+        # "800 mal 6" or "was ist 25 plus 37" (Phase 64).
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", token):
+            output.append(token)
+            continue
         value = _german_number_to_int(token)
         if value is None:
             return None
@@ -477,7 +482,7 @@ def arithmetic_clarification(text: str) -> Optional[str]:
         re.IGNORECASE,
     ):
         return None
-    if len(normalised.split()) > 8:
+    if len(normalised.split()) > 12:
         return None
     return ("Meinst du eine Rechnung? Sag mir die Zahlen und das Zeichen, "
             "zum Beispiel zwei mal drei.")

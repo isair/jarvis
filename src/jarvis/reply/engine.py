@@ -375,6 +375,65 @@ def _reads_as_failure_reply(content: str) -> bool:
     return bool(_FAILURE_REPLY_RE.search(content))
 
 
+_REPETITION_FALLBACK = (
+    "Das habe ich nicht sicher verstanden. Kannst du es noch einmal sagen?"
+)
+
+
+def _dedupe_repeated_reply(content: str) -> str | None:
+    """Guard against a small model repeating itself (Phase 64).
+
+    Returns the de-duplicated text when the reply contains repeated sentences
+    or paragraphs and a usable (non-empty) answer remains, otherwise returns
+    the original text unchanged. Callers that need to know whether the output
+    still looks broken can additionally check whether the result is empty.
+    """
+    if not content:
+        return content
+    stripped = content.strip()
+    if not stripped:
+        return stripped
+    # Split into sentences, keeping punctuation.
+    sentences = re.split(r"(?<=[.!?])\s+", stripped)
+    seen: set[str] = set()
+    unique: list[str] = []
+    repeated = False
+    for sentence in sentences:
+        norm = sentence.strip().lower()
+        if not norm:
+            continue
+        if norm in seen:
+            repeated = True
+            continue
+        seen.add(norm)
+        unique.append(sentence.strip())
+    if repeated:
+        deduped = " ".join(unique).strip()
+        if deduped:
+            return deduped
+    return content
+
+
+def _is_repetition_breakdown(content: str) -> bool:
+    """True when the reply is mostly repeated sentences / near-empty.
+
+    Used to decide whether to replace the answer with a short clarification
+    instead of speaking a looping reply.
+    """
+    if not content or not content.strip():
+        return True
+    sentences = [s.strip().lower() for s in re.split(r"(?<=[.!?])\s+", content.strip()) if s.strip()]
+    if len(sentences) >= 3:
+        # Count the most common sentence; if it dominates the reply, it is a loop.
+        counts: dict[str, int] = {}
+        for s in sentences:
+            counts[s] = counts.get(s, 0) + 1
+        most = max(counts.values())
+        if most >= 3 and most >= len(sentences) * 0.5:
+            return True
+    return False
+
+
 def _handoff_non_completion_reply(content: str) -> Optional[str]:
     """Read an explicit clarification or blocker without accepting free prose."""
     if not content.lstrip().startswith("{"):
@@ -3959,6 +4018,17 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         else:
             candidate_reply = content
             malformed_fallback = False
+
+        # Phase 64: guard against a small model looping on the same sentence.
+        if candidate_reply and not malformed_fallback:
+            if _is_repetition_breakdown(candidate_reply):
+                debug_log("repetition breakdown detected; replacing reply", "planning")
+                candidate_reply = _REPETITION_FALLBACK
+            else:
+                deduped = _dedupe_repeated_reply(candidate_reply)
+                if deduped != candidate_reply:
+                    debug_log("removed repeated sentences from reply", "planning")
+                    candidate_reply = deduped
 
         reply = candidate_reply
         last_candidate_reply = candidate_reply
