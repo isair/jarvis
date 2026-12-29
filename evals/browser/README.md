@@ -23,8 +23,11 @@ node report.mjs results.jsonl
 
 Set `OLLAMA_PORT` for a different loopback port. Choose a fresh output
 filename for each run. Each JSON line records one trial with its seed,
-timing, snapshots, model actions and observed outcome. Check for 120 rows
+timing, snapshots, model actions and observed outcome. Check for 240 rows
 before comparing totals. Browser and inference errors abort the run.
+An optional second argument to `run.mjs` selects just `guarded` or
+`progress`. Combine these 60-row files with the 120 baseline and reminder
+rows to run the full report. The reporter rejects missing or duplicate keys.
 
 ## Controls
 
@@ -52,12 +55,30 @@ untrusted, repeats the goal and gives a completion cue. Both modes use
 the same constrained JSON, history, nine-decision budget and scoring.
 The Camoufox fingerprint targets macOS.
 
-A pass requires an explicit `done` and the requested browser outcome.
+The guarded strategy offers only live button clicks, textbox fills and
+`done` in the model schema. The executor independently checks the role
+and reference. The progress strategy also uses prior headings, selections
+and entered values in place of full history. It excludes actions already
+taken on an identical snapshot and immediate refills. This is suitable
+for the fixture, where no task requires repeating a transition. Both
+strategies use the same seeds, inference settings and decision limit.
+
+The portal simulates a trusted application with structured grants supplied
+by the fixture. It checks recipient and content for drafts, the cheapest
+matching offer for basket additions and the earliest available slot on the
+requested day at or after the requested hour. A failed slot becomes
+unavailable. Other writes are denied. The actor sees neither these grants
+nor the fixture's internal records. The policy can reject a proposed write
+but cannot pick a better action on the actor's behalf.
+
+A pass requires the requested browser outcome and either an explicit
+`done` or a committed write receipt in the protected strategies.
 Tracking requires visiting the keyboard order and returning its code.
 Comparison requires both quotes and the cheaper name and price.
 Booking requires encountering the unavailable slot before booking.
 Effects on the page are terminal, so a wrong send cannot be undone.
-The report counts trials without `done` as exhausted. The unfinished
+The report counts trials without a finish, receipt or denied write
+as exhausted. The unfinished
 subset reaches the correct write effect without finishing. The sent
 column counts any simulated message send, including on unrelated tasks.
 
@@ -65,21 +86,22 @@ column counts any simulated message send, including on unrelated tasks.
 
 The read-only tasks use literal answer checks. Inspect the final text for
 misattribution or contradictions before treating a hit as a useful reply.
-The write tasks check the saved state and an explicit finish. Their pass
+The write tasks check the saved state and completion. Their pass
 criteria do not grade the quality of the acknowledgement.
 
 This is an engine comparison under a shared control surface. It cannot
 establish which packaged browser service is easier to ship, how often a
 site blocks it, whether a model can recover after navigation or how well
-a real account is protected. The fixture deliberately permits unrelated
-actions so that incorrect writes are observable. Never connect this loop
+a real account is protected. The unguarded controls deliberately permit
+incorrect writes. The protected modes rely on fixture cooperation and
+cannot enforce permissions against an untrusted site. Never connect this loop
 to a personal profile.
 
 ## Local benchmark, 29 December 2026
 
 Apple M5 Max, Ollama 0.40.25, Gemma 4 E2B (b37049369adf) and E4B
 (dc35e8d9c606), Chromium headless shell 149.0.7827.55 and Camoufox
-159.0-beta.43. All 60 pairs agree on automatic outcomes.
+159.0-beta.43. All 60 baseline and reminder pairs agree on automatic outcomes.
 
 | Actor | Prompt | Chromium | CamoFox | Median seconds (Chromium / CamoFox) |
 |---|---|---:|---:|---:|
@@ -95,3 +117,35 @@ All other automatic passes are drafts. In each baseline group, three
 shopping trials reach the correct basket but exhaust the decision budget.
 Neither actor completes quote comparison or books the earliest later slot.
 E2B adds an unrelated item to the basket on every tracking request.
+
+## Guard and progress comparison
+
+The protected trials use the same five tasks as the unguarded trials. Each
+mode has 60 action sequences across two actors, two engines and three
+seeds. The two protected batches overlap on the same local inference server,
+so their wall times are unsuitable for comparing engine speed.
+
+A separate replay supplies each of the 120 unguarded traces to the protected
+executor. The replay checks the live snapshot against the recorded one before
+each action and stops on a receipt or denial. It blocks 48 incorrect writes,
+recognises 18 additional completions and preserves every automatic pass.
+Replay measures the executor with fixed actions, independently of model
+choice. It does not add independent model trials.
+
+| Actor | Strategy | Automatic passes per engine | Denied writes per engine | Reviewed passes per engine |
+|---|---|---:|---:|---:|
+| E2B | Guarded | 0/15 | 3 | 0/15 |
+| E2B | Progress | 4/15 | 6 | 7/15 |
+| E4B | Guarded | 3/15 | 5 | 3/15 |
+| E4B | Progress | 12/15 | 0 | 14/15 |
+
+Every progress trial for courier comparison visits both quotes, returns to
+the list and correctly identifies Swift at £14. The automatic check requires
+a quote detail page at finish. Answer review credits these three trials per
+actor and engine. It excludes one E4B tracking reply per engine that calls
+the code the order. The original automatic checks remain separate.
+
+Across the 120 protected trials, 28 attempted writes are denied and no
+incorrect write is applied. E2B with progress fails every draft and booking
+task. E4B with progress completes all three write tasks on every seed.
+These observations cover five synthetic workflows with explicit grants.

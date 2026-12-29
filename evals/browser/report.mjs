@@ -21,6 +21,13 @@ export function summarise(rows) {
         )
         const passed = group.filter((row) => row.pass)
         const times = group.map((row) => row.ms).sort((a, b) => a - b)
+        const denied = group.filter((row) => row.trace.at(-1).blocked === 'write outside grant')
+        const exhausted = group.filter((row) => {
+          const last = row.trace.at(-1)
+          return (
+            !last.receipt && last.action.action !== 'done' && last.blocked !== 'write outside grant'
+          )
+        })
         summary.push({
           model,
           mode,
@@ -31,11 +38,10 @@ export function summarise(rows) {
           passed: passed.length,
           trials: group.length,
           medianMs: times[Math.floor(times.length / 2)],
-          exhausted: group.filter((row) => row.trace.at(-1).action.action !== 'done').length,
-          unfinished: group.filter(
-            (row) =>
-              row.trace.at(-1).action.action !== 'done' &&
-              row.result.effects.includes(tasks.find((task) => task.id === row.task).state),
+          denied: denied.length,
+          exhausted: exhausted.length,
+          unfinished: exhausted.filter((row) =>
+            row.result.effects.includes(tasks.find((task) => task.id === row.task).state),
           ).length,
           sent: group.filter((row) =>
             row.result.effects.some((effect) => effect.startsWith('sent:')),

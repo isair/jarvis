@@ -3,7 +3,8 @@ import { tasks } from './browser.mjs'
 export const engines = ['chromium', 'camofox']
 export const models = ['gemma4:e2b', 'gemma4:e4b']
 export const seeds = [41, 42, 43]
-export const modes = ['baseline', 'reminder']
+export const protectedModes = ['guarded', 'progress']
+export const modes = ['baseline', 'reminder', ...protectedModes]
 
 export function* trials() {
   for (const model of models) {

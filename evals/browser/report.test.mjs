@@ -1,3 +1,4 @@
+import { tasks } from './browser.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { summarise } from './report.mjs'
@@ -46,5 +47,33 @@ test('separates reaching the correct side effect without stopping from a pass', 
   assert.equal(
     report.reduce((n, group) => n + group.passed, 0),
     0,
+  )
+})
+
+test('a receipt or denied write terminates the trial without exhaustion', () => {
+  const rows = Array.from(trials(), (row) => ({
+    ...row,
+    ms: 10,
+    pass: true,
+    trace: [{ action: { action: 'done' } }],
+    result: { effects: [] },
+  }))
+  const [saved, denied] = rows.filter((row) => row.mode === 'guarded' && row.task === 'draft')
+  saved.trace = [{ action: { action: 'click' }, receipt: true }]
+  saved.result.effects = [tasks.find((t) => t.id === 'draft').state]
+  denied.trace = [{ action: { action: 'click' }, blocked: 'write outside grant' }]
+  denied.pass = false
+  const summary = summarise(rows)
+  assert.equal(
+    summary.reduce((sum, r) => sum + r.exhausted, 0),
+    0,
+  )
+  assert.equal(
+    summary.reduce((sum, r) => sum + r.unfinished, 0),
+    0,
+  )
+  assert.equal(
+    summary.reduce((sum, r) => sum + r.denied, 0),
+    1,
   )
 })
