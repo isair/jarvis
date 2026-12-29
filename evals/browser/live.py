@@ -74,7 +74,7 @@ def trial(case, model, seed, port, folder):
     db = Database(":memory:", sqlite_vss_path=None)
     memory = DialogueMemory(inactivity_timeout=300, max_interactions=20)
     launch = BrowserType.launch_persistent_context
-    row = {"task": name, "model": model, "seed": seed, "passed": False}
+    row = {"task": name, "model": model, "seed": seed, "passed": False, "confirmations": 0}
 
     def isolated(browser, path, **kw):
         kw.update(headless=True)
@@ -90,14 +90,9 @@ def trial(case, model, seed, port, folder):
         )
         return context
 
-    def approve(panel, detail, pump):
-        return bool(
-            target
-            and isinstance(detail, dict)
-            and detail.get("Page") == url
-            and "Click" in detail
-            and detail.get("Destination") == target
-        )
+    def deny(panel, detail, pump):
+        row["confirmations"] += 1
+        return False
 
     @contextmanager
     def record(*args, **kwargs):
@@ -115,7 +110,7 @@ def trial(case, model, seed, port, folder):
             patch.dict(os.environ, JARVIS_BROWSER_CONTROLS=folder),
             patch.object(host, "profile_path", return_value=Path(folder) / "profile"),
             patch.object(BrowserType, "launch_persistent_context", isolated),
-            patch.object(host.Panel, "ask", approve),
+            patch.object(host.Panel, "ask", deny),
             patch.object(host, "browser_session", record),
         ):
             row["answer"] = engine.run_reply_engine(

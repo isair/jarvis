@@ -16,6 +16,7 @@ from .debug import debug_log
 from .llm import get_llm_backend
 from .tools.builtin.browser import browser_session, current_browser
 from .tools.public_http import _is_public_url
+from .utils.redact import scrub_secrets
 
 
 def requested_url(cfg, text, source):
@@ -183,12 +184,21 @@ def desktop_session(cfg, url, cancel, active):
                         raise
                     (panel.folder / "stop").touch()
 
-            def approve(control, value):
-                details = {"Page": page.url, control.action.capitalize(): control.name}
+            def approve(control, value, target):
+                from .reply.browser import routine_action
+
+                if scrub_secrets(value) == value and routine_action(cfg, session, control, target):
+                    debug_log("Routine browser action permitted", "tools")
+                    return True
+                if session.interrupted():
+                    return False
+                details = {"Page": session.screen_url, control.action.capitalize(): control.name}
+                if target["heading"]:
+                    details["Context"] = target["heading"]
                 if control.action == "fill":
                     details["Value"] = value
-                elif control.role == "link":
-                    details["Destination"] = session.destination(control)
+                elif target["destination"]:
+                    details["Destination"] = target["destination"]
                 allowed = panel.ask(details, pump)
                 debug_log(
                     "Browser action authorised once" if allowed else "Browser action declined",

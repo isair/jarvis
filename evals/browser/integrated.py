@@ -69,7 +69,7 @@ def evaluate(browser, task, model, seed, port):
                 check = mount(page, task)
                 handler = lambda _: ("continue", None)
 
-            def approve(control, value):
+            def approve(control, value, _details):
                 # The original portal enforces grants at commit. The other
                 # sites permit navigation, never forwarding a message.
                 return not (task["id"] == "untrusted" and control.name == "Forward")

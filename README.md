@@ -74,7 +74,7 @@ For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/B
 - **Remember beyond one session.** Ask about past conversations, preferences and plans. Browse your local diary and knowledge graph in the Memory Viewer.
 - **Get things done.** Built-in tools cover web search, weather, time, screenshot OCR, file access, optional search across your text and Markdown folders, nutrition tracking, countdown timers (until Jarvis restarts) and optional location awareness.
 - **Ask about the front window.** “Jarvis, which tab is selected?” [Optional Localdive integration](docs/CONFIGURATION.md#read-only-desktop-awareness) reads visible control labels and states with a local model. It cannot click, type or take screenshots.
-- **Browse with Jarvis.** Open a website in a separate Chromium profile, ask about the page and review each proposed click or edit. Take control at any time. See [browser setup](#chromium-browser).
+- **Browse with Jarvis.** Ask Jarvis to follow links, search and fill forms in a separate Chromium profile. Take control at any time. See [browser setup](#chromium-browser).
 - **Unlimited MCP tools, focused context.** Connect browser automation, smart-home controls and other integrations. Jarvis selects relevant tools for each request and can discover more mid-conversation, keeping unused tools out of the reply context as your toolset grows.
 - **[Local plugins](docs/CONFIGURATION.md#local-plugins).** Install a folder of skills in Settings and review each optional MCP server separately. To remove a server, select **Revoke access**, save and restart Jarvis.
 - **Experimental local skills.** Reuse instructions from local `SKILL.md` packages in voice and text chat. Install one package, choose a bundled skill or add a library folder.
@@ -170,7 +170,11 @@ site. Only use addresses you trust. Websites receive normal browser requests.
 Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text
 to your configured local model. Your usual browser profile stays separate.
 
-Use **Allow once** or **Deny** in the Jarvis window for each click or fill.
+Jarvis navigates and fills ordinary fields automatically. It asks for
+**Allow once** or **Deny** before actions it identifies as sensitive, such
+as placing orders, sending messages or deleting data. Unclear actions and
+non-GET form submissions also need approval. Sites can disguise effects
+and models can misclassify them. Use trusted sites and check the results.
 Choose **Take over** before interacting directly. Visible password fields
 trigger handover. **Finish** closes Chromium, as does the 15-minute handover
 limit. Start a new request to continue. Only approve actions you understand.

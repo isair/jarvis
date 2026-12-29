@@ -822,10 +822,22 @@ to `_visible_answer` with the same settings. It receives the scrubbed host
 and path, page, completed actions and goal without the action menu. It
 returns the visible answer or an empty string to request action selection.
 When the goal names an unused control the step goes directly to selection.
-This ordering grants no authority. The native desktop panel requires
-single-use approval for every fill and click. Public-site evaluations in
-`evals/browser/live.py` use the desktop path with disposable profiles,
-loopback Ollama and an allowlist of read-only link destinations.
+This ordering grants no authority. For each proposed desktop action,
+`routine_action` in `reply/browser.py` uses an independent structured CHAT
+decision with the same model, limits, temperature and optional seed. The
+classifier sees the field label and name for a fill, or the label and
+first heading in the surrounding section for a click. A distinct HTTPS destination gets a separate
+check first. Up to two calls per action receive no conversation, proposed
+fill value or tool authority. Only an exact routine verdict on all checks
+allows automatic interaction. Failed checks, oversized or secret-bearing
+inputs, credential and payment markers, downloads, non-HTTPS destinations
+and non-GET submissions require the native one-time approval panel.
+The host rechecks the element, page and form details before acting.
+
+`evals/browser/live.py` applies this policy to disposable public-site runs
+with loopback Ollama, restricted GET requests and all prompts denied.
+`evals/browser/consent.py` drives the same policy with fixed controls on
+local fixtures, measuring both confirmation and actual browser effects.
 
 The host approves individual actions. Terminal results, denials and errors
 end the tool loop and flow through ordinary spoken or written delivery.

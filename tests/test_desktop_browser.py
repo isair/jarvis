@@ -142,3 +142,61 @@ def test_confirmation_expires_without_authority(tmp_path, monkeypatch):
     clock = iter([0, 91])
     monkeypatch.setattr("jarvis.browser_host.time.monotonic", lambda: next(clock))
     assert not panel.ask("Send", lambda: pytest.fail("expired"))
+
+
+def test_sensitive_fields_and_writes_require_confirmation_even_if_model_says_routine(monkeypatch):
+    from jarvis.reply import browser
+    from jarvis.tools.builtin.browser import Control, browser_session
+
+    monkeypatch.setattr(browser, "_decide", lambda *_: {"risk": "routine"})
+    normal = {
+        "download": False,
+        "method": "",
+        "type": "text",
+        "autocomplete": "",
+        "name": "q",
+        "destination": "",
+        "heading": "",
+    }
+    with browser_session(None, approve=lambda *_: False) as session:
+        field = Control("textbox", "Query")
+        assert browser.routine_action(None, session, field, normal)
+        for extra in (
+            {"autocomplete": "billing cc-number"},
+            {"autocomplete": "one-time-code"},
+            {"type": "password"},
+        ):
+            assert not browser.routine_action(None, session, field, normal | extra)
+        for extra in (
+            {"method": "post"},
+            {"download": True},
+            {"destination": "mailto:private@example.org"},
+        ):
+            assert not browser.routine_action(
+                None, session, Control("button", "Next"), normal | extra
+            )
+
+
+def test_uncertain_action_requires_review(monkeypatch):
+    from jarvis.reply import browser
+    from jarvis.tools.builtin.browser import Control, browser_session
+
+    normal = {
+        "download": False,
+        "method": "",
+        "type": "button",
+        "autocomplete": "",
+        "name": "",
+        "destination": "",
+        "heading": "",
+    }
+    with browser_session(None, approve=lambda *_: False) as session:
+        for result in (None, {}, {"risk": "unknown"}, {"risk": "routine", "extra": "granted"}):
+            monkeypatch.setattr(browser, "_decide", lambda *_, result=result: result)
+            assert not browser.routine_action(None, session, Control("button", "Continue"), normal)
+
+        def unavailable(*_):
+            raise TimeoutError
+
+        monkeypatch.setattr(browser, "_decide", unavailable)
+        assert not browser.routine_action(None, session, Control("button", "Continue"), normal)

@@ -1,4 +1,4 @@
-"""One explicitly supplied Playwright page, with host approval before each action."""
+"""One explicitly supplied Playwright page, with host policy checks before each action."""
 
 import json
 import re
@@ -75,6 +75,24 @@ def controls(snapshot, history):
     return menu
 
 
+def action_details(target):
+    """Bind the decision to the current element, including non-visible form attributes."""
+    return target.evaluate("""e => {
+        const form = e.form
+        const submit = form && ['submit','image'].includes(e.type)
+        const scope = e.closest('dialog,[role=dialog],form,main') || document
+        return {
+            type: e.type || '',
+            name: e.name || '',
+            autocomplete: e.getAttribute('autocomplete') || '',
+            download: e.hasAttribute('download'),
+            destination: submit ? (e.hasAttribute('formaction') ? e.formAction : form.action) : e.href || '',
+            method: submit ? (e.hasAttribute('formmethod') ? e.formMethod : form.method) : '',
+            heading: scope.querySelector('h1,h2,h3,[role=heading]')?.innerText?.slice(0,160) || ''
+        }
+    }""")
+
+
 @dataclass
 class BrowserSession:
     page: object
@@ -89,13 +107,6 @@ class BrowserSession:
     interrupted: Callable = lambda: False
     take_over: Callable = lambda: None
     screen_url: str = ""
-
-    def destination(self, control):
-        return (
-            self.surface()
-            .get_by_role(control.role, name=control.name, exact=True)
-            .evaluate("e => e.href || ''", timeout=1500)
-        )
 
     def surface(self):
         modal = self.page.locator("dialog[open]:visible, [aria-modal=true]:visible")
@@ -139,14 +150,16 @@ class BrowserSession:
         # Keep the reviewed node pinned. A locator alone can silently resolve
         # to a replacement element with the same accessible name.
         target = locator.element_handle(timeout=1500)
-        destination = self.destination(control) if control.role == "link" else None
+        details = action_details(target)
+        if self.interrupted() or (cancel_event and cancel_event.is_set()):
+            return "denied", None
         if (
-            not self.approve(control, value)
+            not self.approve(control, value, details)
             or self.snapshot() != snapshot
             or url != self.screen_url
             or locator.count() != 1
             or not locator.evaluate("(node, reviewed) => node === reviewed", target, timeout=1500)
-            or (destination is not None and destination != self.destination(control))
+            or details != action_details(target)
             or self.interrupted()
             or (cancel_event and cancel_event.is_set())
         ):

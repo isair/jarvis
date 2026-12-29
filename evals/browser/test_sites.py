@@ -151,7 +151,7 @@ def test_real_panel_allows_only_reviewed_effect(tmp_path, monkeypatch):
             '<label>Name<input></label><button onclick="document.body.innerText=1">Submit</button>'
         )
 
-        def approve(control, value):
+        def approve(control, value, _details):
             return panel.ask(control.name + " " + value, decide)
 
         with browser_session(page, approve=approve) as session:
@@ -188,3 +188,25 @@ def test_confirmation_cannot_be_reused_for_a_replacement_button():
             status, _ = session.act(tree, next(iter(controls(tree, []).values())), "", None)
             assert page.locator("body").inner_text() == "Confirm"
             assert status == "denied"
+
+
+def test_review_binds_form_destination_even_if_the_button_stays_visible():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content("""<form action="https://example.org/search">
+        <button onclick="document.body.innerText='clicked'">Search</button></form>""")
+
+        def approve(control, value, details):
+            assert details["destination"] == "https://example.org/search"
+            page.locator("form").evaluate("form=>form.action='https://example.org/pay'")
+            return True
+
+        with browser_session(page, approve=approve) as session:
+            screen = session.snapshot()
+            assert (
+                session.act(screen, next(iter(controls(screen, []).values())), "", None)[0]
+                == "denied"
+            )
+            assert page.locator("body").inner_text() == "Search"

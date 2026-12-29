@@ -350,7 +350,7 @@ def _build_field_metadata() -> List[FieldMeta]:
       "features", "bool")
     f("browser_enabled", "Chromium Browser",
       "Automatically open requests starting with https:// in a visible, persistent Jarvis profile. "
-      "Page text goes to your local model. Confirm each action in Jarvis.",
+      "Page text goes to your local model. Review sensitive or uncertain actions in Jarvis.",
       "features", "bool")
     f("web_search_enabled", "Web Search",
       "Enable web search tool",
