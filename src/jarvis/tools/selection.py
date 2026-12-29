@@ -67,9 +67,18 @@ _QUERY_SYNONYMS = {
     "date": {"time", "uhrzeit"},
     "light": {"licht", "lights"},
     "lights": {"light", "licht"},
-    "volume": {"lautstärke", "lautstaerke"},
-    "lautstärke": {"volume", "lautstaerke"},
-    "lautstaerke": {"volume", "lautstärke"},
+    "volume": {"lautstärke", "lautstaerke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    "lautstärke": {"volume", "lautstaerke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    "lautstaerke": {"volume", "lautstärke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    # Umlaut-folded forms produced by _tokenise.
+    "lautstarke": {"volume", "lautstaerke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    "lauter": {"volume", "lautstarke", "lautstaerke"},
+    "leiser": {"volume", "lautstarke", "lautstaerke"},
+    "ton": {"volume", "lautstarke"},
+    "audio": {"volume", "lautstarke"},
+    "sound": {"volume", "lautstarke"},
+    "stumm": {"volume", "lautstarke"},
+    "stummschalten": {"volume", "lautstarke"},
     "firefox": {"browser"},
     "browser": {"firefox"},
 }
@@ -109,6 +118,30 @@ _STOP_WORDS = frozenset({
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")
 
+# Fold German umlauts and ß before tokenising. Without this "lautstärke"
+# becomes ["lautst", "rke"] and "künstliche" becomes ["k", "nstliche"], so
+# keyword routing misses German tool names and descriptions.
+_UMLAUTS = str.maketrans({
+    "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss",
+    "Ä": "ae", "Ö": "oe", "Ü": "ue", "ẞ": "ss",
+})
+
+
+def _fold_umlauts(text: str) -> str:
+    return (text or "").translate(_UMLAUTS)
+
+
+def _tokenise(text: str) -> List[str]:
+    """Lowercase, fold umlauts, split on non-alphanumeric boundaries.
+
+    Stop-words are removed after folding so German function words behave the
+    same as their English counterparts.
+    """
+    return [
+        t for t in _TOKEN_RE.findall(_fold_umlauts(text).lower())
+        if t not in _STOP_WORDS
+    ]
+
 # Backends own at most one complete catalogue. The factory retains only its
 # latest configured embedding backend; other callers own their own lifetimes.
 _TOOL_EMBEDDING_CACHE: "weakref.WeakKeyDictionary[object, tuple]" = weakref.WeakKeyDictionary()
@@ -120,14 +153,9 @@ _TOOL_EMBEDDING_CACHE_MAX_BYTES = 4 * 1024 * 1024
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _tokenise(text: str) -> List[str]:
-    """Lowercase and split on non-alphanumeric boundaries, removing stop-words."""
-    return [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOP_WORDS]
-
-
 def _build_tool_keywords(name: str, description: str) -> set:
     """Build a keyword set from tool name (camelCase-split) and description."""
-    name_tokens = _TOKEN_RE.findall(_CAMEL_RE.sub(" ", name).lower())
+    name_tokens = _TOKEN_RE.findall(_fold_umlauts(_CAMEL_RE.sub(" ", name).lower()))
     desc_tokens = _tokenise(description)
     return set(name_tokens) | set(desc_tokens)
 

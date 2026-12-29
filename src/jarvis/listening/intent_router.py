@@ -57,14 +57,48 @@ _RULES: tuple[tuple[str, str, Dict[str, Any]], ...] = (
     (r"wie laut ist (?:es|die lautstärke)|lautstärke (?:abfragen|anzeigen)|"
      r"volume (?:check|status)|how loud is it",
      "setVolume", {"action": "get"}),
-    (r"(?:erhöhe|mach|setze|stelle|auf) (?:die )?(?:lautstärke|volume|sound) auf\s*(\d{1,3})\s*%",
+    # Noun-first phrasings: "Lautstärke auf Maximum", "Ton auf 50 Prozent".
+    (r"(?:lautstärke|volume|sound|ton|audio)\s+(?:auf|sur)\s*"
+     r"(?:maximum|max|voll|100)\s*(?:prozent|%)?",
+     "setVolume", {"action": "set", "percent": 100}),
+    (r"(?:lautstärke|volume|sound|ton|audio)\s+(?:auf|sur)\s*"
+     r"(?:minimum|min|null|stumm|stummschalten|aus|off)\b",
+     "setVolume", {"action": "set", "percent": 0}),
+    (r"(?:lautstärke|volume|sound|ton|audio)\s+(?:auf|sur)\s*"
+     r"(\d{1,3})\s*(?:prozent|%)?",
      "setVolume", {"action": "set"}),
-    (r"(?:erhöhe|mach|lauter|increase|louder).*(?:lautstärke|volume|sound)|"
-     r"lauter|make it louder|turn it up",
-     "setVolume", {"action": "up"}),
-    (r"(?:verringere|mach|leiser|decrease|quieter|turn it down).*(?:lautstärke|volume|sound)|"
-     r"leiser|make it quieter|turn it down",
+    # Verb-first phrasings, including the truncated "Stell" (not "Stelle").
+    (r"(?:erhöhe|stell|mach|setze|stelle|auf)\s+(?:die\s+)?"
+     r"(?:lautstärke|volume|sound|ton|audio)\s+(?:auf|sur)\s*"
+     r"(?:maximum|max|voll|100)\s*(?:prozent|%)?",
+     "setVolume", {"action": "set", "percent": 100}),
+    (r"(?:erhöhe|stell|mach|setze|stelle|auf)\s+(?:die\s+)?"
+     r"(?:lautstärke|volume|sound|ton|audio)\s+(?:auf|sur)\s*"
+     r"(?:minimum|min|null|stumm|stummschalten|aus|off)\b",
+     "setVolume", {"action": "set", "percent": 0}),
+    (r"(?:erhöhe|stell|mach|setze|stelle|auf)\s+(?:die\s+)?"
+     r"(?:lautstärke|volume|sound|ton|audio)\s+(?:auf|sur)\s*"
+     r"(\d{1,3})\s*(?:prozent|%)?",
+     "setVolume", {"action": "set"}),
+    (r"(?:schalte|stell|mach|setze|stelle)\s+(?:den\s+)?"
+     r"(?:ton|audio|sound)\s+(?:stumm|aus|off|mute|silence)\b",
+     "setVolume", {"action": "set", "percent": 0}),
+    # Down before up: "Mach den Ton leiser" must not match the generic
+    # "mach ... lautstärke" up-rule. Down-specific verbs only.
+    (r"(?:verringere|reduziere|decrease|quieter|turn it down|runter|soften)\s*"
+     r".*(?:lautstärke|volume|sound|ton|audio)|"
+     r"(?:mach|stell|setze|stelle)\s+(?:die\s+)?(?:den\s+)?"
+     r"(?:lautstärke|volume|sound|ton|audio)\s+"
+     r"(?:leiser|quieter|runter|soft)|"
+     r"(?:^|\s)(?:leiser|quieter|runter|soften)(?:$|[,\s])",
      "setVolume", {"action": "down"}),
+    (r"(?:erhöhe|erhoehe|increase|louder|turn it up)\s*"
+     r".*(?:lautstärke|volume|sound|ton|audio)|"
+     r"(?:mach|stell|setze|stelle)\s+(?:die\s+)?(?:den\s+)?"
+     r"(?:lautstärke|volume|sound|ton|audio)\s+"
+     r"(?:lauter|louder|volle)|"
+     r"(?:^|\s)(?:lauter|louder)(?:$|[,\s])",
+     "setVolume", {"action": "up"}),
     # Firefox / app launch
     (r"(?:öffne|starte|start|launch|open)\s+(?:den )?(?:firefox|browser)|"
      r"firefox (?:öffnen|starten|start|launch|open)",
@@ -131,7 +165,12 @@ def _extract_place(text: str) -> Optional[str]:
 
 
 def _volume_percent(text: str) -> Optional[int]:
-    match = re.search(r"(\d{1,3})\s*%", text)
+    lowered = (text or "").casefold()
+    if re.search(r"\b(?:maximum|max|voll|volll)\b", lowered):
+        return 100
+    if re.search(r"\b(?:minimum|min|null|stumm|stummschalten|aus|off)\b", lowered):
+        return 0
+    match = re.search(r"(\d{1,3})\s*(?:prozent|%)?", lowered)
     if not match:
         return None
     try:
@@ -167,6 +206,9 @@ _COMPLETE_SHORT = frozenset({
     "programme", "uhr", "zeit", "wetter", "weather", "forecast",
     "temperature", "jarvis", "hilfe", "help",
     "start", "stopp", "stop", "lauter", "leiser", "an", "aus", "ein",
+    # Context-dependent one-word replies must reach the chat model with the
+    # recent dialogue instead of being rejected as fragments (Phase 67).
+    "also", "warum", "was denn", "wie denn",
 })
 
 _IDENTITY_RE = re.compile(
@@ -263,6 +305,11 @@ def is_incomplete_input(text: str) -> bool:
     if not normalised:
         return True
     if _identity_reply(text) is not None:
+        return False
+    # Complete short utterances (including context-dependent one-word replies)
+    # are valid input, not fragments. Check before the function-word rule so
+    # words like "also"/"warum" are not rejected when they continue a dialogue.
+    if normalised in _COMPLETE_SHORT:
         return False
     words = normalised.split()
     if not words:
@@ -758,7 +805,9 @@ def route_deterministic(text: str, cfg: Any = None) -> Optional[DeterministicRou
             return DeterministicRoute(tool=tool, args={"location": _extract_place(text)})
         if tool == "setVolume":
             if args.get("action") == "set":
-                percent = _volume_percent(text)
+                percent = args.get("percent")
+                if percent is None:
+                    percent = _volume_percent(text)
                 if percent is None:
                     return None
                 return DeterministicRoute(tool=tool, args={"action": "set", "percent": percent})

@@ -1469,6 +1469,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
 
     # Step 1: Redact sensitive information
     redacted = redact(text)
+    debug_log(f"input: processed={redacted!r} language={language!r}", "voice")
     transcript_context = speech_context.render() if speech_context else ""
 
     # Central action safety: resolve an explicit confirmation before any
@@ -1539,6 +1540,35 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             "routing",
         )
 
+    def _log_tool_execution(tool_name: str, result, elapsed: float) -> None:
+        error = ""
+        if result is not None:
+            error = (getattr(result, "error_message", None) or "")[:200]
+        debug_log(
+            f"tool executed: name={tool_name} success={bool(result and result.success)} "
+            f"elapsed={elapsed:.2f}s error={error!r}",
+            "tools",
+        )
+
+    def _log_llm_response(llm_resp, started: float, model: str, tool_count: int,
+                          fallback: bool = False) -> None:
+        elapsed = time.monotonic() - started
+        content = extract_text_from_response(llm_resp) or ""
+        message = llm_resp.get("message", {}) if isinstance(llm_resp, dict) else {}
+        tool_calls = message.get("tool_calls") or [] if isinstance(message, dict) else []
+        finish = (message.get("finish_reason") if isinstance(message, dict) else None) \
+            or (llm_resp.get("finish_reason") if isinstance(llm_resp, dict) else None)
+        usage = (llm_resp.get("usage") if isinstance(llm_resp, dict) else None) or {}
+        tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+        if tokens is None and isinstance(usage, dict):
+            tokens = usage.get("completion_tokens") or usage.get("tokens")
+        debug_log(
+            f"LLM response: model={model} chars={len(content)} "
+            f"tool_calls={len(tool_calls)} finish={finish!r} tokens={tokens} "
+            f"elapsed={elapsed:.2f}s tools={tool_count} fallback={fallback}",
+            "llm",
+        )
+
     # Step 1b: Deterministic fast path. Everyday commands (system stats,
     # time, weather, app launch, volume, HA lights, identity) never reach
     # the planner, the tool router or the chat model. This is what keeps
@@ -1563,6 +1593,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 _arithmetic = arithmetic_reply(redacted)
                 if _arithmetic is not None:
                     _log_routing("arithmetic", "reply")
+                    _remember_turn(redacted, _arithmetic)
                     return _arithmetic
                 _clarification = arithmetic_clarification(redacted)
                 if _clarification is not None:
@@ -1576,6 +1607,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     if _route is not None:
         _log_routing("command", _route.tool or "reply")
         if _route.reply:
+            _remember_turn(redacted, _route.reply)
             return _route.reply
         if _route.tool:
             # Import under a private name so the module-level
@@ -1584,6 +1616,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             # raise NameError on non-deterministic turns).
             from ..tools.registry import run_tool_with_retries as _run_tool_with_retries
             debug_log(f"deterministic tool: {_route.tool} {redacted!r}", "planning")
+            _tool_started = time.monotonic()
             _result = performance.measure(
                 "tool_execution",
                 _run_tool_with_retries,
@@ -1600,7 +1633,9 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 cancel_event=cancel_event,
                 safety_session=safety,
             )
+            _log_tool_execution(_route.tool, _result, time.monotonic() - _tool_started)
             if _result.success and _result.reply_text:
+                _remember_turn(redacted, _result.reply_text)
                 return _result.reply_text
             _message = (_result.reply_text or _result.error_message
                         or "Ich konnte diesen Befehl nicht ausführen.")
@@ -1621,6 +1656,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                     return _canned
             if is_incomplete_input(redacted):
                 _log_routing("incomplete", "clarification")
+                debug_log("fallback: clarification for incomplete input", "fallback")
                 return clarification_reply(redacted)
             if looks_reply_only(redacted) or looks_knowledge_chat(redacted):
                 _reply_only_no_tools = True
@@ -1937,10 +1973,22 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         and ("stop" in routed_tools or not routed_tools)
     )
     _query_word_count = len(redacted.split()) if redacted else 0
+    # Short queries usually skip the planner to avoid an extra LLM round
+    # trip. Memory-related short queries must not be skipped: otherwise
+    # "Was war Orion?" never reaches the memory search. These cues are
+    # deliberately conservative; ordinary chat/follow-ups still skip it.
+    _MEMORY_CUE_RE = re.compile(
+        r"\b(?:erinner|früher|frueher|vorhin|bevor|zuletzt|was war|was ist mein|"
+        r"mein (?:projekt|gehalt|name|adresse|arbeit|hobby)|meine (?:projekte|"
+        r"gewohnheit|preferenz|lieblings)|kennst du mich|was habe ich|was ich)\b",
+        re.IGNORECASE,
+    )
+
     _skip_planner = (
         _router_said_no_tools
         and _query_word_count <= 8
         and getattr(cfg, "planner_enabled", True)
+        and not _MEMORY_CUE_RE.search(redacted)
     )
     _planner_ran = False
     if _plan_precomputed:
@@ -2024,6 +2072,10 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             flush=True,
         )
         debug_log(
+            f"plan: steps={action_plan!r} routed_tools={routed_tools!r}",
+            "planning",
+        )
+        debug_log(
             f"planner produced {len(action_plan)} step(s)", "planning"
         )
 
@@ -2071,7 +2123,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
     warm_profile_block = ""
     try:
         from ..memory.graph import GraphMemoryStore
-        from ..memory.graph_ops import build_warm_profile, format_warm_profile_block
+        from ..memory.graph_ops import build_warm_profile, format_warm_directives_block
         with closing(GraphMemoryStore(cfg.db_path, read_only=True)) as _graph_store_warm:
             _graph_store_warm.conn.execute('BEGIN')
             revision = _graph_store_warm.get_warm_profile_revision()
@@ -2088,7 +2140,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 debug_log("warm profile served from current graph revision cache", "memory")
             else:
                 profile = build_warm_profile(_graph_store_warm)
-                warm_profile_block = format_warm_profile_block(profile)
+                warm_profile_block = format_warm_directives_block(profile)
                 if warm_profile_block:
                     user_len = len(profile.get("user", ""))
                     directives_len = len(profile.get("directives", ""))
@@ -2516,13 +2568,10 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
             guidance.append(transcript_context)
 
         if warm_profile_block:
-            # Pre-query, query-agnostic user context. Lives OUTSIDE the
-            # conversation-history section because it isn't a history
-            # snapshot — it's the assistant's standing knowledge of who
-            # it's serving and what rules it's been told to obey. Kept
-            # here (rather than inside the Diary/Graph enrichment block
-            # below) because it must be present on every turn, not
-            # gated by the planner's searchMemory decision.
+            # Standing directives only. User facts are omitted on purpose:
+            # the warm profile is not query-filtered, so injecting it on
+            # every turn leaks unrelated projects/personal details. The
+            # planner's memory search supplies relevant facts on demand.
             guidance.append("\n" + warm_profile_block)
 
         if conversation_context:
@@ -2700,9 +2749,11 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         if skill_session is not None:
             kwargs = {**kwargs, "skill_session": skill_session}
         kwargs["safety_session"] = safety
+        _tool_started = time.monotonic()
         result = performance.measure(
             "tool_execution", run_tool_with_retries, **kwargs
         )
+        _log_tool_execution(kwargs.get("tool_name"), result, time.monotonic() - _tool_started)
         if kwargs.get('tool_name') == 'timer' and result.success and result.result_metadata:
             created = result.result_metadata.get('created_timer')
             if isinstance(created, dict):
@@ -3344,15 +3395,29 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
                 if use_text_tools:
                     _chat_extra.setdefault("temperature", 0.3)
                     _chat_extra.setdefault("max_tokens", 256)
+                _request_messages = _model_messages(
+                    messages, text_protocol=use_text_tools, mcp_tools=mcp_tools,
+                )
+                _llm_started = time.monotonic()
+                debug_log(
+                    f"LLM request: model={_chat_model} tools={len(_dump_tools_schema or [])} "
+                    f"messages={len(_request_messages)} "
+                    f"prompt_chars={sum(len(str(m.get('content', ''))) for m in _request_messages)} "
+                    f"timeout={float(getattr(cfg, 'llm_chat_timeout_sec', 45.0))}s",
+                    "llm",
+                )
                 llm_resp = performance.measure(
                     "llm_generation",
                     chat_with_messages,
                     cfg=cfg,
-                    messages=_model_messages(messages, text_protocol=use_text_tools, mcp_tools=mcp_tools),
+                    messages=_request_messages,
                     timeout_sec=float(getattr(cfg, 'llm_chat_timeout_sec', 45.0)),
                     extra_options=_chat_extra if _chat_extra else None,
                     tools=_dump_tools_schema,
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
+                )
+                _log_llm_response(
+                    llm_resp, _llm_started, _chat_model, len(_dump_tools_schema or []),
                 )
             if _generated_this_turn:
                 dump_reply_turn(
@@ -4023,6 +4088,7 @@ def _run_reply_engine_impl(db: "Database", cfg, tts: Optional[Any],
         if candidate_reply and not malformed_fallback:
             if _is_repetition_breakdown(candidate_reply):
                 debug_log("repetition breakdown detected; replacing reply", "planning")
+                debug_log("fallback: repetition breakdown; using clarification", "fallback")
                 candidate_reply = _REPETITION_FALLBACK
             else:
                 deduped = _dedupe_repeated_reply(candidate_reply)

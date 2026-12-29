@@ -8,6 +8,7 @@ call an LLM and never read or write outside the explicit allow-lists below.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -337,7 +338,9 @@ class SetVolumeTool(Tool):
         return (
             "Set, raise, lower or query the system output volume. Use for "
             "'louder', 'quieter', 'set volume to 50' or 'how loud is it'. "
-            "Returns a ready-to-say answer."
+            "Also use for German phrases such as 'Lautstärke auf Maximum', "
+            "'Lautstärke auf 50 Prozent', 'lauter', 'leiser', 'Ton stumm' "
+            "or 'wie laut ist es'. Returns a ready-to-say answer."
         )
 
     @property
@@ -362,6 +365,23 @@ class SetVolumeTool(Tool):
 
     def _run_cli(self, args: list[str]) -> subprocess.CompletedProcess:
         return subprocess.run(args, check=True, capture_output=True, text=True, timeout=5)
+
+    @staticmethod
+    def _coerce_percent(value: Any) -> Optional[int]:
+        """Accept integers and model/ASR strings such as 'maximum' or '50 Prozent'."""
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return max(0, min(100, int(value)))
+        text = str(value).strip().casefold()
+        if text in {"max", "maximum", "voll", "100"}:
+            return 100
+        if text in {"min", "minimum", "null", "stumm", "0"}:
+            return 0
+        match = re.search(r"\d{1,3}", text)
+        if not match:
+            return None
+        return max(0, min(100, int(match.group(0))))
 
     def run(self, args: Optional[Dict[str, Any]], context: ToolContext) -> ToolExecutionResult:
         action = str((args or {}).get("action") or "get").lower()
@@ -398,18 +418,17 @@ class SetVolumeTool(Tool):
             if action == "get":
                 reply = apply(None)
             elif action == "set":
+                percent = self._coerce_percent((args or {}).get("percent"))
                 if percent is None:
                     raise ValueError("percent is required for action 'set'")
-                reply = apply(int(percent))
+                reply = apply(percent)
             elif action == "up":
                 current = apply(None)
                 # Parse the current percentage and raise by 5.
-                import re
                 match = re.search(r"(\d+)%", current)
                 current_value = int(match.group(1)) if match else 50
                 reply = apply(min(100, current_value + 5))
             elif action == "down":
-                import re
                 current = apply(None)
                 match = re.search(r"(\d+)%", current)
                 current_value = int(match.group(1)) if match else 50

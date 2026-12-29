@@ -1291,6 +1291,25 @@ def build_warm_profile(
     }
 
 
+def format_warm_directives_block(profile: dict[str, str]) -> str:
+    """Render only the standing-instruction section of a warm profile.
+
+    User facts (projects, preferences, history) are deliberately omitted:
+    they are not query-filtered, so injecting them on every turn leaks
+    unrelated personal context. Facts are retrieved on demand by the planner's
+    memory search; standing rules belong in every reply.
+    """
+    directives = (profile.get("directives") or "").strip()
+    if not directives:
+        return ""
+    return (
+        "STANDING INSTRUCTIONS FROM THE USER\n"
+        "(rules the user has told you to follow — obey these "
+        "verbatim, in every reply, without being reminded):\n"
+        f"{directives}"
+    )
+
+
 def format_warm_profile_block(profile: dict[str, str]) -> str:
     """Render a warm profile dict as a labelled block for the system prompt.
 
