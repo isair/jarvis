@@ -775,3 +775,14 @@ and request fingerprint. Current operations retain priority; references can
 supply missing subjects/topic spans but cannot authorise additional actions.
 This restores an existing input edge, without adding inference or changing caps.
 Raw reference speech is not written into tool carryover.
+
+## Browser comparison (development only)
+
+`evals/browser/run.mjs` explicitly selects Gemma 4 E2B and E4B as chat actors on
+loopback Ollama. It sends the action contract, synthetic goal, prior actions and
+accessibility snapshots to each actor. The reminder variant repeats the goal
+and completion cue with the current snapshot. Each trial permits nine decisions with
+an 8,192-token context, 128 output tokens per decision, a 90-second request
+deadline and thinking disabled. A constrained JSON action drives a disposable
+browser page. Local assertions score page state and answers. This standalone
+comparison has no runtime caller, tool routing, user history or model judge.
