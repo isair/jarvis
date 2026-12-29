@@ -45,6 +45,44 @@ _MIN_SELECTED = 3
 # clear winner and the rest are noise, we want 3–5 tools, not 29.
 _MAX_SELECTED = 8
 
+# Keyword fallback must not turn an unmatched/vague query into the whole
+# catalogue (the old behaviour selected 18+ tools and blew the context).
+_MAX_KEYWORD_TOOLS = 8
+
+# Small synonym set for the keyword fallback so a clear request such as
+# "what did I eat" still reaches meal tools without exposing the catalogue.
+_QUERY_SYNONYMS = {
+    "eat": {"meal", "meals", "food"},
+    "eating": {"meal", "meals", "food"},
+    "food": {"meal", "meals", "eat"},
+    "meals": {"meal", "eat"},
+    "recipe": {"cook", "cooking", "meal"},
+    "cook": {"recipe", "recipes", "meal"},
+    "search": {"search"},
+    "find": {"search"},
+    "google": {"search"},
+    "weather": {"forecast"},
+    "forecast": {"weather"},
+    "time": {"uhrzeit", "date"},
+    "date": {"time", "uhrzeit"},
+    "light": {"licht", "lights"},
+    "lights": {"light", "licht"},
+    "volume": {"lautstärke", "lautstaerke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    "lautstärke": {"volume", "lautstaerke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    "lautstaerke": {"volume", "lautstärke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    # Umlaut-folded forms produced by _tokenise.
+    "lautstarke": {"volume", "lautstaerke", "lauter", "leiser", "ton", "audio", "sound", "stumm"},
+    "lauter": {"volume", "lautstarke", "lautstaerke"},
+    "leiser": {"volume", "lautstarke", "lautstaerke"},
+    "ton": {"volume", "lautstarke"},
+    "audio": {"volume", "lautstarke"},
+    "sound": {"volume", "lautstarke"},
+    "stumm": {"volume", "lautstarke"},
+    "stummschalten": {"volume", "lautstarke"},
+    "firefox": {"browser"},
+    "browser": {"firefox"},
+}
+
 # Relative similarity threshold for embedding strategy.
 # A tool is kept when its cosine similarity >= top_score * _RELATIVE_THRESHOLD.
 # This adapts to the actual score distribution rather than using a fixed cutoff
@@ -80,6 +118,30 @@ _STOP_WORDS = frozenset({
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")
 
+# Fold German umlauts and ß before tokenising. Without this "lautstärke"
+# becomes ["lautst", "rke"] and "künstliche" becomes ["k", "nstliche"], so
+# keyword routing misses German tool names and descriptions.
+_UMLAUTS = str.maketrans({
+    "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss",
+    "Ä": "ae", "Ö": "oe", "Ü": "ue", "ẞ": "ss",
+})
+
+
+def _fold_umlauts(text: str) -> str:
+    return (text or "").translate(_UMLAUTS)
+
+
+def _tokenise(text: str) -> List[str]:
+    """Lowercase, fold umlauts, split on non-alphanumeric boundaries.
+
+    Stop-words are removed after folding so German function words behave the
+    same as their English counterparts.
+    """
+    return [
+        t for t in _TOKEN_RE.findall(_fold_umlauts(text).lower())
+        if t not in _STOP_WORDS
+    ]
+
 # Backends own at most one complete catalogue. The factory retains only its
 # latest configured embedding backend; other callers own their own lifetimes.
 _TOOL_EMBEDDING_CACHE: "weakref.WeakKeyDictionary[object, tuple]" = weakref.WeakKeyDictionary()
@@ -91,14 +153,9 @@ _TOOL_EMBEDDING_CACHE_MAX_BYTES = 4 * 1024 * 1024
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _tokenise(text: str) -> List[str]:
-    """Lowercase and split on non-alphanumeric boundaries, removing stop-words."""
-    return [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOP_WORDS]
-
-
 def _build_tool_keywords(name: str, description: str) -> set:
     """Build a keyword set from tool name (camelCase-split) and description."""
-    name_tokens = _TOKEN_RE.findall(_CAMEL_RE.sub(" ", name).lower())
+    name_tokens = _TOKEN_RE.findall(_fold_umlauts(_CAMEL_RE.sub(" ", name).lower()))
     desc_tokens = _tokenise(description)
     return set(name_tokens) | set(desc_tokens)
 
@@ -140,29 +197,42 @@ def _select_keyword(
     """Score tools by keyword overlap; return those with score > 0."""
     query_tokens = set(_tokenise(query))
     if not query_tokens:
-        return _all_tool_names(builtin_tools, mcp_tools)
+        # Empty/tokenless input: no tool evidence, so do not expose the
+        # catalogue. The reply/planner path handles the turn.
+        return []
+    expanded_tokens = set(query_tokens)
+    for token in query_tokens:
+        expanded_tokens.update(_QUERY_SYNONYMS.get(token, ()))
 
     scored: List[tuple] = []
 
     for name, tool in builtin_tools.items():
         kw = _build_tool_keywords(name, tool.description)
-        score = len(query_tokens & kw)
+        score = len(expanded_tokens & kw)
         scored.append((name, score))
 
     for name, spec in mcp_tools.items():
         kw = _build_tool_keywords(name, spec.description)
-        score = len(query_tokens & kw)
+        score = len(expanded_tokens & kw)
         scored.append((name, score))
 
-    matched = [name for name, score in scored if score > 0]
-    matched = _ensure_always_included(matched, builtin_tools, mcp_tools)
+    matched = [(name, score) for name, score in scored if score > 0]
+    if not matched:
+        debug_log("Keyword tool selection: no matches; no tools selected", "planning")
+        return []
 
-    if len(matched) <= len(_ALWAYS_INCLUDED):
-        debug_log("Keyword tool selection found no matches, falling back to all tools", "planning")
-        return _all_tool_names(builtin_tools, mcp_tools)
+    # Rank by score and keep a bounded shortlist. Ties are stable by name so
+    # repeated calls do not shuffle the allow-list.
+    matched.sort(key=lambda item: (-item[1], item[0]))
+    selected = [name for name, _score in matched[:_MAX_KEYWORD_TOOLS]]
+    selected = _ensure_always_included(selected, builtin_tools, mcp_tools)
 
-    debug_log(f"Keyword tool selection: {len(matched)}/{len(builtin_tools) + len(mcp_tools)} tools selected", "planning")
-    return matched
+    debug_log(
+        f"Keyword tool selection: {len(selected)}/{len(builtin_tools) + len(mcp_tools)} "
+        f"tools selected (bounded keyword fallback)",
+        "planning",
+    )
+    return selected
 
 
 # ---------------------------------------------------------------------------
@@ -500,23 +570,10 @@ def select_tools(
     """
     if strategy == ToolSelectionStrategy.KEYWORD:
         return _select_keyword(query, builtin_tools, mcp_tools)
-    elif strategy == ToolSelectionStrategy.EMBEDDING:
-        if embedding_backend is None:
-            debug_log("Embedding tool selection: no backend supplied, falling back to all tools", "planning")
-            return _all_tool_names(builtin_tools, mcp_tools)
-        return _select_embedding(
-            query, builtin_tools, mcp_tools,
-            embedding_backend, embed_model, embed_timeout_sec,
-        )
-    elif strategy == ToolSelectionStrategy.LLM:
-        if llm_backend is None:
-            debug_log("LLM tool selection: no backend supplied, falling back to keyword strategy", "planning")
-            return _select_keyword(query, builtin_tools, mcp_tools)
-        return _select_llm(
-            query, builtin_tools, mcp_tools,
-            llm_backend, llm_model, llm_timeout_sec,
-            context_hint=context_hint,
-            transcript_context=transcript_context,
-        )
+    elif strategy in (ToolSelectionStrategy.EMBEDDING, ToolSelectionStrategy.LLM):
+        # Phase 20: no LLM/embedding tool selection. Routing is deterministic
+        # and optional embeddings are for memory search, not tool picks.
+        debug_log("LLM/embedding tool selection disabled; using keyword selection", "planning")
+        return _select_keyword(query, builtin_tools, mcp_tools)
     else:
         return _all_tool_names(builtin_tools, mcp_tools)

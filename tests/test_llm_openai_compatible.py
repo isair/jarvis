@@ -293,6 +293,42 @@ class TestOpenAICompatibleChat:
         assert sent["tools"][0]["function"]["name"] == "x"
 
     @patch("jarvis.llm.http.post")
+    def test_structured_output_400_retries_without_schema(self, mock_post):
+        """A 400 for json_schema falls back to ordinary text, not a fake success."""
+        import requests
+        from jarvis.llm import OpenAICompatibleBackend
+
+        bad = _make_response(
+            status_code=400,
+            raise_http=requests.exceptions.HTTPError(
+                response=MagicMock(status_code=400)
+            ),
+        )
+        good = _make_response(
+            json_data={"choices": [{"message": {"content": "hello from text"}}]}
+        )
+        seen = []
+        responses = [bad, good]
+
+        def fake_post(*args, **kwargs):
+            seen.append(dict(kwargs["json"]))
+            return responses.pop(0)
+
+        mock_post.side_effect = fake_post
+        backend = OpenAICompatibleBackend("http://localhost:1234/v1")
+
+        result = backend.chat(
+            "qwen2.5-coder-0.5b-instruct",
+            [{"role": "user", "content": "reply"}],
+            extra_options={"response_schema": {"type": "object"}},
+        )
+
+        assert result is not None
+        assert result["message"]["content"] == "hello from text"
+        assert "response_format" in seen[0]
+        assert "response_format" not in seen[1]
+
+    @patch("jarvis.llm.http.post")
     def test_raises_tools_not_supported_on_400_with_tools(self, mock_post):
         import requests
         from jarvis.llm import OpenAICompatibleBackend, ToolsNotSupportedError
@@ -701,17 +737,17 @@ class TestOpenAICompatibleWarmUp:
         from jarvis.llm import OpenAICompatibleBackend
 
         mock_get.side_effect = RuntimeError("connection refused")
+        mock_post.side_effect = RuntimeError("connection refused")
         backend = OpenAICompatibleBackend("http://localhost:1234/v1")
 
         assert backend.warm_up("gpt-4o-mini") is False
-        mock_post.assert_not_called()
+        mock_post.assert_called()
 
     @patch("jarvis.llm.http.post")
     @patch("jarvis.llm.http.get")
-    def test_warmup_fails_when_model_list_empty(self, mock_get, mock_post):
-        """An empty list means the server is up but no model is loaded —
-        the first chat call would fail, so warmup must report ``False``
-        without attempting inference."""
+    def test_warmup_does_not_gate_on_empty_model_list(self, mock_get, mock_post):
+        """An empty model list is non-fatal: the chat ping still warms the
+        model (servers may auto-load models without listing them)."""
         from jarvis.llm import OpenAICompatibleBackend
 
         resp = MagicMock()
@@ -721,13 +757,13 @@ class TestOpenAICompatibleWarmUp:
         mock_get.return_value = resp
         backend = OpenAICompatibleBackend("http://localhost:1234/v1")
 
-        assert backend.warm_up("gpt-4o-mini") is False
-        mock_post.assert_not_called()
+        assert backend.warm_up("gpt-4o-mini") is True
+        mock_post.assert_called()
 
     @patch("jarvis.llm.http.post")
     @patch("jarvis.llm.http.get")
-    def test_warmup_fails_on_get_http_error(self, mock_get, mock_post):
-        """GET /models raises — phase 2 not attempted."""
+    def test_warmup_does_not_gate_on_get_http_error(self, mock_get, mock_post):
+        """A GET /models failure is non-fatal; the chat ping still runs."""
         from jarvis.llm import OpenAICompatibleBackend
 
         resp = MagicMock()
@@ -736,8 +772,8 @@ class TestOpenAICompatibleWarmUp:
         mock_get.return_value = resp
         backend = OpenAICompatibleBackend("http://localhost:1234/v1")
 
-        assert backend.warm_up("gpt-4o-mini") is False
-        mock_post.assert_not_called()
+        assert backend.warm_up("gpt-4o-mini") is True
+        mock_post.assert_called()
 
     # ── failure in phase 2 (inference) ────────────────────────────────
 

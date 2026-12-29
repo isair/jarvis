@@ -5,8 +5,25 @@ import stat
 from pathlib import Path
 from typing import Dict, Any, Optional
 from ...debug import debug_log
+from ...safety import RiskLevel
 from ..base import Tool, ToolContext
 from ..types import ToolExecutionResult
+
+
+def _home_path_exists(path_arg: str) -> bool:
+    """Return True when a write target already exists inside the home root."""
+    try:
+        home_root = Path(os.path.expanduser("~")).resolve()
+        if path_arg == "~":
+            resolved = home_root
+        else:
+            expanded = os.path.expanduser(path_arg)
+            resolved = Path(expanded).resolve()
+            if not (resolved == home_root or str(resolved).startswith(str(home_root) + os.sep)):
+                return False
+        return resolved.exists()
+    except Exception:
+        return False
 
 
 class LocalFilesTool(Tool):
@@ -33,6 +50,19 @@ class LocalFilesTool(Tool):
             },
             "required": ["operation", "path"]
         }
+
+    def risk_for(self, args: Optional[Dict[str, Any]]) -> RiskLevel:
+        """Critical for deletes and overwrites; new files and appends are normal."""
+        if not isinstance(args, dict):
+            return RiskLevel.NORMAL
+        operation = str(args.get("operation") or "").strip().lower()
+        if operation == "delete":
+            return RiskLevel.CRITICAL
+        if operation == "write":
+            path = args.get("path")
+            if isinstance(path, str) and _home_path_exists(path):
+                return RiskLevel.CRITICAL
+        return RiskLevel.NORMAL
 
     def run(self, args: Optional[Dict[str, Any]], context: ToolContext) -> ToolExecutionResult:
         """Execute the local files tool."""

@@ -454,42 +454,44 @@ Examples:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ]
-            try:
-                resp = get_llm_backend(self.config.cfg).chat(
-                    self.config.model,
+            def _call_judge(model: str, options: dict):
+                return get_llm_backend(self.config.cfg).chat(
+                    model,
                     messages,
                     timeout_sec=self.config.timeout_sec,
-                    extra_options={
-                        "temperature": 0.0,
-                        # Reasoning models count thinking tokens against
-                        # this cap, so it must cover reasoning + the JSON
-                        # answer. Too tight a cap truncates ``content``
-                        # mid-JSON on complex transcripts and the whole
-                        # judgment is lost (500 cut this exact case off at
-                        # "I said tomorro"). 1500 gives ~4.5x headroom over
-                        # the measured 326-token reasoning+answer baseline
-                        # while ``intent_judge_timeout_sec`` (6s default)
-                        # still bounds slow or runaway generations; the
-                        # model normally stops long before the cap.
-                        "max_tokens": 1500,
-                        "num_ctx": CHAT_CONTEXT_TOKENS,
-                        "keep_alive": _ollama_keep_alive_for_power_mode(
-                            self.config.cfg
-                        ),
-                    },
+                    extra_options=options,
                     thinking=self.config.thinking,
                 )
+
+            primary_options = {
+                "temperature": 0.0,
+                # Reasoning models count thinking tokens against this cap,
+                # so it must cover reasoning + the JSON answer. Too tight a
+                # cap truncates ``content`` mid-JSON on complex transcripts.
+                "max_tokens": 1500,
+                "num_ctx": CHAT_CONTEXT_TOKENS,
+                "keep_alive": _ollama_keep_alive_for_power_mode(
+                    self.config.cfg
+                ),
+            }
+            primary_error = None
+            try:
+                resp = _call_judge(self.config.model, primary_options)
             except Exception as e:
+                primary_error = e
                 self._last_failure_reason = f"request error: {type(e).__name__}"
                 debug_log(f"intent judge: {self._last_failure_reason}", "voice")
-                self._last_error_time = time.time()
-                return None
+                resp = None
 
             if not isinstance(resp, dict):
-                # ``chat()`` returns ``None`` on transient HTTP errors and
-                # timeouts. Don't back off — voice is high-turn and a single
-                # 503 must not kill the next 30s of intent judging.
-                self._last_failure_reason = "no response from backend"
+                # No fallback model: never silently switch to another model.
+                if primary_error is not None:
+                    self._last_failure_reason = (
+                        f"request error: {type(primary_error).__name__}"
+                    )
+                    self._last_error_time = time.time()
+                elif not self._last_failure_reason:
+                    self._last_failure_reason = "no response from backend"
                 debug_log(f"intent judge: {self._last_failure_reason}", "voice")
                 return None
 

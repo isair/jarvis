@@ -27,7 +27,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 import json
+import re
 import time
+import uuid
+
 import requests
 
 from ..debug import debug_log
@@ -35,7 +38,8 @@ from . import http
 from .errors import is_timeout_error
 from .streaming import check_stream_deadline, iter_stream_lines
 from .backend import (
-    CHAT_CONTEXT_TOKENS, LLMBackend, ToolsNotSupportedError, response_is_incomplete,
+    CHAT_CONTEXT_TOKENS, ContextOverflowError, LLMBackend, LLMServerError,
+    ToolsNotSupportedError, response_is_incomplete,
     strip_nonstandard_message_fields,
 )
 
@@ -100,12 +104,150 @@ def _normalise_response(data: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
+def _redact_error_text(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """Remove credentials/URLs from an error message before logging."""
+    if not text:
+        return ""
+    for secret in secrets:
+        if secret and secret in text:
+            text = text.replace(secret, "<redacted>")
+    text = re.sub(r"(?i)authorization\s*[:=]\s*\S+", "authorization: <redacted>", text)
+    text = re.sub(r"https?://\S+", "<url>", text)
+    return text
+
+
+def _log_error_bodies_enabled() -> bool:
+    """Opt-in full sanitized error bodies (privacy-safe by default)."""
+    return os.environ.get("JARVIS_LLM_LOG_ERROR_BODY", "0") == "1"
+
+
+def _response_error_detail(
+    response, secrets: tuple[str, ...] = (), include_message: bool | None = None
+) -> str:
+    """Build a safe status + sanitized server error from an HTTP response.
+
+    The sanitized server message is included by default so the actual 400
+    reason is visible; credentials, URLs and private request content are
+    redacted. Set ``JARVIS_LLM_LOG_ERROR_BODY=1`` for the full sanitized
+    body. Non-JSON bodies are reported by length only, never echoed.
+    """
+    if include_message is None:
+        include_message = True
+    status = getattr(response, "status_code", "?")
+    code = ""
+    message = ""
+    non_json = False
+    body = ""
+    try:
+        body = response.text or ""
+    except Exception:
+        body = ""
+    if isinstance(body, str) and body:
+        try:
+            data = json.loads(body)
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                code = str(err.get("code") or err.get("type") or "")
+                message = str(err.get("message") or "")
+            elif isinstance(err, str):
+                message = err
+        except (json.JSONDecodeError, ValueError):
+            non_json = True
+    if non_json:
+        detail = f"<non-JSON error body, {len(body)} chars>"
+    elif include_message and message:
+        detail = _redact_error_text(message, secrets).strip()
+        if not detail:
+            detail = f"server error ({code})" if code else "server rejected the request"
+    else:
+        detail = f"server error ({code})" if code else "server rejected the request"
+    if len(detail) > 600:
+        detail = detail[:600] + "..."
+    return f"HTTP {status}: {detail}"
+
+
+_CAPABILITY_FLAGS: dict[tuple[str, str], set[str]] = {}
+_STRUCTURED_OUTPUT_UNSUPPORTED = "structured_output"
+_NATIVE_TOOLS_UNSUPPORTED = "native_tools"
+
+# Sampling/format parameters that are safe to send to an OpenAI-compatible
+# server. Ollama-only knobs and unknown keys are dropped so a bad option
+# cannot turn a normal text request into an HTTP 400.
+_OPENAI_SAFE_OPTIONS = frozenset({
+    "temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens",
+    "stop", "presence_penalty", "frequency_penalty", "logit_bias", "seed",
+})
+
+
+def _capability_unsupported(base_url: str, model: str, capability: str) -> bool:
+    return capability in _CAPABILITY_FLAGS.get((base_url.rstrip("/"), model), set())
+
+
+def _mark_capability_unsupported(base_url: str, model: str, capability: str) -> None:
+    _CAPABILITY_FLAGS.setdefault((base_url.rstrip("/"), model), set()).add(capability)
+
+
+def _http_error_detail(exc: Exception, secrets: tuple[str, ...] = ()) -> str:
+    response = getattr(exc, "response", None)
+    if response is None:
+        if _log_error_bodies_enabled():
+            return f"HTTP ?: {_redact_error_text(str(exc), secrets)[:300]}"
+        return f"HTTP ?: {type(exc).__name__}"
+    return _response_error_detail(response, secrets)
+
+
+_RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+def _is_connection_refused(exc: BaseException) -> bool:
+    return "refused" in str(exc).lower()
+
+
+def _describe_connection_error(exc: BaseException) -> str:
+    """Return a short, URL-free reason for a connection failure."""
+    text = str(exc).lower()
+    if "refused" in text:
+        return "connection refused"
+    if "name or service not known" in text or "nodename nor servname" in text:
+        return "host name could not be resolved"
+    if "timed out" in text:
+        return "timed out"
+    return type(exc).__name__
+
+
+def _log_llm_success(endpoint: str, model: str, status: int,
+                     normalised: Dict[str, Any], elapsed_s: float) -> None:
+    """Log a completed chat request without prompt or reply content."""
+    message = normalised.get("message")
+    if not isinstance(message, dict):
+        message = {}
+    content = message.get("content")
+    reasoning = message.get("reasoning_content")
+    finish = None
+    choices = normalised.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        finish = choices[0].get("finish_reason")
+    debug_log(
+        f"LLM reply: endpoint={endpoint} model={model} status={status} "
+        f"finish={finish or '-'} "
+        f"content_chars={len(content) if isinstance(content, str) else 0} "
+        f"reasoning_chars={len(reasoning) if isinstance(reasoning, str) else 0} "
+        f"elapsed_s={elapsed_s:.2f}",
+        "llm",
+    )
+
+
 class OpenAICompatibleBackend(LLMBackend):
     """:class:`LLMBackend` implementation for OpenAI-compatible servers."""
 
     def __init__(self, base_url: str, api_key: Optional[str] = None) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key or None
+        # Set by chat() when a request fails in a way the reply engine should
+        # surface as an LLM outage (as opposed to an empty model completion,
+        # which keeps its existing recovery path). Callers that do not use
+        # the exception path still see None from chat().
+        self.last_error: Optional[LLMServerError] = None
 
     @property
     def base_url(self) -> str:
@@ -129,6 +271,7 @@ class OpenAICompatibleBackend(LLMBackend):
         num_ctx: int = CHAT_CONTEXT_TOKENS,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         # ``num_ctx`` and ``thinking`` have no equivalent in the OpenAI
         # shape; servers that need a fixed context window configure it
@@ -148,16 +291,30 @@ class OpenAICompatibleBackend(LLMBackend):
             payload["temperature"] = temperature
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if not thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         try:
-            with http.post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=timeout_sec,
-            ) as resp:
-                resp.raise_for_status()
-                data = resp.json()
+            for _attempt in range(2):
+                try:
+                    with http.post(
+                        f"{self._base_url}/chat/completions",
+                        json=payload,
+                        headers=self._headers(),
+                        timeout=timeout_sec,
+                    ) as resp:
+                        resp.raise_for_status()
+                        data = resp.json()
+                    break
+                except requests.exceptions.HTTPError as e:
+                    if _attempt == 0 and 'chat_template_kwargs' in payload and e.response is not None and e.response.status_code == 400:
+                        payload.pop('chat_template_kwargs', None)
+                        continue
+                    raise
+            else:
+                return None
 
             normalised = _normalise_response(data) if isinstance(data, dict) else None
             if normalised:
@@ -175,6 +332,13 @@ class OpenAICompatibleBackend(LLMBackend):
                 )
         except requests.exceptions.Timeout:
             debug_log(f"OpenAICompatibleBackend.direct: timeout after {timeout_sec}s", "llm")
+            return None
+        except requests.exceptions.HTTPError as e:
+            print(
+                f"  ❌ LLM HTTP error: "
+                f"{_http_error_detail(e, (self._api_key,))}",
+                flush=True,
+            )
             return None
         except Exception as e:
             # The exception string can embed the full URL (and any query-string
@@ -202,53 +366,62 @@ class OpenAICompatibleBackend(LLMBackend):
             "messages": messages,
             "stream": True,
         }
+        if not thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         deadline = time.monotonic() + timeout_sec
-        try:
-            with http.post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=timeout_sec,
-                stream=True,
-            ) as resp:
-                resp.raise_for_status()
-
-                full_response: List[str] = []
-                for raw in iter_stream_lines(resp, deadline):
-                    if not raw:
-                        continue
-                    line = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else raw
-                    if not line.startswith("data:"):
-                        # SSE comments (``: ping``) and unrelated lines.
-                        continue
-                    payload_str = line[len("data:"):].strip()
-                    if payload_str == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(payload_str)
-                    except json.JSONDecodeError:
-                        continue
-                    choices = chunk.get("choices") if isinstance(chunk, dict) else None
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
-                    if not isinstance(delta, dict):
-                        continue
-                    content = delta.get("content")
-                    if isinstance(content, str) and content:
-                        full_response.append(content)
-                        if on_token:
-                            on_token(content)
-
-                check_stream_deadline(deadline)
-                result = "".join(full_response)
-                return result if result.strip() else None
-        except requests.exceptions.Timeout:
-            debug_log(f"openai_compatible streaming: timeout after {timeout_sec}s", "llm")
-            return None
-        except Exception:
-            return None
+        for _attempt in range(2):
+            try:
+                with http.post(
+                    f"{self._base_url}/chat/completions",
+                    json=payload,
+                    headers=self._headers(),
+                    timeout=timeout_sec,
+                    stream=True,
+                ) as resp:
+                    resp.raise_for_status()
+                    # Process the stream
+                    full_response: List[str] = []
+                    for raw in iter_stream_lines(resp, deadline):
+                        if not raw:
+                            continue
+                        line = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else raw
+                        if not line.startswith("data:"):
+                            continue
+                        payload_str = line[len("data:"):].strip()
+                        if payload_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(payload_str)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk.get("choices") if isinstance(chunk, dict) else None
+                        if not isinstance(choices, list) or not choices:
+                            continue
+                        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                        if not isinstance(delta, dict):
+                            continue
+                        content = delta.get("content")
+                        if isinstance(content, str) and content:
+                            full_response.append(content)
+                            if on_token:
+                                on_token(content)
+                    check_stream_deadline(deadline)
+                    result = "".join(full_response)
+                    return result if result.strip() else None
+            except requests.exceptions.HTTPError as e:
+                if _attempt == 0 and 'chat_template_kwargs' in payload and e.response is not None and e.response.status_code == 400:
+                    payload.pop('chat_template_kwargs', None)
+                    continue
+                print(
+                    f"  ❌ LLM streaming HTTP error: "
+                    f"{_http_error_detail(e, (self._api_key,))}",
+                    flush=True,
+                )
+                return None
+            except Exception:
+                return None
+        return None
 
     @staticmethod
     def _encode_tool_call_arguments(
@@ -298,92 +471,248 @@ class OpenAICompatibleBackend(LLMBackend):
     ) -> Optional[Dict[str, Any]]:
         sanitised = strip_nonstandard_message_fields(messages)
         sanitised = self._encode_tool_call_arguments(sanitised)
+        extra = dict(extra_options) if isinstance(extra_options, dict) else {}
+        # Once a backend has rejected a feature, stop sending it. The flag is
+        # per server/model so one bad request cannot poison other models, and
+        # it prevents a repeated 400 on every turn.
+        if _capability_unsupported(
+            self._base_url, chat_model, _STRUCTURED_OUTPUT_UNSUPPORTED
+        ):
+            extra.pop("response_schema", None)
+            extra.pop("response_format", None)
+        if _capability_unsupported(
+            self._base_url, chat_model, _NATIVE_TOOLS_UNSUPPORTED
+        ):
+            tools = None
+
         payload: Dict[str, Any] = {
             "model": chat_model,
             "messages": sanitised,
             "stream": False,
         }
-        if extra_options and isinstance(extra_options, dict):
+        if extra:
             # ``temperature``, ``max_tokens``, ``top_p`` etc. live at the
             # payload root in the OpenAI shape, not under an ``options``
             # nest. Ollama-only knobs (``keep_alive``, ``num_ctx``,
             # ``num_predict``, ``think``) are silently dropped — they have
             # no equivalent in the OpenAI shape and would 400 against most
             # servers. Sampling fields nested under ``options`` are lifted
-            # to the payload root.
-            for key, value in extra_options.items():
+            # to the payload root. Unknown keys and tool_choice are dropped:
+            # the default tool choice is auto and an unsupported
+            # tool_choice/response_format is a common 400 source.
+            for key, value in extra.items():
                 if key == 'response_schema':
                     if value is not None:
                         payload['response_format'] = {'type': 'json_schema', 'json_schema': {
                             'name': 'jarvis_reply', 'strict': False, 'schema': value,
                         }}
                     continue
-                elif key in {"keep_alive", "num_ctx", "num_predict", "think"}:
+                elif key in {"keep_alive", "num_ctx", "num_predict", "think",
+                             "tool_choice"}:
                     continue
-                if key == "options" and isinstance(value, dict):
+                elif key == "options" and isinstance(value, dict):
                     for inner_key, inner_value in value.items():
-                        if inner_key in {"num_ctx", "num_predict"}:
+                        if inner_key in {"num_ctx", "num_predict", "tool_choice"}:
                             continue
-                        payload[inner_key] = inner_value
-                else:
+                        if inner_key in _OPENAI_SAFE_OPTIONS or inner_key == "response_format":
+                            payload[inner_key] = inner_value
+                elif key in _OPENAI_SAFE_OPTIONS or key == "response_format":
                     payload[key] = value
+                # Any other key (Ollama-only or unknown) is deliberately
+                # omitted rather than forwarded.
         if tools and isinstance(tools, list) and len(tools) > 0:
             payload["tools"] = tools
 
+        # Qwen3 (and other reasoning models) emit long <think> blocks by
+        # default. Disable them unless the caller explicitly requests
+        # thinking: the reasoning tokens dominate latency and often crowd
+        # out the actual answer. Servers that do not understand this field
+        # reject it with 400; the handler below drops it and retries.
+        if not thinking and "chat_template_kwargs" not in payload:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+
         deadline = time.monotonic() + timeout_sec
-        try:
-            for attempt in range(2):
-                remaining = timeout_sec if attempt == 0 else deadline - time.monotonic()
-                if remaining <= 0:
+        self.last_error = None
+        request_id = uuid.uuid4().hex[:8]
+        debug_log(f"LLM-REQ {request_id} started endpoint={self._base_url} model={chat_model} timeout={timeout_sec:g}s", "llm")
+        attempt = 0
+        while attempt < 2:
+            remaining = timeout_sec if attempt == 0 else deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            attempt_started = time.monotonic()
+            try:
+                with http.post(
+                    f"{self._base_url}/chat/completions",
+                    json=payload, headers=self._headers(), timeout=remaining,
+                ) as resp:
+                    resp.raise_for_status()
+                    data = resp.json()
+                if not isinstance(data, dict):
+                    self.last_error = LLMServerError(
+                        "LLM returned a non-object response",
+                        endpoint=self._base_url, model=chat_model,
+                        error_type="invalid_format",
+                    )
+                    debug_log(
+                        f"LLM invalid format: endpoint={self._base_url} "
+                        f"model={chat_model} response_type={type(data).__name__}",
+                        "llm",
+                    )
                     return None
-                try:
-                    with http.post(
-                        f"{self._base_url}/chat/completions",
-                        json=payload, headers=self._headers(), timeout=remaining,
-                    ) as resp:
-                        resp.raise_for_status()
-                        data = resp.json()
-                    if isinstance(data, dict):
-                        return _normalise_response(data)
+                normalised = _normalise_response(data)
+                message = normalised.get("message")
+                has_content = (
+                    isinstance(message, dict)
+                    and isinstance(message.get("content"), str)
+                    and bool(message.get("content", "").strip())
+                )
+                has_tool_calls = (
+                    isinstance(message, dict)
+                    and isinstance(message.get("tool_calls"), list)
+                    and bool(message.get("tool_calls"))
+                )
+                if not has_content and not has_tool_calls:
+                    # Empty/placeholder completions are not a usable answer.
+                    # Return None without last_error so the engine can use its
+                    # existing one-turn recovery instead of claiming the
+                    # connection is down.
+                    debug_log("LLM returned an empty completion", "llm")
                     return None
-                except requests.exceptions.HTTPError as exc:
-                    if attempt == 0 and 'response_format' in payload and exc.response is not None and exc.response.status_code == 400:
-                        payload.pop('response_format')
-                        debug_log('structured output unavailable; requesting validated text within the original deadline', 'llm')
-                        continue
-                    raise
-        except requests.exceptions.Timeout:
-            print(f"  ⏱️ LLM request timed out (configured timeout: {timeout_sec:g}s)", flush=True)
-            return None
-        except requests.exceptions.ConnectionError as exc:
-            if is_timeout_error(exc):
-                debug_log("chat response read timed out (wrapped transport timeout)", "llm")
+                _log_llm_success(
+                    self._base_url, chat_model, 200, normalised,
+                    time.monotonic() - attempt_started,
+                )
+                debug_log(f"LLM-REQ {request_id} completed endpoint={self._base_url} model={chat_model} content={len(normalised.get('message', {}).get('content', '') or '')} reasoning={len(normalised.get('message', {}).get('reasoning_content', '') or '')} elapsed={time.monotonic() - attempt_started:.2f}s", "llm")
+                return normalised
+            except requests.exceptions.HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else None
+                detail = _http_error_detail(exc, (self._api_key,))
+                # Structured output unsupported: retry once without it.
+                if (
+                    attempt == 0
+                    and status == 400
+                    and 'response_format' in payload
+                ):
+                    _mark_capability_unsupported(
+                        self._base_url, chat_model,
+                        _STRUCTURED_OUTPUT_UNSUPPORTED,
+                    )
+                    print(
+                        f"  ⚠️ LLM HTTP 400 (structured output): {detail}",
+                        flush=True,
+                    )
+                    payload.pop('response_format')
+                    debug_log(
+                        'structured output unavailable; requesting validated '
+                        'text within the original deadline',
+                        'llm',
+                    )
+                    attempt += 1
+                    continue
+                if status in (400, 422) and re.search(r"context|token|maximum", detail, re.IGNORECASE):
+                    # Never retry the same oversized payload; let the reply engine
+                    # return a concise German explanation instead.
+                    self.last_error = LLMServerError(
+                        "LLM request exceeded the model context",
+                        endpoint=self._base_url, model=chat_model,
+                        status=status, error_type="context_overflow", detail=detail,
+                    )
+                    print(f"  ⚠️ LLM HTTP 400 (context overflow): {detail}", flush=True)
+                    raise ContextOverflowError(detail) from exc
+                if status == 400 and tools:
+                    self.last_error = LLMServerError(
+                        "Model rejected native tool calls",
+                        endpoint=self._base_url, model=chat_model,
+                        status=status, error_type="tools_unsupported", detail=detail,
+                    )
+                    _mark_capability_unsupported(
+                        self._base_url, chat_model, _NATIVE_TOOLS_UNSUPPORTED
+                    )
+                    print(f"  ⚠️ LLM HTTP 400 (native tools): {detail}", flush=True)
+                    raise ToolsNotSupportedError(
+                        f"Model {chat_model!r} returned HTTP 400 — native tools API "
+                        f"not supported ({detail})"
+                    ) from exc
+                if attempt == 0 and status in _RETRYABLE_HTTP_STATUS:
+                    self.last_error = LLMServerError(
+                        f"LLM server temporarily unavailable (HTTP {status})",
+                        endpoint=self._base_url, model=chat_model,
+                        status=status, error_type=f"http_{status}",
+                        detail=detail, retryable=True,
+                    )
+                    print(f"  ⏳ LLM HTTP {status} (transient); retrying once", flush=True)
+                    attempt += 1
+                    time.sleep(0.4)
+                    continue
+                self.last_error = LLMServerError(
+                    f"LLM request failed (HTTP {status})",
+                    endpoint=self._base_url, model=chat_model,
+                    status=status, error_type=f"http_{status}", detail=detail,
+                )
+                print(f"  ❌ LLM HTTP error: {detail}", flush=True)
+                return None
+            except requests.exceptions.Timeout:
+                self.last_error = LLMServerError(
+                    "LLM request timed out",
+                    endpoint=self._base_url, model=chat_model,
+                    error_type="timeout", detail=f"timeout after {timeout_sec:g}s",
+                )
                 print(f"  ⏱️ LLM request timed out (configured timeout: {timeout_sec:g}s)", flush=True)
                 return None
-            # ConnectionError messages embed the configured URL via the
-            # underlying urllib3 exception, which can leak account-bearing
-            # query strings to stdout. Print only the failure mode and
-            # bubble the exception so callers (e.g. the intent judge) can
-            # distinguish "server unreachable" from a transient HTTP error.
-            print("  ❌ LLM connection error", flush=True)
-            raise
-        except requests.exceptions.HTTPError as e:
-            if e.response is not None and e.response.status_code == 400 and tools:
-                raise ToolsNotSupportedError(
-                    f"Model {chat_model!r} returned HTTP 400 — native tools API not supported"
+            except requests.exceptions.ConnectionError as exc:
+                if is_timeout_error(exc):
+                    self.last_error = LLMServerError(
+                        "LLM response read timed out",
+                        endpoint=self._base_url, model=chat_model,
+                        error_type="timeout", detail="read timeout",
+                    )
+                    print(f"  ⏱️ LLM request timed out (configured timeout: {timeout_sec:g}s)", flush=True)
+                    return None
+                if attempt == 0 and not _is_connection_refused(exc):
+                    self.last_error = LLMServerError(
+                        "LLM connection failed transiently",
+                        endpoint=self._base_url, model=chat_model,
+                        error_type="connection_error",
+                        detail="transient connection failure", retryable=True,
+                    )
+                    print("  ⏳ LLM connection lost; retrying once", flush=True)
+                    attempt += 1
+                    time.sleep(0.4)
+                    continue
+                self.last_error = LLMServerError(
+                    "LLM connection failed",
+                    endpoint=self._base_url, model=chat_model,
+                    error_type=("connection_refused" if _is_connection_refused(exc)
+                                else "connection_error"),
+                    detail=_describe_connection_error(exc),
                 )
-            # ``str(e)`` includes "for url: <full URL>" — keep the status code
-            # for diagnosis and drop the URL.
-            status = e.response.status_code if e.response is not None else "?"
-            print(f"  ❌ LLM HTTP error (status {status})", flush=True)
-            return None
-        except Exception as e:
-            # Generic exception messages can carry whatever the caller embedded
-            # (URLs, tokens). Print only the exception class so the user knows
-            # *something* failed without leaking what.
-            print(f"  ❌ LLM error ({type(e).__name__})", flush=True)
-            return None
+                debug_log(f"LLM-REQ {request_id} failed endpoint={self._base_url} model={chat_model} error=connection", "llm")
+                # ConnectionError messages embed the configured URL via the
+                # underlying urllib3 exception, which can leak account-bearing
+                # query strings to stdout. Print only the failure mode and
+                # keep the full exception in the debug log.
+                print("  ❌ LLM connection error", flush=True)
+                debug_log(
+                    f"LLM connection error: endpoint={self._base_url} "
+                    f"model={chat_model} exc={type(exc).__name__}: {exc}",
+                    "llm",
+                )
+                return None
+            except Exception as exc:
+                self.last_error = LLMServerError(
+                    "LLM request failed",
+                    endpoint=self._base_url, model=chat_model,
+                    error_type=type(exc).__name__,
+                )
+                # Generic exception messages can carry whatever the caller
+                # embedded (URLs, tokens). Print only the exception class so
+                # the user knows *something* failed without leaking what.
+                print(f"  ❌ LLM error ({type(exc).__name__})", flush=True)
+                return None
 
+        if self.last_error is not None:
+            return None
         return None
 
     # ── embeddings & discovery ────────────────────────────────────────
@@ -462,29 +791,63 @@ class OpenAICompatibleBackend(LLMBackend):
         if not self._base_url or not model:
             return False
 
-        # Phase 1: reachability probe (fast).
+        # Non-fatal model listing for diagnostics. Do not gate the warmup on
+        # it: servers may auto-load models without listing them, and a GET
+        # failure must not mask a working chat ping (the reported warmup
+        # false-negatives). The chat probes below are authoritative.
         list_to = min(max(timeout_sec * 0.25, 1.0), 5.0)
-        if not self.list_models(timeout_sec=list_to):
-            return False
-
-        # Phase 2: minimal inference to force model loading.
-        remaining = max(0.1, timeout_sec - list_to)
-        payload = {
-            "model": model,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 1,
-            "stream": False,
-        }
         try:
-            with http.post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=remaining,
-            ) as resp:
-                return resp.ok
-        except Exception:
-            return False
+            listed = self.list_models(timeout_sec=list_to)
+        except Exception as exc:
+            listed = []
+            debug_log(
+                f"warm_up model listing failed (non-fatal): {type(exc).__name__}",
+                "llm",
+            )
+        if not listed:
+            debug_log(
+                "warm_up: model list empty/unavailable; attempting chat ping anyway",
+                "llm",
+            )
+
+        # Minimal inference to force model loading. Try the max_tokens=1
+        # probe, then retry without max_tokens; log a sanitized reason on
+        # failure so startup diagnostics are actionable.
+        first_remaining = max(0.1, timeout_sec - list_to)
+        chat_deadline = time.monotonic() + first_remaining
+        last_detail = ""
+        for index, use_max_tokens in enumerate((True, False)):
+            # Use the nominal split for the first probe so callers/tests see
+            # the documented timeout split; the retry gets whatever remains.
+            remaining = (first_remaining if index == 0
+                         else max(0.1, chat_deadline - time.monotonic()))
+            if remaining <= 0:
+                break
+            payload = {
+                "model": model,
+                "messages": [{"role": "user", "content": "ping"}],
+                "stream": False,
+            }
+            if use_max_tokens:
+                payload["max_tokens"] = 1
+            try:
+                with http.post(
+                    f"{self._base_url}/chat/completions",
+                    json=payload,
+                    headers=self._headers(),
+                    timeout=remaining,
+                ) as resp:
+                    if resp.ok:
+                        return True
+                    last_detail = _response_error_detail(
+                        resp, (self._api_key,)
+                    )
+            except requests.exceptions.Timeout:
+                last_detail = f"timeout after {remaining:g}s"
+            except Exception as exc:
+                last_detail = type(exc).__name__
+        debug_log(f"warm_up failed for {model}: {last_detail}", "llm")
+        return False
 
     def check_capabilities(
         self,

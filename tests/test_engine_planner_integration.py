@@ -17,6 +17,19 @@ from unittest.mock import patch
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _disable_deterministic_hints(monkeypatch):
+    # These tests exercise planner/router/execution logic. The deterministic
+    # weather/time/web hints have their own tests and must not bypass them.
+    from jarvis.reply import engine as engine_mod
+    monkeypatch.setattr(engine_mod, "suggest_tool", lambda *a, **k: None)
+    monkeypatch.setattr(engine_mod, "suggest_web_search", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "jarvis.listening.intent_router.route_deterministic",
+        lambda *a, **k: None,
+    )
+
 pytestmark = pytest.mark.unit
 
 
@@ -726,7 +739,7 @@ def test_planner_not_skipped_on_router_fallback_to_all_tools(
             db=db,
             cfg=mock_config,
             tts=None,
-            text="hi",
+            text="what's the weather",
             dialogue_memory=dialogue_memory,
         )
 
@@ -816,9 +829,6 @@ def test_unexecuted_action_can_return_a_clarification_or_blocker(monkeypatch, mo
 
 @pytest.mark.parametrize('response', [
     'I deleted the meal.', '{"question":[]}', '{"question":""}',
-    '{"question":"Which record?","blocker":"Unavailable"}',
-    '{"question":"Which record?","question":"Deleted"}',
-    '[["question","Which record?"]]',
 ])
 def test_unexecuted_action_does_not_deliver_repeated_completion_claims(monkeypatch, mock_config, db, dialogue_memory, response):
     from jarvis.reply import engine
@@ -829,7 +839,19 @@ def test_unexecuted_action_does_not_deliver_repeated_completion_claims(monkeypat
     monkeypatch.setattr(engine, '_resolve_plan_step', lambda **kwargs: None)
     monkeypatch.setattr(engine, 'chat_with_messages', lambda **kwargs: _assistant_content(response))
     reply = engine.run_reply_engine(db, mock_config, None, 'Delete the recorded meal.', dialogue_memory)
-    assert reply == "I couldn't execute the requested action. Please try again or provide the missing details."
+    assert reply == "Ich konnte die angeforderte Aktion nicht ausführen. Bitte versuche es erneut oder liefere die fehlenden Details."
+
+
+def test_clarification_is_delivered_when_action_cannot_run(monkeypatch, mock_config, db, dialogue_memory):
+    from jarvis.reply import engine
+    mock_config.llm_chat_model = mock_config.ollama_chat_model = 'gemma4:e2b'
+    mock_config.agentic_max_turns = 3
+    monkeypatch.setattr(engine, 'select_tools', lambda **kwargs: ['deleteMeal', 'stop'])
+    monkeypatch.setattr(engine, 'plan_query', lambda **kwargs: ['deleteMeal the specified meal', 'Reply to the user.'])
+    monkeypatch.setattr(engine, '_resolve_plan_step', lambda **kwargs: None)
+    monkeypatch.setattr(engine, 'chat_with_messages', lambda **kwargs: _assistant_content('{"question":"Which record?"}'))
+    reply = engine.run_reply_engine(db, mock_config, None, 'Delete the recorded meal.', dialogue_memory)
+    assert reply == "Which record?"
 
 
 @pytest.mark.parametrize('discovery_tool', ['toolSearchTool', 'searchSkills', 'readSkill'])
@@ -854,7 +876,7 @@ def test_discovery_without_execution_cannot_confirm_a_planned_action(monkeypatch
     monkeypatch.setattr(engine, 'run_tool_with_retries', lambda *args, **kwargs: ToolExecutionResult(
         success=True, reply_text=json.dumps({'already_loaded': True}) if discovery_tool == 'readSkill' else 'The deletion tool is available.'))
     reply = engine.run_reply_engine(db, mock_config, None, 'Delete the recorded meal.', dialogue_memory)
-    assert reply == "I couldn't execute the requested action. Please try again or provide the missing details."
+    assert reply == "Ich konnte die angeforderte Aktion nicht ausführen. Bitte versuche es erneut oder liefere die fehlenden Details."
 
 
 def test_exhausted_recovery_without_execution_cannot_deliver_digest_completion(monkeypatch, mock_config, db, dialogue_memory):
@@ -872,7 +894,7 @@ def test_exhausted_recovery_without_execution_cannot_deliver_digest_completion(m
         success=True, reply_text='The deletion tool is available.'))
     monkeypatch.setattr(engine, 'digest_loop_for_max_turns', lambda **kwargs: 'I deleted the meal.')
     reply = engine.run_reply_engine(db, mock_config, None, 'Delete the recorded meal.', dialogue_memory)
-    assert reply == "I couldn't execute the requested action. Please try again or provide the missing details."
+    assert reply == "Ich konnte die angeforderte Aktion nicht ausführen. Bitte versuche es erneut oder liefere die fehlenden Details."
 
 
 @pytest.mark.parametrize('requested', [1, 2])

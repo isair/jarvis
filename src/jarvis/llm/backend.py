@@ -77,6 +77,10 @@ def response_is_incomplete(data: Dict[str, Any]) -> bool:
     )
 
 
+class ContextOverflowError(Exception):
+    """The server rejected a request because it exceeds the model context."""
+
+
 class ToolsNotSupportedError(Exception):
     """Raised when a backend rejects the ``tools`` parameter.
 
@@ -87,6 +91,27 @@ class ToolsNotSupportedError(Exception):
     """
 
     pass
+
+
+class LLMServerError(Exception):
+    """A transport/HTTP/protocol failure while talking to an LLM server.
+
+    The reply engine turns this into a single clear German message instead
+    of a fabricated answer or a fake transcription error. ``status`` and
+    ``error_type`` are for logs/tests; ``detail`` is sanitized and never
+    contains credentials or private prompt content.
+    """
+
+    def __init__(self, message: str, *, endpoint: str = "", model: str = "",
+                 status: Optional[int] = None, error_type: str = "request_failed",
+                 detail: str = "", retryable: bool = False) -> None:
+        super().__init__(message)
+        self.endpoint = endpoint
+        self.model = model
+        self.status = status
+        self.error_type = error_type
+        self.detail = detail
+        self.retryable = retryable
 
 
 class LLMBackend(ABC):

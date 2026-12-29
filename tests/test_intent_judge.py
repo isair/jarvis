@@ -492,6 +492,7 @@ class TestResponseParserRobustness:
         mock_cfg = MagicMock()
         mock_cfg.intent_judge_enabled = True
         mock_cfg.fast_model = "gemma4:e2b"
+        mock_cfg.llm_chat_model = "gemma4:e2b"
         mock_cfg.ollama_base_url = "http://localhost:11434"
         mock_cfg.intent_judge_timeout_sec = 3.0
         mock_cfg.wake_word = "jarvis"

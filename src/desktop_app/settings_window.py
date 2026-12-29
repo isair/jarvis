@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -20,7 +22,8 @@ from PyQt6.QtWidgets import (
     QMessageBox, QSizePolicy, QListWidget, QListWidgetItem,
     QStackedWidget, QSplitter, QInputDialog, QFrame,
 )
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtCore import Qt, QSize, QTimer
+from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QFont
 
 from jarvis.config import (
@@ -30,7 +33,11 @@ from jarvis.config import (
 )
 from jarvis.debug import debug_log
 from jarvis.utils.audio_diagnostics import input_device_label
-from desktop_app.themes import apply_theme
+from desktop_app.themes import apply_theme, ThemeManager
+try:
+    from desktop_app.ai_core_widget import CORE_THEME_CHOICES
+except Exception:
+    CORE_THEME_CHOICES = [("classic_amber", "Classic Amber")]
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
 from desktop_app.whisper_models import settings_model_choices
 
@@ -64,12 +71,15 @@ CATEGORIES = [
     ("chatterbox", "🎭 Chatterbox TTS"),
     ("voice_input", "🎤 Voice Input"),
     ("wake", "👂 Wake Word"),
+    ("voice_control", "🎙️ Voice Control"),
     ("whisper", "🗣️ Speech Recognition"),
+    ("stt", "🎙️ Speech-to-Text Engine"),
     ("vad", "📊 Voice Activity Detection"),
     ("timing", "⏱️ Timing & Windows"),
     ("memory", "🧠 Memory & Dialogue"),
     ("location", "📍 Location"),
     ("features", "✨ Features"),
+    ("ui", "🎨 Appearance"),
     ("mcps", "🔌 MCP Servers"),
     ("advanced", "🔧 Advanced"),
 ]
@@ -115,77 +125,76 @@ def _build_field_metadata() -> List[FieldMeta]:
                                 category=cat, field_type=ftype, **kw))
 
     # --- LLM & AI Models ---
+    # LM Studio is the only chat provider and qwen3-0.6b is
+    # the only chat model. Intent/tool routing is deterministic; there is no
+    # fast or judge model to configure.
     model_choices = [(mid, info["name"]) for mid, info in SUPPORTED_CHAT_MODELS.items()]
-    f("ollama_chat_model", "Chat Model", "Primary LLM for conversations",
+    f("llm_chat_model", "Chat Model", "The single LM Studio chat model",
       "llm", "choice", choices=model_choices)
-    f("ollama_embed_model", "Embedding Model", "Model for text embeddings",
-      "llm", "str")
-    f("ollama_base_url", "Ollama URL", "Ollama server base URL",
+    f("llm_base_url", "LM Studio URL",
+      "LM Studio OpenAI-compatible server (default http://127.0.0.1:1234/v1)",
       "llm", "str")
     f("llm_chat_timeout_sec", "Chat Timeout", "Max seconds for chat responses",
       "llm", "float", min_val=10, max_val=600, step=10, suffix="s")
     f("llm_tools_timeout_sec", "Tools Timeout", "Max seconds for tool calls",
       "llm", "float", min_val=10, max_val=600, step=10, suffix="s")
-    f("llm_embedding_timeout_sec", "Embedding Timeout", "Max seconds for embeddings",
+    f("llm_embedding_timeout_sec", "Embedding Timeout",
+      "Max seconds for optional embedding requests (embeddings are off by default)",
       "llm", "float", min_val=5, max_val=300, step=5, suffix="s")
-    f("fast_model", "Fast Model",
-      "Small, quick model for real-time work: voice intent, tool routing, "
-      "quick classifications. Automatic picks the right default for your provider",
-      "llm", "choice", choices=[("", "Automatic (recommended)")] + model_choices)
-    f("intent_judge_timeout_sec", "Intent Judge Timeout",
-      "Max seconds for intent judgement",
-      "llm", "float", min_val=1, max_val=30, step=0.5, suffix="s")
+    f("embeddings_enabled", "Embeddings (optional)",
+      "Enable semantic memory/document embeddings. Disabled by default; "
+      "memory search falls back to full-text search.",
+      "llm", "bool")
     f("llm_thinking_enabled", "Chat Thinking Mode",
       "Let the chat model think/reason before answering (slower but may improve quality)",
       "llm", "bool")
-    f("intent_judge_thinking_enabled", "Intent Judge Thinking Mode",
-      "Let the intent judge think before classifying (adds latency to wake detection)",
-      "llm", "bool")
 
     # --- LLM Provider ---
-    # Selects which local runtime serves the LLM. The connection and model
-    # fields below are nullable: leaving them empty falls back to the Ollama
-    # settings on the "LLM & AI Models" page, so a default (Ollama) install
-    # never needs to touch this page.
-    f("llm_provider", "Provider", "Which local runtime serves the LLM",
+    # LM Studio is the only chat runtime. The model/URL fields live on the
+    # LLM & AI Models page so there is a single source of truth.
+    f("llm_provider", "Provider", "Local LLM runtime (LM Studio)",
       "llm_provider", "choice",
-      choices=[("ollama", "Ollama (local)"),
-               ("openai_compatible", "OpenAI-compatible server")])
-    f("llm_base_url", "Base URL",
-      "Provider API base URL (e.g. http://localhost:1234/v1 for LM Studio). "
-      "Leave empty to use the Ollama URL.",
-      "llm_provider", "str", nullable=True)
+      choices=[("openai_compatible", "LM Studio (OpenAI-compatible)")])
     f("llm_api_key", "API Key",
-      "Bearer token for the provider, if it requires one. Leave empty for none.",
+      "Bearer token for LM Studio, if it requires one. Leave empty for none.",
       "llm_provider", "password", nullable=True)
-    f("llm_chat_model", "Chat Model",
-      "Model name the provider exposes. Leave empty to use the Ollama chat model.",
-      "llm_provider", "str", nullable=True)
     f("embedding_provider", "Embedding Provider",
-      "Runtime for embeddings. Leave on 'Same as chat provider' unless your "
-      "chat runtime has no embeddings endpoint (then route them to Ollama).",
+      "Runtime for optional embeddings. Leave on 'Same as chat provider' "
+      "unless your runtime has no embeddings endpoint.",
       "llm_provider", "choice",
       choices=[("", "Same as chat provider"),
-               ("ollama", "Ollama (local)"),
                ("openai_compatible", "OpenAI-compatible server")])
     f("embedding_base_url", "Embedding Base URL",
-      "Override base URL for embeddings. Leave empty to inherit from the "
-      "chat provider (or the Ollama URL).",
+      "Override base URL for optional embeddings. Leave empty to inherit "
+      "from LM Studio.",
       "llm_provider", "str", nullable=True)
     f("embedding_api_key", "Embedding API Key",
-      "Override bearer token for embeddings. Leave empty to inherit the chat key.",
+      "Override bearer token for optional embeddings. Leave empty to inherit "
+      "the LM Studio key.",
       "llm_provider", "password", nullable=True)
     f("embedding_model", "Embedding Model",
-      "Embedding model name. Leave empty to use the Ollama embedding model.",
+      "Optional embedding model name. Empty means embeddings are disabled.",
       "llm_provider", "str", nullable=True)
 
     # --- Text-to-Speech ---
     f("tts_enabled", "Enable TTS", "Enable text-to-speech output",
       "tts", "bool")
     f("tts_engine", "TTS Engine", "Speech synthesis engine",
-      "tts", "choice", choices=[("piper", "Piper (Neural)"), ("chatterbox", "Chatterbox (Voice Cloning)")])
+      "tts", "choice",
+      choices=[("home_assistant", "Home Assistant Pico (default)"),
+               ("piper", "Piper (Neural, local)"),
+               ("chatterbox", "Chatterbox (Voice Cloning, local)")])
     f("tts_rate", "Speech Rate", "Words per minute (200 = normal)",
       "tts", "int", min_val=80, max_val=400, step=10, suffix="WPM", nullable=True)
+    f("tts_home_assistant_url", "Home Assistant URL",
+      "Home Assistant base URL for Pico TTS synthesis",
+      "tts", "str")
+    f("tts_home_assistant_entity_id", "Pico TTS Entity",
+      "Home Assistant TTS entity/engine ID",
+      "tts", "str")
+    f("tts_home_assistant_token_file", "Home Assistant Token File",
+      "File containing the HA bearer token",
+      "tts", "str", nullable=True)
 
     # --- Piper TTS ---
     f("tts_piper_length_scale", "Speed Scale",
@@ -265,6 +274,94 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("whisper_no_speech_threshold", "No-Speech Threshold",
       "Reject segments where no_speech_prob is at or above this value (filters hallucinations during silence)",
       "whisper", "float", min_val=0.0, max_val=1.0, step=0.05)
+
+    # --- Speech-to-Text Engine ---
+    f("stt_engine", "STT Engine",
+      "Primary speech recognition engine",
+      "stt", "choice",
+      choices=[("vosk", "Home Assistant Vosk (Wyoming)"),
+               ("whisper", "Whisper (local)"),
+               ("auto", "Auto (Vosk)")])
+    f("vosk_wyoming_host", "Vosk Wyoming Host",
+      "Home Assistant / Wyoming Vosk host",
+      "stt", "str")
+    f("vosk_wyoming_port", "Vosk Wyoming Port",
+      "Wyoming protocol port",
+      "stt", "int", min_val=1, max_val=65535)
+    f("vosk_ha_url", "Home Assistant URL",
+      "Home Assistant base URL for STT REST fallback",
+      "stt", "str")
+    f("vosk_ha_entity", "HA STT Entity",
+      "Home Assistant STT entity id (e.g. stt.vosk)",
+      "stt", "str")
+    f("vosk_language", "Vosk Language",
+      "Recognition language for Vosk",
+      "stt", "str")
+    f("vosk_timeout_sec", "Vosk Timeout",
+      "Seconds to wait for a Vosk transcript",
+      "stt", "float", min_val=1, max_val=60, step=1, suffix="s")
+
+    # --- Voice Control (metadata kept for category completeness; the custom
+    # page below renders the interactive controls) ---
+    f("voice_control_mode", "Voice Control Mode",
+      "Choose between Wake Word and Push-to-Talk",
+      "voice_control", "choice",
+      choices=[("wake_word", "Wake Word"), ("push_to_talk", "Push-to-Talk")])
+    f("push_to_talk_key", "Push-to-Talk Key",
+      "Configured push-to-talk key name",
+      "voice_control", "str")
+    f("push_to_talk_enabled", "Push-to-Talk Enabled",
+      "Enable push-to-talk mode",
+      "voice_control", "bool")
+    f("push_to_talk_global_capture", "Global Push-to-Talk",
+      "Use a system-wide hotkey when supported (Wayland may fall back to focused capture)",
+      "voice_control", "bool")
+    f("push_to_talk_mode", "Global PTT Mode",
+      "Hold-to-Talk (X11) or single-key Toggle (Wayland)",
+      "voice_control", "choice",
+      choices=[("auto", "Auto (Hold where supported, else Toggle)"),
+               ("hold", "Hold-to-Talk"),
+               ("toggle", "Single-Key Toggle")])
+
+    # --- Appearance / Theme ---
+    f("ui_theme", "Theme", "Application color theme",
+      "ui", "choice",
+      choices=[("dark_amber", "Dark Amber"), ("dark_graphite", "Dark Graphite"),
+               ("dark_blue", "Dark Blue"), ("light", "Light")])
+    f("ui_accent_color", "Accent Color", "Hex accent color (e.g. #f59e0b)",
+      "ui", "str")
+    f("ui_core_theme", "Energy Core", "Selectable Jarvis energy core theme",
+      "ui", "choice",
+      choices=list(CORE_THEME_CHOICES))
+    f("jarvis_display_mode", "Jarvis Display Mode",
+      "How the reactor HUD is shown during a turn",
+      "ui", "choice",
+      choices=[("always_large", "Always Large Jarvis"),
+               ("small_while_thinking", "Small Only While Thinking"),
+               ("always_small", "Always Small Jarvis")])
+    for _alias in ("display_mode", "hud_display_mode"):
+        f(_alias, "Jarvis Display Mode",
+          "How the reactor HUD is shown during a turn",
+          "ui", "choice",
+          choices=[("always_large", "Always Large Jarvis"),
+                   ("small_while_thinking", "Small Only While Thinking"),
+                   ("always_small", "Always Small Jarvis")])
+    f("small_jarvis_position", "Small Jarvis Position",
+      "Corner used for the small reactor",
+      "ui", "choice",
+      choices=[("bottom_left", "Bottom Left"),
+               ("bottom_right", "Bottom Right")])
+    for _alias in ("small_position", "small_jarvis_corner"):
+        f(_alias, "Small Jarvis Position",
+          "Corner used for the small reactor",
+          "ui", "choice",
+          choices=[("bottom_left", "Bottom Left"),
+                   ("bottom_right", "Bottom Right")])
+    for _alias in ("core_theme", "ai_core_theme", "core_style", "energy_core", "reactor_theme", "ai_core_style",
+                   "ui_core", "ui_core_style", "ui_energy_core", "core", "style"):
+        f(_alias, "Energy Core", "Selectable Jarvis energy core theme",
+          "ui", "choice",
+          choices=list(CORE_THEME_CHOICES))
 
     # --- VAD ---
     f("vad_enabled", "Enable VAD",
@@ -387,6 +484,17 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Correction rules for dictation. Use 'wrong -> right' format (e.g. 'Jarvice -> Jarvis')",
       "features", "list")
 
+    # --- Home Assistant ---
+    f("home_assistant_url", "Home Assistant URL",
+      "Base URL for local tool actions such as light control",
+      "advanced", "str")
+    f("home_assistant_light_entity", "Default Light Entity",
+      "Entity ID used when a voice command does not name a light",
+      "advanced", "str")
+    f("home_assistant_token_file", "Home Assistant Token File",
+      "File containing the HA bearer token for local tool actions",
+      "advanced", "str", nullable=True)
+
     # --- Advanced ---
     f("echo_energy_threshold", "Echo Energy Threshold",
       "Threshold for echo detection",
@@ -394,6 +502,32 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("echo_tolerance", "Echo Tolerance",
       "Time tolerance for echo detection",
       "advanced", "float", min_val=0.0, max_val=2.0, step=0.05, suffix="s")
+
+    # --- OpenRGB Peripheral Lighting ---
+    f("rgb_enabled", "OpenRGB Integration",
+      "Drive keyboard/mouse RGB lighting with Jarvis core color and effects",
+      "features", "bool")
+    f("rgb_host", "OpenRGB Host",
+      "OpenRGB SDK server host (default 127.0.0.1)",
+      "features", "str")
+    f("rgb_port", "OpenRGB Port",
+      "OpenRGB SDK port (default 6742)",
+      "features", "int", min_val=1, max_val=65535, step=1)
+    f("rgb_brightness", "Global Brightness",
+      "Global LED brightness 0-100",
+      "features", "int", min_val=0, max_val=100, step=1)
+    f("rgb_animation_speed", "Animation Speed",
+      "Animation speed multiplier (0.5 slow - 2.0 fast)",
+      "features", "float", min_val=0.1, max_val=3.0, step=0.1)
+    f("rgb_audio_reaction", "Audio Reaction",
+      "Make LEDs react to TTS audio amplitude during SPEAKING",
+      "features", "bool")
+    f("rgb_test_mode", "Test Mode",
+      "Run a 2-second test effect when enabled",
+      "features", "bool")
+    f("rgb_status", "OpenRGB Status",
+      "Live connection, device and error status",
+      "features", "status")
 
     return fields
 
@@ -432,18 +566,22 @@ def get_input_devices() -> List[tuple[str, str]]:
 class SettingsWindow(QDialog):
     """Auto-generated settings UI driven by config field metadata."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, rgb_actions: Optional[dict] = None,
+             ptt_controller=None):
         super().__init__(parent)
         self.setWindowTitle("⚙️ Jarvis Settings")
         self.setMinimumSize(780, 560)
         self.resize(840, 620)
         self._widgets: Dict[str, Any] = {}  # key -> widget
+        self._rgb_actions = rgb_actions or {}  # key -> widget
+        self._ptt_controller = ptt_controller
         self._config_path = get_config_path()
         self._current_config = _load_json(self._config_path)
         self._defaults = get_default_config()
         self._merged = {**self._defaults, **self._current_config}
 
-        apply_theme(self)
+        apply_theme(self, self._merged.get("ui_theme", "dark_amber"),
+                    self._merged.get("ui_accent_color"))
         self._build_ui()
 
     # -- UI construction ----------------------------------------------------
@@ -484,6 +622,8 @@ class SettingsWindow(QDialog):
         for cat_key, cat_label in CATEGORIES:
             if cat_key == "mcps":
                 page = self._build_mcp_page()
+            elif cat_key == "voice_control":
+                page = self._build_voice_control_page()
             else:
                 cat_fields = fields_by_cat.get(cat_key, [])
                 if not cat_fields:
@@ -619,6 +759,49 @@ class SettingsWindow(QDialog):
             w.setToolTip(fm.description)
             return w
 
+        if fm.field_type == "status":
+            container = QWidget()
+            layout = QVBoxLayout(container)
+            layout.setContentsMargins(0, 0, 0, 0)
+            label = QLabel("Loading status …")
+            label.setWordWrap(True)
+            layout.addWidget(label)
+
+            actions = self._rgb_actions or {}
+            if actions.get("test_color") or actions.get("reconnect"):
+                row = QHBoxLayout()
+                if actions.get("test_color"):
+                    combo = QComboBox()
+                    for text, hex_color in (
+                        ("Orange", "#ffa500"),
+                        ("Rot", "#ff0000"),
+                        ("Cyan", "#00ffff"),
+                        ("Blau", "#0000ff"),
+                    ):
+                        combo.addItem(text, hex_color)
+                    btn = QPushButton("Test Color")
+                    btn.clicked.connect(
+                        lambda: actions["test_color"](combo.currentData())
+                    )
+                    row.addWidget(combo)
+                    row.addWidget(btn)
+                if actions.get("reconnect"):
+                    btn = QPushButton("Reconnect")
+                    btn.clicked.connect(actions["reconnect"])
+                    row.addWidget(btn)
+                layout.addLayout(row)
+
+            def _refresh_status() -> None:
+                from jarvis.rgb.status import format_status, read_status
+
+                label.setText(format_status(read_status()))
+
+            timer = QTimer(container)
+            timer.timeout.connect(_refresh_status)
+            timer.start(2000)
+            _refresh_status()
+            return container
+
         # Default: string field
         w = QLineEdit()
         w.setText(str(current) if current not in (None, "") else "")
@@ -727,6 +910,356 @@ class SettingsWindow(QDialog):
         # Store the list widget for value extraction
         container._list_widget = list_w  # type: ignore[attr-defined]
         return container
+
+    # -- Voice control page --------------------------------------------------
+
+    def _build_voice_control_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        container = QWidget()
+        form = QFormLayout(container)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setSpacing(12)
+
+        self._voice_widgets: Dict[str, Any] = {}
+
+        mode_combo = QComboBox()
+        mode_combo.addItem("Wake Word", "wake_word")
+        mode_combo.addItem("Push-to-Talk", "push_to_talk")
+        mode_combo.setCurrentIndex(0 if self._merged.get("voice_control_mode", "wake_word") == "wake_word" else 1)
+        mode_combo.setToolTip("Wake Word keeps listening for the wake phrase. Push-to-Talk records only while a key is held.")
+        self._voice_widgets["mode"] = mode_combo
+        form.addRow("Speech Mode", mode_combo)
+
+        key_label = QLabel("—")
+        key_label.setStyleSheet("font-weight: 600;")
+        self._voice_widgets["key_label"] = key_label
+        form.addRow("Push-to-Talk Key", key_label)
+
+        key_btn = QPushButton("Set Push-to-Talk Key")
+        key_btn.clicked.connect(self._capture_push_to_talk_key)
+        self._voice_widgets["key_button"] = key_btn
+        form.addRow("Key Binding", key_btn)
+
+        reset_key_btn = QPushButton("Reset Key")
+        reset_key_btn.clicked.connect(self._reset_push_to_talk_key)
+        self._voice_widgets["reset_key_button"] = reset_key_btn
+        form.addRow("", reset_key_btn)
+
+        key_warning = QLabel("")
+        key_warning.setWordWrap(True)
+        key_warning.setStyleSheet("color: #f59e0b; font-size: 11px;")
+        key_warning.setVisible(False)
+        self._voice_widgets["key_warning"] = key_warning
+        form.addRow("", key_warning)
+        self._refresh_voice_key()
+
+        self._ptt_group = QWidget()
+        ptt_layout = QVBoxLayout(self._ptt_group)
+        ptt_layout.setContentsMargins(0, 0, 0, 0)
+        ptt_layout.setSpacing(8)
+
+        ptt_layout.addWidget(QLabel("Global PTT Mode"))
+        ptt_mode_combo = QComboBox()
+        ptt_mode_combo.addItem("Auto (hold preferred, toggle fallback)", "auto")
+        ptt_mode_combo.addItem("Hold-to-Talk", "hold")
+        ptt_mode_combo.addItem("Single-Key Toggle", "toggle")
+        _mode_index = ptt_mode_combo.findData(
+            str(self._merged.get("push_to_talk_mode", "auto") or "auto")
+        )
+        if _mode_index >= 0:
+            ptt_mode_combo.setCurrentIndex(_mode_index)
+        ptt_mode_combo.setToolTip(
+            "Hold-to-Talk uses the native KGlobalAccel helper on KDE Wayland. "
+            "Single-Key Toggle uses the same helper (press again to stop); "
+            "the XDG portal is a last-resort fallback. Auto prefers hold "
+            "and falls back to toggle. Changes apply when Jarvis restarts."
+        )
+        self._voice_widgets["ptt_mode"] = ptt_mode_combo
+        ptt_layout.addWidget(ptt_mode_combo)
+
+        global_capture = QCheckBox("Global key capture (X11 / supported Wayland)")
+        global_capture.setChecked(bool(self._merged.get("push_to_talk_global_capture", True)))
+        global_capture.setToolTip(
+            "Disable this on Wayland sessions where global keyboard hooks are "
+            "restricted; Push-to-Talk then works while Jarvis is focused."
+        )
+        self._voice_widgets["global_capture"] = global_capture
+        ptt_layout.addWidget(global_capture)
+
+        global_status = QLabel("Global capture: checking...")
+        global_status.setWordWrap(True)
+        global_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self._voice_widgets["global_status"] = global_status
+        self._update_global_status()
+        ptt_layout.addWidget(global_status)
+
+        whisper_label = QLabel("Whisper: checking...")
+        whisper_label.setWordWrap(True)
+        self._voice_widgets["whisper_label"] = whisper_label
+        ptt_layout.addWidget(whisper_label)
+
+        mic_label = QLabel("Microphone: checking...")
+        mic_label.setWordWrap(True)
+        self._voice_widgets["mic_label"] = mic_label
+        ptt_layout.addWidget(mic_label)
+
+        test_row = QHBoxLayout()
+        test_act = QPushButton("Test Activation Sound")
+        test_act.clicked.connect(lambda: self._test_ptt_sound("ptt_activate"))
+        test_row.addWidget(test_act)
+        test_deact = QPushButton("Test Deactivation Sound")
+        test_deact.clicked.connect(lambda: self._test_ptt_sound("ptt_deactivate"))
+        test_row.addWidget(test_deact)
+        ptt_layout.addLayout(test_row)
+
+        note = QLabel(
+            "Global key capture needs X11 or a session that exposes a global keyboard "
+            "API. On Wayland, if global capture is unavailable, Jarvis will use the "
+            "supported fallback: hold the key while Jarvis is focused."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        ptt_layout.addWidget(note)
+
+        form.addRow("Push-to-Talk", self._ptt_group)
+
+        self._update_voice_status()
+        mode_combo.currentIndexChanged.connect(self._on_voice_mode_changed)
+        self._refresh_voice_key()
+        self._on_voice_mode_changed()
+
+        scroll.setWidget(container)
+        return scroll
+
+    def _on_voice_mode_changed(self) -> None:
+        ptt_mode = self._voice_widgets["mode"].currentData() == "push_to_talk"
+        self._ptt_group.setVisible(ptt_mode)
+        self._voice_widgets["key_button"].setVisible(ptt_mode)
+        self._voice_widgets["reset_key_button"].setVisible(ptt_mode)
+
+    def _refresh_voice_key(self) -> None:
+        key = str(self._merged.get("push_to_talk_key", "Key.ctrl"))
+        try:
+            from desktop_app.key_names import format_pynput_key, is_valid_canonical_key
+            valid = is_valid_canonical_key(key)
+            text = format_pynput_key(key)
+        except Exception:
+            valid = True
+            text = key
+        label = self._voice_widgets.get("key_label")
+        if label is not None:
+            if valid:
+                label.setText(text)
+                label.setStyleSheet("font-weight: 600;")
+                label.setToolTip("")
+            else:
+                label.setText(f"{text} (invalid)")
+                label.setStyleSheet("color: #f59e0b; font-weight: 600;")
+                label.setToolTip(
+                    "Invalid PTT key. Choose a valid key (e.g. F9) with "
+                    "'Set Push-to-Talk Key'."
+                )
+        warning = self._voice_widgets.get("key_warning")
+        if warning is not None:
+            if valid:
+                warning.setText("")
+                warning.setVisible(False)
+            else:
+                warning.setText(
+                    f"Invalid PTT key {key!r}. The global helper will not register "
+                    "it. Choose a valid key (e.g. F9) with 'Set Push-to-Talk Key'."
+                )
+                warning.setVisible(True)
+
+    def _capture_push_to_talk_key(self) -> None:
+        """Capture the next key using Qt focus events.
+
+        This works on Wayland where global pynput hooks are unavailable and
+        does not depend on a background listener thread. Escape cancels.
+        """
+        if getattr(self, "_key_capture_active", False):
+            return
+        from desktop_app.key_names import qt_key_to_canonical, format_key
+
+        button = self._voice_widgets["key_button"]
+        old_text = button.text()
+        self._key_capture_active = True
+        self._key_capture_button = button
+        self._key_capture_old_text = old_text
+        button.setText("Press any key... (Esc cancel)")
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+        def finish(canonical: str | None = None, cancelled: bool = False) -> None:
+            if not getattr(self, "_key_capture_active", False):
+                return
+            self._key_capture_active = False
+            if app is not None:
+                try:
+                    app.removeEventFilter(self)
+                except Exception:
+                    pass
+            button.setText(old_text)
+            if cancelled:
+                QMessageBox.information(
+                    self, "Push-to-Talk Key",
+                    "Key selection cancelled. The previous key was kept.",
+                )
+                return
+            if canonical:
+                self._merged["push_to_talk_key"] = canonical
+                self._refresh_voice_key()
+                self._voice_widgets["key_label"].setText(format_key(canonical))
+
+        self._key_capture_finish = finish
+        QTimer.singleShot(15000, lambda: finish(None, cancelled=True))
+
+    def eventFilter(self, obj, event) -> bool:
+        if getattr(self, "_key_capture_active", False):
+            from PyQt6.QtCore import QEvent
+            from desktop_app.key_names import qt_key_to_canonical, format_key
+            if event.type() == QEvent.Type.KeyPress:
+                if getattr(event, "isAutoRepeat", lambda: False)():
+                    return True
+                if event.key() == Qt.Key.Key_Escape:
+                    if getattr(self, "_key_capture_finish", None):
+                        self._key_capture_finish(cancelled=True)
+                    return True
+                canonical = qt_key_to_canonical(event.key(), event.text())
+                if canonical:
+                    if getattr(self, "_key_capture_finish", None):
+                        self._key_capture_finish(canonical)
+                    return True
+            return True
+        return super().eventFilter(obj, event)
+
+    def _reset_push_to_talk_key(self) -> None:
+        from desktop_app.push_to_talk import format_pynput_key
+        self._merged["push_to_talk_key"] = "Key.ctrl"
+        self._refresh_voice_key()
+        self._voice_widgets["key_label"].setText("Ctrl")
+
+    def _test_ptt_sound(self, name: str) -> None:
+        try:
+            from desktop_app.sounds import SoundPlayer
+            player = SoundPlayer()
+            if not player.play(name):
+                QMessageBox.warning(
+                    self, "Sound",
+                    f"Could not play {name}: {player.last_error or 'unknown audio error'}",
+                )
+        except Exception as exc:
+            QMessageBox.warning(self, "Sound", f"Could not play sound: {exc}")
+
+    def _update_global_status(self) -> None:
+        label = self._voice_widgets.get("global_status")
+        if label is None:
+            return
+        controller = getattr(self, "_ptt_controller", None)
+        if controller is not None:
+            text = controller.global_hotkey_status_text()
+        else:
+            try:
+                from PyQt6.QtGui import QGuiApplication
+                plat = QGuiApplication.platformName().lower()
+            except Exception:
+                plat = ""
+            if not bool(self._merged.get("push_to_talk_global_capture", True)):
+                text = "Global capture: disabled (focused capture only)"
+            else:
+                mode = str(self._merged.get("push_to_talk_mode", "auto") or "auto")
+                mode_labels = {
+                    "auto": "Auto (hold preferred, toggle fallback)",
+                    "hold": "Hold-to-Talk",
+                    "toggle": "Single-Key Toggle",
+                }
+                if "wayland" in plat:
+                    text = (f"Global PTT mode: {mode_labels.get(mode, mode)}. "
+                            "Registration is checked when Jarvis starts; "
+                            "hold-to-talk needs the native KGlobalAccel helper.")
+                else:
+                    text = (f"Global PTT mode: {mode_labels.get(mode, mode)}. "
+                            "X11 uses a global key listener.")
+        label.setText(str(text))
+        lowered = str(text).lower()
+        if "failed" in lowered or "lost" in lowered or "not started" in lowered:
+            label.setStyleSheet("color: #f59e0b; font-size: 11px;")
+        elif "disabled" in lowered or "stopped" in lowered:
+            label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        else:
+            label.setStyleSheet("color: #22c55e; font-size: 11px;")
+
+    def on_global_hotkey_status(self, status: str) -> None:
+        label = self._voice_widgets.get("global_status")
+        if label is None:
+            return
+        label.setText(str(status))
+        lowered = str(status).lower()
+        if "failed" in lowered or "lost" in lowered or "not started" in lowered:
+            label.setStyleSheet("color: #f59e0b; font-size: 11px;")
+        elif "disabled" in lowered or "stopped" in lowered:
+            label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        else:
+            label.setStyleSheet("color: #22c55e; font-size: 11px;")
+
+    def _update_voice_status(self) -> None:
+        whisper_label = self._voice_widgets.get("whisper_label")
+        mic_label = self._voice_widgets.get("mic_label")
+        if whisper_label is None:
+            return
+        try:
+            from jarvis.listening.listener import FASTER_WHISPER_AVAILABLE
+            if FASTER_WHISPER_AVAILABLE:
+                whisper_label.setText("Whisper: available (faster-whisper)")
+                whisper_label.setStyleSheet("color: #22c55e;")
+            else:
+                whisper_label.setText("Whisper: not available. Install faster-whisper / required model support.")
+                whisper_label.setStyleSheet("color: #ef4444;")
+        except Exception as exc:
+            whisper_label.setText(f"Whisper: unavailable ({exc})")
+            whisper_label.setStyleSheet("color: #ef4444;")
+        try:
+            import sounddevice as sd
+            inputs = [d for d in sd.query_devices() if d.get("max_input_channels", 0) > 0]
+            if inputs:
+                mic_label.setText(f"Microphone: available ({len(inputs)} input device(s))")
+                mic_label.setStyleSheet("color: #22c55e;")
+            else:
+                mic_label.setText("Microphone: no input device found.")
+                mic_label.setStyleSheet("color: #ef4444;")
+        except Exception as exc:
+            mic_label.setText(f"Microphone: unavailable ({exc})")
+            mic_label.setStyleSheet("color: #ef4444;")
+
+    def _get_voice_values(self) -> Dict[str, Any]:
+        return {
+            "voice_control_mode": self._voice_widgets["mode"].currentData(),
+            "push_to_talk_key": str(self._merged.get("push_to_talk_key", "Key.ctrl")),
+            "push_to_talk_global_capture": bool(
+                self._voice_widgets["global_capture"].isChecked()
+            ),
+            "push_to_talk_mode": str(
+                self._voice_widgets["ptt_mode"].currentData() or "auto"
+            ),
+        }
+
+    def _apply_voice_values(self, values: Dict[str, Any]) -> None:
+        if "voice_control_mode" in values:
+            idx = self._voice_widgets["mode"].findData(values["voice_control_mode"])
+            if idx >= 0:
+                self._voice_widgets["mode"].setCurrentIndex(idx)
+        if "push_to_talk_key" in values:
+            self._merged["push_to_talk_key"] = str(values["push_to_talk_key"])
+            self._refresh_voice_key()
+        if "push_to_talk_mode" in values:
+            combo = self._voice_widgets.get("ptt_mode")
+            if combo is not None:
+                idx = combo.findData(str(values["push_to_talk_mode"]))
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
 
     # -- MCP management page ------------------------------------------------
 
@@ -931,6 +1464,12 @@ class SettingsWindow(QDialog):
         config = dict(self._current_config)
 
         for fm in FIELD_METADATA:
+            if fm.category == "voice_control":
+                # Handled by the custom voice control page below.
+                continue
+            if fm.field_type == "status":
+                # Live display only, never a persisted config key.
+                continue
             val = self._get_value(fm)
             default_val = self._defaults.get(fm.key)
 
@@ -940,6 +1479,22 @@ class SettingsWindow(QDialog):
             else:
                 config[fm.key] = val
 
+        # Voice control is a custom page (mode + key). Remove any stale
+        # values and omit defaults so config.json keeps the minimal-config
+        # invariant.
+        try:
+            voice_values = self._get_voice_values()
+            defaults = get_default_config()
+            for _k in ("voice_control_mode", "push_to_talk_key", "push_to_talk_enabled",
+                   "push_to_talk_global_capture", "push_to_talk_mode"):
+                config.pop(_k, None)
+            if voice_values:
+                for _k, _v in voice_values.items():
+                    if _v != defaults.get(_k):
+                        config[_k] = _v
+        except Exception:
+            pass
+
         # Save MCP configs (empty dict = no MCPs, omit from config)
         if self._mcp_configs:
             config["mcps"] = dict(self._mcp_configs)
@@ -948,9 +1503,22 @@ class SettingsWindow(QDialog):
 
         if _save_json(self._config_path, config):
             debug_log(f"settings saved to {self._config_path}", "settings")
+            # Notify live theme manager.
+            try:
+                tm = ThemeManager.instance()
+                tm.set_theme(
+                    config.get("ui_theme", "dark_amber"),
+                    config.get("ui_accent_color"),
+                )
+                _ct = (config.get("ui_core_theme") or config.get("core_theme")
+                       or config.get("ai_core_theme"))
+                if _ct:
+                    tm.set_core_theme(_ct)
+            except Exception:
+                pass
             QMessageBox.information(
                 self, "✅ Saved",
-                "Settings saved. Restart Jarvis for changes to take effect."
+                "Settings saved. Theme applied immediately."
             )
             self.accept()
         else:
@@ -976,6 +1544,8 @@ class SettingsWindow(QDialog):
 
         # Refresh all widgets
         for fm in FIELD_METADATA:
+            if fm.field_type == "status":
+                continue
             self._set_widget_value(fm, self._defaults.get(fm.key))
 
         # Clear MCP configs
@@ -986,6 +1556,8 @@ class SettingsWindow(QDialog):
 
     def _set_widget_value(self, fm: FieldMeta, value: Any) -> None:
         """Set a widget's value from a config value."""
+        if fm.field_type == "status":
+            return
         w = self._widgets.get(fm.key)
         if w is None:
             return

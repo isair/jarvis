@@ -42,9 +42,11 @@ Your diary and knowledge graph stay on your computer. Speech and chat models run
 
 Linux x64 packages are built on Ubuntu 24.04.
 
-**2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp.
+**2. Choose your local models.** Jarvis uses exactly one chat model: `qwen3-0.6b` on [LM Studio](https://lmstudio.ai). Start LM Studio's local server on `http://127.0.0.1:1234/v1`, load that model, and leave the default settings. Speech recognition uses Vosk via Home Assistant Wyoming and TTS uses Home Assistant Pico; neither runs a model on the PC. Simple system commands are handled deterministically and never call LM Studio. Embeddings are optional and off by default.
 
-**3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
+**3. Configure your servers.** Copy `config.example.json` to `~/.config/jarvis/config.json` and fill in your LM Studio (or Ollama) URL, model, STT host/port and Home Assistant TTS details. Your personal config is never overwritten by updates.
+
+**4. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
 
 > “Jarvis, help me think through my day.”
 
@@ -53,18 +55,15 @@ Right-click the face or use the tray menu to open **Chat**. Text replies are sil
 <details>
 <summary><strong>Hardware and model choices</strong></summary>
 
-Memory needs depend on model size, quantisation, context length and speech recognition. Both Ollama and OpenAI-compatible setup show a memory budget; you can edit estimates for models served through an OpenAI-compatible endpoint. Smaller models trade capability for lower resource use.
+Memory needs depend on model size, quantisation, context length and speech recognition. There is one chat model and no separate fast/intent model, so setup budgets only that model plus Whisper (and optional embeddings if you enable them). Apple Silicon uses unified memory; other GPUs use dedicated VRAM. Saved model choices are preserved, and insufficient memory shows CPU fallback guidance.
 
-| Starting point | Chat model |
+| Role | Model |
 | :--- | :--- |
-| Smaller hardware | `qwen3.5:0.8b` |
-| Constrained memory | `gemma4:e2b` |
-| Default | `gemma4:e4b` |
-| Larger local setup | `qwen3.8:27b` |
-
-Budget memory for Whisper and, when different from chat, the fast model used for voice intent and tool routing. Apple Silicon uses unified memory; other GPUs use dedicated VRAM. Setup budgets chat and fast together alongside the selected Whisper model, using E2B for fast tasks when it fits or sharing E4B across both roles to save memory. Apple Silicon estimates reserve memory for macOS. Saved model choices are preserved, and insufficient memory shows CPU fallback guidance.
-
-For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/BONSAI.md).
+| Chat / planning / replies | `qwen3-0.6b` on LM Studio |
+| Voice intent / tool routing | deterministic local code (no model) |
+| Embeddings (optional) | `nomic-embed-text`, disabled by default |
+| Speech recognition | Vosk on Home Assistant/Pi |
+| Speech synthesis | Home Assistant Pico TTS on the Pi |
 
 </details>
 
@@ -73,10 +72,12 @@ For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/B
 - **A third person in the room.** Bring Jarvis into an ongoing conversation with friends, talk through a problem aloud, or ask it to weigh in on a decision. “Jarvis, what do you think?” draws on the recent discussion, not just that one sentence.
 - **Remember beyond one session.** Ask about past conversations, preferences and plans. Browse your local diary and knowledge graph in the Memory Viewer.
 - **Get things done.** Built-in tools cover web search, weather, time, screenshot OCR, file access, optional search across your text and Markdown folders, nutrition tracking, countdown timers (until Jarvis restarts) and optional location awareness.
+- **Know your machine.** Ask for CPU and GPU details, disk or partition usage, network addresses and throughput, OS/kernel/Plasma version, uptime, battery, running services or installed apps. Common system questions are answered locally without involving the chat model.
 - **Unlimited MCP tools, focused context.** Connect browser automation, smart-home controls and other integrations. Jarvis selects relevant tools for each request and can discover more mid-conversation, keeping unused tools out of the reply context as your toolset grows.
 - **Experimental local skills.** Reuse instructions from local `SKILL.md` packages in voice and text chat. Add a library of any size; Jarvis searches descriptions and loads relevant instructions and references within a bounded reply context.
 - **Dictate into other apps.** Hold a hotkey, speak, then release to paste locally transcribed text. See the [platform limitations](#known-limitations) first.
 - **Type when you need to.** The companion chat shares your voice conversation and memory. Text replies are silent, and you can rewind a sent message to regenerate from that point.
+- **See Jarvis work in your desktop.** A system-wide voice HUD appears at the centre of the monitor that contains the pointer while push-to-talk is active. It shows LISTENING, PROCESSING and SPEAKING, follows the real end of playback, and never steals focus or blocks mouse clicks.
 - **Optional background work.** Enable Background Tasks in Settings to queue work locally, follow results and cancel requests. Off by default.
 
 ### Bring Jarvis into the discussion
@@ -103,7 +104,9 @@ Choose the runtime that fits your machine. Setup walks through local models, spe
 
 ### Progress you can actually follow
 
-The activity timeline keeps ordinary events readable. Downloads have a separate card with transferred bytes, percentage, speed and remaining time when the downloader provides them. Loading and warmup are distinct stages.
+The Logs window keeps ordinary events readable. Downloads have a separate card with transferred bytes, percentage, speed and remaining time when the downloader provides them. Loading and warmup are distinct stages.
+
+The desktop HUD keeps the AI core central with four compact status cards, a live CPU/RAM/GPU/disk/network strip and a performance strip for the latest completed request. It shows answer time, first spoken word, total response, total request and the STT, LLM, TTS and playback stages, plus last-20 averages. A missing or failed component turns the core and its status label to ERROR instead of showing a stale or invented value. **Details** opens component timings, recent requests and the JSONL log; the HUD does not render transcripts or an activity timeline.
 
 <p align="center">
   <img src="docs/img/logs.png" alt="Jarvis Logs showing a speech model download at 48 percent, transferred bytes, speed, remaining time and a yellow optional-location warning" width="900">
@@ -117,6 +120,42 @@ Choose models, tune speech recognition, configure tools and enable Low Power Mod
   <img src="docs/img/settings-window.png" alt="Jarvis Settings with a category sidebar and speech recognition controls" width="900">
 </p>
 
+### Peripheral lighting (OpenRGB)
+
+Jarvis can drive RGB keyboards and mice through OpenRGB's official local SDK. Enable **OpenRGB Integration** in **Settings → Features**, set the host and port (defaults `127.0.0.1` and `6742`), and start OpenRGB with its server enabled. Jarvis detects devices by their real names and uses the active Jarvis core theme for colour; SPEAKING follows the actual TTS audio, THINKING and LISTENING use their own effects, IDLE breathes, and ERROR is solid red before returning to the previous state when Jarvis shuts down.
+
+The RGB status row shows the connection, device count, active state, base colour and errors. Use the test-colour button to preview a colour and the reconnect button to re-detect devices after OpenRGB restarts. RGB is optional: if OpenRGB is unavailable, Jarvis continues without it, and lighting never blocks the interface, audio or push-to-talk. Support depends on OpenRGB and the device firmware; Jarvis does not install udev rules or change saved device profiles.
+
+When OpenRGB Integration is enabled and no server is listening on `127.0.0.1:6742`, Jarvis starts the installed Flatpak server automatically in the background (`flatpak run org.openrgb.OpenRGB --server`) without a terminal window or root. It waits for the TCP port with a bounded timeout and only then connects. If a server is already running, Jarvis uses it as external and does not stop it when Jarvis exits. If Jarvis started the server, it stops that server on normal shutdown (SIGTERM, then a bounded force kill only if needed). If Flatpak/OpenRGB is unavailable or the server never becomes ready, Jarvis still starts; RGB status shows OFFLINE/ERROR and lighting is skipped. The existing effects, states and core-colour behaviour are unchanged.
+
+Run the read-only diagnostic to see exactly what the SDK server exposes:
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/diagnose_openrgb.py --host 127.0.0.1 --port 6742
+```
+
+It prints the device count and each device's manufacturer, zones, LED count and supported modes. It exits 0 when both target devices are present, 2 when a target is missing, and 1 when the server is unreachable. It never writes colors or changes profiles.
+
+<details>
+<summary>OpenRGB sees only the GPU or not the keyboard/mouse</summary>
+
+The Flatpak grants `devices=all`, but the host user and the sandbox still need udev access to the USB/HID nodes. OpenRGB 1.1's generated rules do not include the ROCCAT `1e7d:2e2c` or HyperX `0951:16be` devices, so the official rules alone may not be enough. Jarvis does not install udev rules. If you want to add them, run these commands yourself (they require sudo):
+
+```bash
+sudo mkdir -p /etc/udev/rules.d
+sudo sh -c 'flatpak run org.openrgb.OpenRGB --print-udev-rules > /etc/udev/rules.d/60-openrgb.rules'
+sudo tee /etc/udev/rules.d/99-openrgb-target-devices.rules >/dev/null <<'EOF'
+# Jarvis/OpenRGB: HyperX Alloy Elite RGB and ROCCAT Kone AIMO 16K
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="16be", TAG+="uaccess"
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1e7d", ATTRS{idProduct}=="2e2c", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+Then reconnect the devices (or reboot), restart OpenRGB with `flatpak run org.openrgb.OpenRGB --server` or the GUI's server setting, and run the diagnostic again. If the devices still do not appear, check that `flatpak info --show-permissions org.openrgb.OpenRGB` includes `devices=all`, that `lsusb` shows both devices, and that `/dev/hidraw*` and `/dev/bus/usb/...` have an ACL or group permission for your user. A root-owned node without an ACL means the udev rule did not apply. Jarvis remains optional and continues without the target devices if they stay unavailable.
+</details>
+
 ### A quiet companion to voice
 
 Open Chat for silent replies in the same conversation. **Pause Voice Listening** stops room transcription during meetings while chat and dictation stay available.
@@ -125,12 +164,21 @@ Open Chat for silent replies in the same conversation. **Pause Voice Listening**
   <img src="docs/img/chat-window.png" alt="Jarvis companion chat in its rounded graphite phone-style window, showing illustrative messages and an amber composer" width="480">
 </p>
 
+### Voice HUD
+
+When push-to-talk is active, Jarvis can show a system-wide overlay in the middle of the monitor that contains the pointer. The overlay is frameless, stays on top while active, does not accept focus and, on X11/KDE Plasma, lets mouse clicks pass through to the desktop. It shows a small animated AI core and one of three states: LISTENING while the microphone is open, PROCESSING while the request is transcribed or handled, and SPEAKING while audio is played. It hides as soon as playback finishes, not after a guessed duration.
+
+The HUD is independent of the main Jarvis window, dashboard and chat window. It uses the existing push-to-talk key, speech recognition and TTS pipeline; it does not add a second hotkey, microphone or audio output. The tray menu has a checkable **Voice HUD** entry to turn it off without changing the voice setup. The setting is `voice_hud_enabled` (default `true`).
+
+On X11/KDE Plasma the overlay is full-screen and click-through. On Wayland, Qt clients cannot reliably create a full-screen click-through layer-shell surface, so Jarvis uses a compact, non-focusable window as a safe alternative. Check your compositor before relying on click-through behaviour there.
+
 ## Known limitations
 
 Jarvis is developed primarily on macOS. Windows and Linux behaviour may differ. See the [evaluation results](EVALS.md) for tested capabilities.
 
 - **Accuracy and speed depend on your models and hardware.** Smaller models can miss parts of complex requests, and slow speech recognition can drop utterances.
 - **Dictation is unavailable on macOS 26+** ([#172](https://github.com/isair/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
+- **Global push-to-talk keys depend on the session.** Global capture works on X11 and on Wayland sessions that expose a global keyboard API. Where it is unavailable, Jarvis uses the focused-window fallback; the global key will not trigger recording while Jarvis is unfocused or minimized in that mode.
 - **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/isair/jarvis/issues/24)).
 - **No mobile app** is available ([#17](https://github.com/isair/jarvis/issues/17)).
 
@@ -215,16 +263,16 @@ Open **Logs** from the tray. The progress card shows transfer details when avail
 </details>
 
 <details>
-<summary><strong>Warmup passed, but a request timed out</strong></summary>
+<summary><strong>The chat model is not loaded yet</strong></summary>
 
-Ollama warmup, voice and chat share a context window with tool and memory helpers to avoid reloading models mid-reply. A short probe can still succeed when a full request times out. Voice intent detection has its own deadline. Check the limit in the log and your local server's response time.
+Jarvis has one chat model and does not warm it up at startup. LM Studio loads `qwen3-0.6b` on the first chat request; a cold load can take a few seconds. If LM Studio is stopped or the model is missing, Jarvis shows a clear error instead of a fake reply. Simple deterministic commands still work without the model.
 
 </details>
 
 <details>
 <summary><strong>The Mac gets warm, or I want lower background usage</strong></summary>
 
-Enable **Settings → Features → Low Power Mode**. It skips LLM startup warmup and shortens Ollama model residency while keeping speech recognition ready. The first model request after idle may take longer.
+Enable **Settings → Features → Low Power Mode**. It keeps speech recognition ready and avoids unnecessary background work; the single chat model still loads on demand. The first model request after idle may take longer.
 
 </details>
 
@@ -252,6 +300,8 @@ bash scripts/run_linux.sh
 ```
 
 Running from source also enables Chatterbox TTS. Piper works in both packaged and source installations.
+
+Home Assistant Pico TTS synthesizes audio on the Raspberry Pi/Home Assistant and downloads the MP3 for local playback. Playback uses `mpg123`; install it if needed (`sudo apt install mpg123` on Debian/Ubuntu). The token file and TTS entity are configured under Settings → Text-to-Speech.
 
 </details>
 

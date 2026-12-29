@@ -33,7 +33,10 @@ from .memory.conversation import DialogueMemory, update_diary_from_dialogue_memo
 from .output.tts import create_tts_engine
 from .tools.registry import initialize_mcp_tools
 from .debug import debug_log
+from .performance import finish_performance_request, start_performance_request
 from .listening.listener import VoiceListener
+from .listening.stt_manager import STTManager
+from .listening.ptt_engine import PushToTalkEngine, PTTState
 from .utils.location import get_location_context, is_location_available
 
 
@@ -49,6 +52,12 @@ def _start_tts_engine(tts) -> None:
         print("  ⚠️ Speech output unavailable. Check the voice model settings and restart Jarvis.", flush=True)
 
 
+# Central STT registry: exactly one Vosk and one Whisper instance.
+_global_stt_manager: Optional[STTManager] = None
+_global_ptt_engine: Optional[PushToTalkEngine] = None
+_last_ptt_init_error: Optional[BaseException] = None
+_ptt_init_lock = threading.Lock()
+
 # Global instances for coordination between modules
 _global_dialogue_memory: Optional[DialogueMemory] = None
 _global_stop_requested: bool = False
@@ -56,6 +65,12 @@ _warm_profile_graph_listener = None  # registered callback, kept for shutdown un
 _global_tts_engine = None  # TTS engine reference for face animation polling
 _global_dictation_engine = None  # Dictation engine reference for history UI
 _global_task_manager = None
+# OpenRGB RGB integration (Phase 31)
+_global_rgb_manager: Optional[object] = None
+_openrgb_server_manager: Optional[object] = None
+_rgb_audio_visualizer: Optional[object] = None
+_rgb_start_lock = threading.Lock()
+_pending_rgb_color: Optional[str] = None
 # Config + DB booted by main(). Shared by the voice listener and the text-chat
 # submission path so voice and text are one conversation against one store.
 _global_cfg = None
@@ -105,6 +120,13 @@ CHAT_REWIND_IPC_PREFIX = "__CHAT_REWIND__:"
 CHAT_RESTORE_IPC_PREFIX = "__CHAT_RESTORE__:"
 VOICE_PAUSE_IPC_PREFIX = "__VOICE_PAUSE__:"
 VOICE_STATUS_IPC_PREFIX = "__VOICE_STATUS__:"
+PTT_PRESS_IPC_PREFIX = "__PTT_PRESS__:"
+PTT_RELEASE_IPC_PREFIX = "__PTT_RELEASE__:"
+PTT_CONFIRM_IPC_PREFIX = "__PTT_CONFIRM__:"
+PTT_MODE_IPC_PREFIX = "__PTT_MODE__:"
+PTT_STATUS_IPC_PREFIX = "__PTT_STATUS__:"
+PTT_TRANSCRIPT_IPC_PREFIX = "__PTT_TRANSCRIPT__:"
+PTT_ERROR_IPC_PREFIX = "__PTT_ERROR__:"
 
 
 def set_voice_listening_paused(paused: bool) -> Optional[bool]:
@@ -141,6 +163,12 @@ def handle_voice_pause_stdin_line(line: str) -> bool:
 def request_stop() -> None:
     """Request the daemon to stop gracefully."""
     global _global_stop_requested
+    engine = _global_ptt_engine
+    if engine is not None:
+        try:
+            engine.shutdown()
+        except Exception:
+            pass
     _global_stop_requested = True
 
 
@@ -378,6 +406,27 @@ def cancel_active_chat_query() -> None:
         debug_log("chat query cancellation requested", "chat")
 
 
+def _set_rgb_speech_state(state_name: str) -> None:
+    """Switch the RGB manager to a speech state, ignoring disabled RGB."""
+    manager = globals().get("_global_rgb_manager")
+    if manager is None:
+        return
+    try:
+        from .rgb import JarvisRGBState
+        manager.set_state(getattr(JarvisRGBState, state_name))
+    except Exception as exc:
+        debug_log(f"RGB speech state failed: {exc}", "rgb")
+
+
+def _with_rgb_speech_state(callback, state_name: str):
+    """Wrap a speech callback so RGB follows the high-level lifecycle."""
+    def _wrapped(*args, **kwargs):
+        _set_rgb_speech_state(state_name)
+        if callback is not None:
+            return callback(*args, **kwargs)
+    return _wrapped
+
+
 def submit_text_query(
     text: str,
     *,
@@ -387,13 +436,17 @@ def submit_text_query(
     on_complete=None,
     on_busy=None,
     use_ipc: bool = False,
+    on_speech_started=None,
+    on_speech_finished=None,
+    performance: Optional[Any] = None,
 ) -> None:
     """Submit a text query to the reply engine (fire-and-forget).
 
-    Runs ``run_reply_engine`` on a worker thread with ``tts=None`` and the
-    shared global dialogue memory, so text and voice are one conversation.
-    Results are delivered via the per-call callbacks (bundled mode) and/or
-    ``__CHAT__:`` IPC events (subprocess mode).
+    Runs ``run_reply_engine`` on a worker thread with the daemon's single
+    shared TTS engine (when enabled) and the shared global dialogue memory,
+    so text and voice are one conversation. Results are delivered via the
+    per-call callbacks (bundled mode) and/or ``__CHAT__:`` IPC events
+    (subprocess mode).
 
     A second submission while one is running is rejected with a ``busy``
     event rather than queued. A running query can be cancelled with
@@ -401,6 +454,8 @@ def submit_text_query(
     rather than displayed.
     """
     if not text or not text.strip():
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         return
 
     callbacks = {
@@ -417,23 +472,31 @@ def submit_text_query(
     if dm is None or cfg is None or db is None:
         # Daemon not initialised (e.g. tests that don't boot main()). Fail
         # open with a None complete so the UI doesn't hang.
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
         return
 
     if is_stop_requested():
         # Daemon is shutting down. Don't spawn a worker that may use db after
         # close (bundled) or write to a dead pipe (subprocess).
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
         return
 
     # One query at a time: voice and text share the lock.
     if not _chat_query_lock.acquire(blocking=False):
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("busy", None, callbacks=callbacks, use_ipc=use_ipc)
         debug_log("chat query rejected: another query is running", "chat")
         return
 
     if is_stop_requested():
         _chat_query_lock.release()
+        if performance is not None:
+            finish_performance_request(performance, "cancelled")
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
         debug_log("chat query rejected during shutdown admission", "chat")
         return
@@ -443,9 +506,23 @@ def submit_text_query(
     global _chat_cancel_event
     cancel_event = threading.Event()
     _chat_cancel_event = cancel_event
+    record = performance if performance is not None else start_performance_request()
+    finalized = False
+
+    def _finish(status: str, error_type: Optional[str] = None) -> None:
+        nonlocal finalized
+        if finalized:
+            return
+        finish_performance_request(record, status, error_type)
+        finalized = True
 
     def _worker() -> None:
+        status = "failed"
+        error_type = None
         try:
+            # The text is already recognized/submitted, so STT is complete.
+            # PTT supplies a record that has its own STT marker.
+            record.mark_stt_end()
             # Snapshot the redacted query for the start event. ``run_reply_engine``
             # redacts internally too; we mirror that here so the IPC stream and
             # the UI never carry raw user text even if the engine hasn't run yet.
@@ -457,31 +534,93 @@ def submit_text_query(
             print(f'⌨️ Typed: "{display_query}"', flush=True)
             _notify_chat("start", display_query, callbacks=callbacks, use_ipc=use_ipc)
             from .reply.engine import run_reply_engine
+            tts = _global_tts_engine
+            tts_enabled = bool(tts is not None and getattr(tts, "enabled", False))
+            if tts_enabled:
+                device = (getattr(tts, "audio_device", None)
+                          or getattr(tts, "output_device", None) or "default")
+                print(f"[TTS] engine selected: {type(tts).__name__}; "
+                      f"audio output device: {device}", flush=True)
+            else:
+                print("[TTS] disabled; replying with text only", flush=True)
+
+            def _default_speech_started() -> None:
+                print("[TTS] synthesis started", flush=True)
+                print("[TTS] playback started", flush=True)
+
+            def _default_speech_finished(outcome: str) -> None:
+                suffix = "finished" if outcome == "completed" else f"failed: {outcome}"
+                print(f"[TTS] playback {suffix}", flush=True)
+
+            speech_started = on_speech_started
+            speech_finished = on_speech_finished
+            if tts_enabled:
+                if speech_started is None:
+                    # Preserve caller-provided callbacks (tests/voice paths)
+                    # and wrap only the internal defaults so RGB follows the
+                    # high-level reply lifecycle. Engine-level playback
+                    # callbacks remain installed separately as well.
+                    speech_started = _with_rgb_speech_state(
+                        _default_speech_started, "SPEAKING"
+                    )
+                if speech_finished is None:
+                    speech_finished = _with_rgb_speech_state(
+                        _default_speech_finished, "IDLE"
+                    )
+
             reply = run_reply_engine(
                 db=db,
                 cfg=cfg,
-                tts=None,
+                tts=tts,
                 text=text,
                 dialogue_memory=dm,
                 language=None,
                 quiet=True,
+                spoken_output=tts_enabled,
+                cancel_event=cancel_event,
+                on_speech_started=speech_started,
+                on_speech_finished=speech_finished,
+                performance=record,
             )
-            if cancel_event.is_set():
-                debug_log("chat query cancelled, dropping reply", "chat")
+            if reply:
+                print(f"[TTS] response received ({len(reply)} chars)", flush=True)
+            if cancel_event.is_set() or reply is None:
+                status = "cancelled"
                 reply = None
+            elif reply == "Meine KI-Verbindung ist gerade nicht verfügbar.":
+                status = "failed"
+                error_type = "LLMServerError"
+            else:
+                outcome = record.speech_outcome or (
+                    "completed" if tts_enabled else "disabled"
+                )
+                if outcome in ("completed", "disabled"):
+                    status = "completed"
+                elif outcome == "partial":
+                    status = "partial"
+                elif outcome in ("cancelled", "interrupted"):
+                    status = "cancelled"
+                else:
+                    status = "failed"
             if reply:
                 logged_reply = "\n".join(
                     "  " + line for line in scrub_secrets(reply).splitlines()
                 )
                 print(f"\n🤖 Jarvis\n{logged_reply}\n", flush=True)
+            _finish(status)
             _notify_chat("complete", reply, callbacks=callbacks, use_ipc=use_ipc)
         except Exception as exc:
+            status = "failed"
+            error_type = type(exc).__name__
             debug_log(f"chat query worker error: {exc}", "chat")
+            _finish(status, error_type)
             try:
                 _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
             except Exception:
                 pass
         finally:
+            if not finalized:
+                _finish("failed" if status == "failed" else "cancelled")
             global _chat_cancel_event
             if _chat_cancel_event is cancel_event:
                 _chat_cancel_event = None
@@ -491,9 +630,610 @@ def submit_text_query(
         threading.Thread(target=_worker, name="jarvis-chat-query", daemon=True).start()
     except Exception:
         # If thread spawning fails, release the lock so future queries work.
+        _finish("cancelled")
         _chat_cancel_event = None
         _chat_query_lock.release()
         _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
+
+
+def _ptt_ack(request_id, action: str, ok: bool = True, error: str | None = None) -> None:
+    debug_log(f"[PTT-IPC] response sent id={request_id} action={action} ok={ok}", "ptt")
+    try:
+        print("__PTT_ACK__:" + json.dumps({
+            "id": request_id, "action": action, "ok": ok, "error": error,
+        }, ensure_ascii=False), flush=True)
+    except Exception:
+        pass
+
+
+def _ptt_payload(line: str, prefix: str) -> dict:
+    raw = line[len(prefix):].strip()
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {"value": value}
+    except Exception:
+        return {}
+
+
+def handle_ptt_press_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_PRESS_IPC_PREFIX):
+        return False
+    payload = _ptt_payload(line, PTT_PRESS_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    debug_log(f"[PTT-IPC] request received id={request_id} action=press", "ptt")
+    engine = _ensure_ptt_engine()
+    if engine is None:
+        _ptt_ack(request_id, "press", ok=False, error="no PTT engine")
+        debug_log("[PTT-IPC] press rejected: no PTT engine", "ptt")
+        return True
+    _ptt_ack(request_id, "press", ok=True)
+    debug_log(f"[PTT-IPC] request accepted id={request_id} action=press", "ptt")
+    engine.press()
+    debug_log("[PTT-ENGINE] press accepted", "ptt")
+    return True
+
+
+def handle_ptt_release_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_RELEASE_IPC_PREFIX):
+        return False
+    payload = _ptt_payload(line, PTT_RELEASE_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    debug_log(f"[PTT-IPC] request received id={request_id} action=release", "ptt")
+    engine = _ensure_ptt_engine()
+    if engine is None:
+        _ptt_ack(request_id, "release", ok=False, error="no PTT engine")
+        return True
+    _ptt_ack(request_id, "release", ok=True)
+    debug_log(f"[PTT-IPC] request accepted id={request_id} action=release", "ptt")
+    engine.release()
+    debug_log("[PTT-ENGINE] release accepted", "ptt")
+    return True
+
+
+def handle_ptt_confirm_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_CONFIRM_IPC_PREFIX):
+        return False
+    payload = _ptt_payload(line, PTT_CONFIRM_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    phase = str(payload.get("phase", ""))
+    debug_log(f"[PTT-IPC] request received id={request_id} action=confirm phase={phase}", "ptt")
+    engine = _ensure_ptt_engine()
+    if engine is None or not phase:
+        _ptt_ack(request_id, "confirm", ok=False, error="invalid confirm")
+        return True
+    _ptt_ack(request_id, "confirm", ok=True)
+    engine.confirm(phase)
+    return True
+
+
+def handle_ptt_mode_stdin_line(line: str) -> bool:
+    if not line.startswith(PTT_MODE_IPC_PREFIX):
+        return False
+    payload = _ptt_payload(line, PTT_MODE_IPC_PREFIX)
+    request_id = payload.get("request_id")
+    mode = str(payload.get("mode", "wake_word"))
+    debug_log(f"[PTT-IPC] request received id={request_id} action=mode mode={mode}", "ptt")
+    engine = _ensure_ptt_engine()
+    if engine is None:
+        _ptt_ack(request_id, "mode", ok=False, error="no PTT engine")
+        return True
+    _ptt_ack(request_id, "mode", ok=True)
+    engine.set_mode(mode)
+    return True
+
+
+def _emit_ptt_event(event_type: str, data) -> None:
+    """Emit a PTT status/transcript/error event to the desktop app.
+
+    Also updates the OpenRGB state manager when enabled.
+    """
+    try:
+        prefix = {
+            "status": PTT_STATUS_IPC_PREFIX,
+            "transcript": PTT_TRANSCRIPT_IPC_PREFIX,
+            "error": PTT_ERROR_IPC_PREFIX,
+        }.get(event_type)
+        if prefix is None:
+            return
+        print(f"{prefix}{json.dumps(data, ensure_ascii=False)}", flush=True)
+
+        # RGB state update (best-effort, never blocks)
+        if _global_rgb_manager is not None:
+            try:
+                from jarvis.rgb import JarvisRGBState
+                state_value = data.get("state", "")
+                mapping = {
+                    "idle": JarvisRGBState.IDLE,
+                    "listening": JarvisRGBState.LISTENING,
+                    "thinking": JarvisRGBState.THINKING,
+                    "speaking": JarvisRGBState.SPEAKING,
+                    "error": JarvisRGBState.ERROR,
+                    "transcribing": JarvisRGBState.THINKING,
+                    "activation_sound": JarvisRGBState.LISTENING,
+                    "deactivation_sound": JarvisRGBState.THINKING,
+                }
+                rgb_state = mapping.get(state_value)
+                if rgb_state is not None:
+                    _global_rgb_manager.set_state(rgb_state)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _log_ptt_init_state(stage: str) -> None:
+    cfg = globals().get("_global_cfg")
+    manager = globals().get("_global_stt_manager")
+    thread = globals().get("_global_voice_listener")
+    print(
+        f"  [PTT-INIT] {stage}: config={type(cfg).__name__}/"
+        f"{cfg is not None}, manager={type(manager).__name__}/"
+        f"{isinstance(manager, STTManager)}, voice_thread={type(thread).__name__}",
+        flush=True,
+    )
+    debug_log(
+        f"[PTT-INIT] {stage}: config={type(cfg).__name__} "
+        f"manager={type(manager).__name__} thread={type(thread).__name__}",
+        "ptt",
+    )
+
+
+RGB_COLOR_IPC_PREFIX = "__RGB_COLOR__:"
+RGB_STATUS_IPC_PREFIX = "__RGB_STATUS__:"
+
+
+def handle_rgb_color_stdin_line(line: str) -> bool:
+    """Apply a core-theme color sent by the desktop app (subprocess mode)."""
+    if not line.startswith(RGB_COLOR_IPC_PREFIX):
+        return False
+    color = line[len(RGB_COLOR_IPC_PREFIX):].strip()
+    global _pending_rgb_color
+    if _global_rgb_manager is None:
+        # The desktop may change the theme before RGB initialization; keep
+        # the latest color and apply it once the manager exists.
+        _pending_rgb_color = color
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": true, \"pending\": true, \"base_color\": \"{color}\"}}", flush=True)
+        return True
+    try:
+        _global_rgb_manager.set_base_color(color)
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": true, \"base_color\": \"{color}\"}}", flush=True)
+    except Exception as exc:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": false, \"error\": \"{exc}\"}}", flush=True)
+    return True
+
+
+def handle_rgb_status_stdin_line(line: str) -> bool:
+    """Return the RGB manager status as JSON on stdin."""
+    if line != "__RGB_STATUS__":
+        return False
+    if _global_rgb_manager is None:
+        enabled = bool(
+            _global_cfg is not None
+            and getattr(_global_cfg, "rgb_enabled", False)
+        )
+        if not enabled:
+            print(f"{RGB_STATUS_IPC_PREFIX}"
+                  f"{{\"enabled\": false, \"connected\": false}}", flush=True)
+            return True
+        # The server or the RGB stack failed to start. Return the status file
+        # written by the startup path so the GUI shows the real error, not a
+        # false "disabled" or "connected" state.
+        try:
+            from jarvis.rgb.status import read_status
+
+            status = read_status()
+        except Exception:
+            status = None
+        if status is None:
+            status = {
+                "enabled": True,
+                "connected": False,
+                "running": False,
+                "state": "idle",
+                "devices": [],
+                "device_count": 0,
+                "base_color": "",
+                "audio_level": 0.0,
+                "last_error": "OpenRGB server is not ready",
+                "protocol_version": 0,
+                "device_details": [],
+            }
+        print(f"{RGB_STATUS_IPC_PREFIX}{json.dumps(status)}", flush=True)
+        return True
+    try:
+        print(f"{RGB_STATUS_IPC_PREFIX}{json.dumps(_global_rgb_manager.get_status())}", flush=True)
+    except Exception as exc:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"error\": \"{exc}\"}}", flush=True)
+    return True
+
+
+RGB_TEST_COLOR_IPC_PREFIX = "__RGB_TEST_COLOR__:"
+RGB_RECONNECT_IPC_PREFIX = "__RGB_RECONNECT__"
+
+
+def handle_rgb_test_color_stdin_line(line: str) -> bool:
+    """Apply a test/core color sent by the desktop app."""
+    if not line.startswith(RGB_TEST_COLOR_IPC_PREFIX):
+        return False
+    color = line[len(RGB_TEST_COLOR_IPC_PREFIX):].strip()
+    if _global_rgb_manager is None:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": false, \"error\": \"RGB disabled\"}}", flush=True)
+        return True
+    try:
+        _global_rgb_manager.set_base_color(color)
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": true, \"base_color\": \"{color}\"}}", flush=True)
+    except Exception as exc:
+        print(f"{RGB_STATUS_IPC_PREFIX}"
+              f"{{\"ok\": false, \"error\": \"{exc}\"}}", flush=True)
+    return True
+
+
+def handle_rgb_reconnect_stdin_line(line: str) -> bool:
+    """Request a non-blocking RGB reconnect from the desktop app."""
+    if line != RGB_RECONNECT_IPC_PREFIX:
+        return False
+    if _global_rgb_manager is None:
+        cfg = _global_cfg
+        if cfg is None or not getattr(cfg, "rgb_enabled", False):
+            print(f"{RGB_STATUS_IPC_PREFIX}"
+                  f"{{\"ok\": false, \"error\": \"RGB disabled\"}}", flush=True)
+            return True
+
+    def _reconnect():
+        try:
+            if _global_rgb_manager is None:
+                # The server may have been unavailable at startup. Retry the
+                # bounded server wait once, then create/start the RGB stack.
+                if not _ensure_rgb_manager_for_reconnect():
+                    print(f"{RGB_STATUS_IPC_PREFIX}"
+                          f"{{\"ok\": false, \"error\": "
+                          f"\"OpenRGB server is not available\"}}", flush=True)
+                    return
+                ok = True
+            else:
+                ok = _global_rgb_manager.reconnect()
+            import json
+            status = _global_rgb_manager.get_status()
+            print(f"{RGB_STATUS_IPC_PREFIX}" + json.dumps({"ok": ok, **status}), flush=True)
+        except Exception as exc:
+            print(f"{RGB_STATUS_IPC_PREFIX}"
+                  f"{{\"ok\": false, \"error\": \"{exc}\"}}", flush=True)
+
+    threading.Thread(target=_reconnect, daemon=True).start()
+    return True
+
+
+def _write_rgb_disabled_status(error: str | None = None) -> None:
+    """Write a disabled/error status so the GUI never shows stale data."""
+    try:
+        from jarvis.rgb.status import write_status
+
+        write_status({
+            "enabled": False,
+            "connected": False,
+            "running": False,
+            "state": "idle",
+            "devices": [],
+            "device_count": 0,
+            "base_color": "",
+            "audio_level": 0.0,
+            "last_error": error or "RGB disabled",
+            "protocol_version": 0,
+            "device_details": [],
+        })
+    except Exception:
+        pass
+
+
+def _write_rgb_unavailable_status(error: str, base_color: str = "") -> None:
+    """Write an enabled-but-disconnected status so the GUI never lies."""
+    try:
+        from jarvis.rgb.status import write_status
+
+        write_status({
+            "enabled": True,
+            "connected": False,
+            "running": False,
+            "state": "idle",
+            "devices": [],
+            "device_count": 0,
+            "base_color": base_color,
+            "audio_level": 0.0,
+            "last_error": error,
+            "protocol_version": 0,
+            "device_details": [],
+        })
+    except Exception:
+        pass
+
+
+def _install_rgb_tts_callbacks() -> None:
+    """Wire TTS playback start/end to the RGB manager, if one exists."""
+    global _global_rgb_manager
+    if _global_rgb_manager is None:
+        return
+    tts = _global_tts_engine
+    if tts is None or not hasattr(tts, "set_playback_callbacks"):
+        return
+    try:
+        from jarvis.rgb import JarvisRGBState
+
+        def _on_speech_start(request, duration):
+            """TTS playback started -> SPEAKING state."""
+            if _global_rgb_manager is not None:
+                _global_rgb_manager.set_state(JarvisRGBState.SPEAKING)
+
+        def _on_speech_end(request, outcome):
+            """TTS playback finished -> back to IDLE."""
+            if _global_rgb_manager is not None:
+                _global_rgb_manager.set_state(JarvisRGBState.IDLE)
+
+        # _QueuedSpeech.set_playback_callbacks expects two callables
+        # matching _PlaybackStart/_PlaybackEnd signatures.
+        tts.set_playback_callbacks(_on_speech_start, _on_speech_end)
+    except Exception as exc:
+        debug_log(f"RGB TTS audio callback setup failed: {exc}", "rgb")
+
+
+def _start_rgb_components(cfg, theme_name: str, base_color: str) -> bool:
+    """Create, start and wire the RGB manager/visualizer for cfg.
+
+    The OpenRGB server must already be ready before this is called. Returns
+    False and writes an error status if manager/visualizer startup fails.
+    """
+    global _global_rgb_manager, _rgb_audio_visualizer, _pending_rgb_color
+    try:
+        from jarvis.rgb import RGBAudioVisualizer, RGBConfig, RGBStateManager
+
+        device_fragments = list(getattr(cfg, "rgb_devices", []) or [])
+        if not device_fragments:
+            device_fragments = ["HyperX", "ROCCAT"]
+
+        _global_rgb_manager = RGBStateManager(
+            RGBConfig(
+                enabled=True,
+                host=getattr(cfg, "rgb_host", "127.0.0.1"),
+                port=int(getattr(cfg, "rgb_port", 6742)),
+                devices=device_fragments,
+                base_color_hex=base_color,
+                global_brightness=int(getattr(cfg, "rgb_brightness", 80)),
+                animation_speed=float(getattr(cfg, "rgb_animation_speed", 1.0)),
+                audio_reaction=bool(getattr(cfg, "rgb_audio_reaction", True)),
+                test_mode=bool(getattr(cfg, "rgb_test_mode", False)),
+            )
+        )
+        _global_rgb_manager.start()
+
+        # Apply a theme color that arrived before RGB initialization.
+        if _pending_rgb_color:
+            try:
+                _global_rgb_manager.set_base_color(_pending_rgb_color)
+            except Exception:
+                pass
+            _pending_rgb_color = None
+
+        # Feed the visualizer from the actual TTS engine level. No
+        # desktop audio monitor and no synthetic fallback.
+        def _tts_audio_level():
+            engine = _global_tts_engine
+            if engine is None or not hasattr(engine, "get_audio_level"):
+                return 0.0
+            return float(engine.get_audio_level() or 0.0)
+
+        _rgb_audio_visualizer = RGBAudioVisualizer(
+            _global_rgb_manager,
+            audio_provider=_tts_audio_level,
+        )
+        _rgb_audio_visualizer.start()
+        print(
+            f"🎨 OpenRGB RGB integration started "
+            f"(theme {theme_name}, base {base_color})",
+            flush=True,
+        )
+        debug_log("OpenRGB RGB integration started", "rgb")
+        return True
+    except Exception as exc:
+        _global_rgb_manager = None
+        _rgb_audio_visualizer = None
+        _write_rgb_unavailable_status(f"RGB init failed: {exc}", base_color)
+        print(
+            f"  ⚠️ OpenRGB RGB unavailable: "
+            f"{type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        debug_log(f"OpenRGB RGB init failed: {exc}", "rgb")
+        return False
+
+
+def _ensure_rgb_manager_for_reconnect() -> bool:
+    """Ensure the RGB stack exists, starting the server if needed.
+
+    Used by the manual reconnect action when the daemon started before the
+    OpenRGB server was ready. This is a user-initiated retry, not an automatic
+    restart loop.
+    """
+    global _global_rgb_manager, _openrgb_server_manager
+    cfg = _global_cfg
+    if cfg is None or not getattr(cfg, "rgb_enabled", False):
+        return False
+    if _global_rgb_manager is not None:
+        return True
+
+    if _openrgb_server_manager is None:
+        from jarvis.rgb.openrgb_lifecycle import OpenRGBServerManager
+        _openrgb_server_manager = OpenRGBServerManager(
+            host=getattr(cfg, "rgb_host", "127.0.0.1"),
+            port=int(getattr(cfg, "rgb_port", 6742)),
+        )
+
+    with _rgb_start_lock:
+        if _global_rgb_manager is not None:
+            return True
+        from jarvis.core_themes import core_hex, resolve_core_theme
+        theme_name = resolve_core_theme(
+            getattr(cfg, "ui_core_theme", None)
+            or getattr(cfg, "core_theme", None)
+            or getattr(cfg, "ai_core_theme", None)
+        )
+        base_color = core_hex(theme_name)
+        status = _openrgb_server_manager.ensure_running()
+        if not status.ready:
+            _write_rgb_unavailable_status(status.message)
+            print(
+                f"  ⚠️ OpenRGB server unavailable: {status.message}",
+                flush=True,
+            )
+            debug_log(f"OpenRGB server unavailable: {status.message}", "rgb")
+            return False
+        if not _start_rgb_components(cfg, theme_name, base_color):
+            return False
+        _install_rgb_tts_callbacks()
+        return True
+
+
+def _stop_rgb_stack() -> None:
+    """Stop RGB updates, close the SDK connection and stop our server.
+
+    Safe to call repeatedly; globals are cleared so a second shutdown pass
+    (smoke-test cleanup plus the daemon finally block) does not repeat stops.
+    """
+    global _global_rgb_manager, _rgb_audio_visualizer, _openrgb_server_manager
+    if _rgb_audio_visualizer is not None:
+        try:
+            _rgb_audio_visualizer.stop()
+        except Exception:
+            pass
+    if _global_rgb_manager is not None:
+        try:
+            _global_rgb_manager.stop()
+        except Exception:
+            pass
+        debug_log("OpenRGB RGB integration stopped", "rgb")
+    if _openrgb_server_manager is not None:
+        try:
+            _openrgb_server_manager.stop()
+        except Exception as exc:
+            debug_log(f"OpenRGB server stop failed: {exc}", "rgb")
+    _global_rgb_manager = None
+    _rgb_audio_visualizer = None
+    _openrgb_server_manager = None
+
+
+def _on_rgb_ptt_state(state_value: str) -> None:
+    """PTT state callback -> update OpenRGB state manager."""
+    if _global_rgb_manager is None:
+        return
+    try:
+        from jarvis.rgb import JarvisRGBState
+        # _set_state in PushToTalkEngine already maps PTTState values to
+        # lowercase Jarvis state names before invoking this callback.
+        mapping = {
+            "idle": JarvisRGBState.IDLE,
+            "listening": JarvisRGBState.LISTENING,
+            "thinking": JarvisRGBState.THINKING,
+            "speaking": JarvisRGBState.SPEAKING,
+            "error": JarvisRGBState.ERROR,
+        }
+        rgb_state = mapping.get(str(state_value).lower())
+        if rgb_state is not None:
+            _global_rgb_manager.set_state(rgb_state)
+    except Exception:
+        pass
+
+
+def _create_ptt_engine(voice_thread) -> None:
+    """Create the single daemon-owned PTT engine.
+
+    Returns None and logs the real reason when initialization is impossible.
+    The engine is stored on the daemon global so stdin handlers, status
+    emissions and shutdown all use the same instance.
+    """
+    global _global_ptt_engine, _last_ptt_init_error, _global_stt_manager
+    if _global_ptt_engine is not None:
+        print("  🟢 PTT engine already ready", flush=True)
+        return
+    with _ptt_init_lock:
+        if _global_ptt_engine is not None:
+            print("  🟢 PTT engine already ready", flush=True)
+            return
+        _log_ptt_init_state("before engine creation")
+        if _global_cfg is None or isinstance(_global_cfg, str):
+            print("  ⏳ PTT init waiting: daemon config not available/valid", flush=True)
+            debug_log("[PTT-INIT] waiting for daemon config", "ptt")
+            return
+        if _global_stt_manager is None:
+            # The manager is created during daemon startup; recover only a
+            # genuinely missing reference without creating a second manager
+            # when one already exists in the STTManager singleton.
+            try:
+                _global_stt_manager = STTManager.instance(_global_cfg)
+                print("  [PTT-INIT] recovered missing STTManager singleton", flush=True)
+            except Exception as exc:
+                print(f"  [PTT-INIT] cannot obtain STTManager: {type(exc).__name__}: {exc}", flush=True)
+                debug_log(f"[PTT-INIT] cannot obtain STTManager: {exc}", "ptt")
+                return
+        if not isinstance(_global_stt_manager, STTManager):
+            print(
+                "  [PTT-INIT] ERROR: STTManager is not an STTManager instance: "
+                f"{type(_global_stt_manager).__name__}",
+                flush=True,
+            )
+            debug_log("[PTT-INIT] STTManager has wrong type", "ptt")
+            return
+        if voice_thread is not None and not hasattr(voice_thread, "set_capture_paused"):
+            print(
+                "  [PTT-INIT] ERROR: voice_thread lacks capture control: "
+                f"{type(voice_thread).__name__}",
+                flush=True,
+            )
+            debug_log("[PTT-INIT] voice thread invalid", "ptt")
+            return
+
+        print("  [PTT-INIT] STTManager instance available", flush=True)
+        print("  [PTT-INIT] creating engine", flush=True)
+        try:
+            _global_ptt_engine = PushToTalkEngine(
+                _global_cfg,
+                _global_stt_manager,
+                voice_thread,
+                emit=_emit_ptt_event,
+                tts=get_tts_engine(),
+                rgb_callback=_on_rgb_ptt_state,
+            )
+            _last_ptt_init_error = None
+            print("  [PTT-INIT] engine ready", flush=True)
+            debug_log("[PTT-INIT] engine ready", "ptt")
+        except Exception as exc:
+            _global_ptt_engine = None
+            _last_ptt_init_error = exc
+            print(f"  [PTT-INIT] failed: {type(exc).__name__}: {exc}", flush=True)
+            import traceback
+            traceback.print_exc()
+            debug_log(f"[PTT-INIT] failed: {type(exc).__name__}: {exc}", "ptt")
+
+
+def _ensure_ptt_engine() -> Optional[PushToTalkEngine]:
+    """Lazy safety net: create the engine if startup initialization did not."""
+    global _last_ptt_init_error
+    if _global_ptt_engine is not None:
+        return _global_ptt_engine
+    if _global_cfg is None or isinstance(_global_cfg, str):
+        print("  [PTT-INIT] waiting for valid daemon config before PTT request", flush=True)
+        debug_log("[PTT-INIT] waiting for daemon config", "ptt")
+        return None
+    print("  [PTT-INIT] retrying initialization", flush=True)
+    _create_ptt_engine(globals().get("_global_voice_listener"))
+    if _global_ptt_engine is None and _last_ptt_init_error is not None:
+        print(f"  [PTT-INIT] retry failed: {type(_last_ptt_init_error).__name__}: {_last_ptt_init_error}", flush=True)
+    return _global_ptt_engine
 
 
 def handle_chat_query_stdin_line(line: str) -> bool:
@@ -892,6 +1632,10 @@ def _run_daemon(smoke_test: bool = False) -> None:
     global _global_task_manager
     global _warm_profile_graph_listener
     global _global_voice_listener
+    global _global_rgb_manager
+    global _openrgb_server_manager
+    global _rgb_audio_visualizer
+    global _pending_rgb_color
 
     # The lock prevents contenders from resetting a stopping runtime.
     _global_stop_requested = False
@@ -903,9 +1647,14 @@ def _run_daemon(smoke_test: bool = False) -> None:
     print(f"📦 Jarvis {version} ({release_channel})", flush=True)
 
     cfg = load_settings()
+    from .config import get_config_path
+    print(f"📋 Config file: {get_config_path()}", flush=True)
+    print(f"🧠 Using chat model: {cfg.llm_chat_model}", flush=True)
+    print(f"🔗 LLM base URL: {cfg.llm_base_url}", flush=True)
     from .tools.builtin.timer import initialise_timer_manager
     timer_manager = initialise_timer_manager()
     db = Database(cfg.db_path, cfg.sqlite_vss_path)
+
     # Expose cfg + db so the text-chat submission path shares the same store
     # and config as the voice listener (one conversation, one config).
     global _global_cfg, _global_db
@@ -914,8 +1663,11 @@ def _run_daemon(smoke_test: bool = False) -> None:
 
     debug_log("daemon started", "jarvis")
     print("✓ Daemon started", flush=True)
-    print(f"🧠 Using chat model: {cfg.llm_chat_model}", flush=True)
-    print(f"🎤 Using whisper model: {cfg.whisper_model}", flush=True)
+    stt_engine = str(getattr(cfg, "stt_engine", "vosk") or "vosk").lower()
+    if stt_engine == "whisper":
+        print(f"🎤 Using whisper model: {cfg.whisper_model}", flush=True)
+    else:
+        print("🎤 STT engine: Home Assistant Vosk (Wyoming)", flush=True)
 
     # MCP preflight: discover and cache external MCP tools
     mcps = getattr(cfg, "mcps", {}) or {}
@@ -1065,6 +1817,19 @@ def _run_daemon(smoke_test: bool = False) -> None:
         piper_noise_scale=cfg.tts_piper_noise_scale,
         piper_noise_w=cfg.tts_piper_noise_w,
         piper_sentence_silence=cfg.tts_piper_sentence_silence,
+        # Home Assistant parameters
+        home_assistant_url=getattr(
+            cfg, "tts_home_assistant_url",
+            "http://homeassistant.local:8123",
+        ),
+        home_assistant_entity_id=getattr(
+            cfg, "tts_home_assistant_entity_id",
+            "tts.pico_tts",
+        ),
+        home_assistant_token_file=getattr(
+            cfg, "tts_home_assistant_token_file",
+            "~/.config/jarvis/ha_token",
+        ),
     )
     _global_tts_engine = tts  # Expose for face widget speaking animation
     _start_tts_engine(tts)
@@ -1073,18 +1838,104 @@ def _run_daemon(smoke_test: bool = False) -> None:
     if _global_task_manager is not None:
         print("📋 Task service ready", flush=True)
 
+    # --- OpenRGB RGB integration (must init before TTS audio callbacks) ---
+    _global_rgb_manager = None
+    _rgb_audio_visualizer = None
+    _openrgb_server_manager = None
+    try:
+        from jarvis.core_themes import core_hex, resolve_core_theme
+
+        rgb_enabled = bool(getattr(cfg, "rgb_enabled", False))
+        if rgb_enabled:
+            from jarvis.rgb.openrgb_lifecycle import OpenRGBServerManager
+
+            # Default to the two target devices when no fragments are set.
+            # The GUI/advanced config can override this with name fragments.
+            device_fragments = list(getattr(cfg, "rgb_devices", []) or [])
+            if not device_fragments:
+                device_fragments = ["HyperX", "ROCCAT"]
+
+            theme_name = resolve_core_theme(
+                getattr(cfg, "ui_core_theme", None)
+                or getattr(cfg, "core_theme", None)
+                or getattr(cfg, "ai_core_theme", None)
+            )
+            base_color = core_hex(theme_name)
+
+            # Wait for an existing or newly started OpenRGB server before
+            # creating the SDK manager. The wait is bounded and never blocks
+            # the GUI thread: the daemon runs outside the Qt event loop.
+            _openrgb_server_manager = OpenRGBServerManager(
+                host=getattr(cfg, "rgb_host", "127.0.0.1"),
+                port=int(getattr(cfg, "rgb_port", 6742)),
+            )
+            server_status = _openrgb_server_manager.ensure_running()
+            if not server_status.ready:
+                _global_rgb_manager = None
+                _rgb_audio_visualizer = None
+                _write_rgb_unavailable_status(server_status.message, base_color)
+                print(
+                    f"  ⚠️ OpenRGB server unavailable: {server_status.message}",
+                    flush=True,
+                )
+                debug_log(
+                    f"OpenRGB server unavailable: {server_status.message}",
+                    "rgb",
+                )
+            elif not _start_rgb_components(cfg, theme_name, base_color):
+                # _start_rgb_components wrote the error status.
+                pass
+        else:
+            _global_rgb_manager = None
+            _rgb_audio_visualizer = None
+            _openrgb_server_manager = None
+            _write_rgb_disabled_status("RGB disabled")
+            debug_log("OpenRGB RGB integration disabled", "rgb")
+    except Exception as exc:
+        _global_rgb_manager = None
+        _rgb_audio_visualizer = None
+        _write_rgb_unavailable_status(f"RGB init failed: {exc}")
+        print(f"  ⚠️ OpenRGB RGB unavailable: {type(exc).__name__}: {exc}", flush=True)
+        debug_log(f"OpenRGB RGB init failed: {exc}", "rgb")
+
+    # --- OpenRGB TTS audio integration (after RGB init) ---
+    if _rgb_audio_visualizer is not None and _global_rgb_manager is not None:
+        _install_rgb_tts_callbacks()
+
+    if getattr(cfg, "rgb_test_mode", False) and _global_rgb_manager is not None:
+        def _run_rgb_self_test():
+            time.sleep(2.0)
+            if _global_rgb_manager is not None:
+                _global_rgb_manager.test_effect(JarvisRGBState.LISTENING)
+
+        threading.Thread(target=_run_rgb_self_test, daemon=True).start()
+
     # Initialize voice listening (only if dependencies available)
     print("🎤 Preparing speech recognition in the background...", flush=True)
+    _global_stt_manager = STTManager(cfg)
     voice_thread: Optional[threading.Thread] = None
     voice_thread = VoiceListener(
         db, cfg, tts, _global_dialogue_memory,
+        stt_manager=_global_stt_manager,
     )
     voice_thread.start()
     _global_voice_listener = voice_thread
+    _create_ptt_engine(voice_thread)
+    if _global_ptt_engine is None:
+        reason = _last_ptt_init_error
+        if reason is None:
+            reason = "STTManager/config not available"
+        print(f"  ⚠️ PTT engine unavailable: {type(reason).__name__}: {reason}", flush=True)
+        print("  ⚠️ PTT requests will be rejected", flush=True)
+    else:
+        print("  🟢 PTT engine ready", flush=True)
 
-    # Initialize dictation engine (hold-to-dictate)
+    # Initialize dictation engine (hold-to-dictate). In exclusive PTT mode
+    # dictation must not open a competing microphone stream or hotkey.
     dictation = None
-    if bool(getattr(cfg, "dictation_enabled", True)):
+    _ptt_mode = str(getattr(cfg, "voice_control_mode", "wake_word") or "wake_word").lower()
+    _ptt_mode = "push_to_talk" if _ptt_mode in ("ptt", "push_to_talk", "push-to-talk") else "wake_word"
+    if bool(getattr(cfg, "dictation_enabled", True)) and _ptt_mode != "push_to_talk":
         try:
             from .dictation.dictation_engine import DictationEngine as _DE  # noqa: F811
 
@@ -1140,6 +1991,8 @@ def _run_daemon(smoke_test: bool = False) -> None:
         except Exception as e:
             debug_log(f"dictation engine init failed: {e}", "dictation")
             print(f"  ⚠ Dictation not available: {e}", flush=True)
+    elif _ptt_mode == "push_to_talk":
+        print("🎙️ Dictation disabled in exclusive PTT mode", flush=True)
     else:
         print("🎙️ Dictation disabled", flush=True)
 
@@ -1148,6 +2001,9 @@ def _run_daemon(smoke_test: bool = False) -> None:
         timer_manager.shutdown(timeout_sec=0)
         print("SMOKE_TEST_INIT_OK", flush=True)
         debug_log("smoke test: all components initialised successfully", "jarvis")
+
+        # Clean shutdown: stop RGB and audio visualizer first, then engines.
+        _stop_rgb_stack()
 
         # Clean shutdown: stop engines, close database, tear down MCP runtime.
         # The caller is responsible for printing SMOKE_TEST_PASSED / FAILED.
@@ -1232,6 +2088,22 @@ def _run_daemon(smoke_test: bool = False) -> None:
                 # line, which we silently ignore.
                 if handle_voice_pause_stdin_line(stripped):
                     continue
+                if handle_ptt_press_stdin_line(stripped):
+                    continue
+                if handle_ptt_release_stdin_line(stripped):
+                    continue
+                if handle_ptt_confirm_stdin_line(stripped):
+                    continue
+                if handle_ptt_mode_stdin_line(stripped):
+                    continue
+                if handle_rgb_color_stdin_line(stripped):
+                    continue
+                if handle_rgb_status_stdin_line(stripped):
+                    continue
+                if handle_rgb_test_color_stdin_line(stripped):
+                    continue
+                if handle_rgb_reconnect_stdin_line(stripped):
+                    continue
                 if handle_chat_cancel_stdin_line(stripped):
                     continue
                 if handle_chat_new_session_stdin_line(stripped):
@@ -1286,6 +2158,10 @@ def _run_daemon(smoke_test: bool = False) -> None:
         timer_manager.shutdown(timeout_sec=0)
         print("🔄 Daemon shutting down - saving memory...", flush=True)
         debug_log("daemon finally block starting - performing cleanup", "jarvis")
+
+        # Clean shutdown - stop RGB and audio visualizer first (before
+        # engines that might change state), then dictation, voice, etc.
+        _stop_rgb_stack()
 
         # Clean shutdown - stop dictation first
         if dictation is not None:

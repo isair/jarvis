@@ -1,0 +1,9 @@
+# Optional local STT fallback (Whisper). Vosk over Home Assistant is primary.
+faster-whisper==1.2.1
+av>=11
+webrtcvad==2.0.10
+# Apple Silicon only
+mlx-whisper>=0.4.0; sys_platform == "darwin" and platform_machine == "arm64"
+# Windows CUDA (optional)
+nvidia-cublas-cu12>=12.8.0; sys_platform == "win32"
+nvidia-cudnn-cu12>=9.0.0; sys_platform == "win32"

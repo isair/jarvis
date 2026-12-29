@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+import inspect
 import warnings
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -385,6 +386,321 @@ def _preprocess_for_speech(text: str) -> str:
     return result
 
 
+_SPEECH_ABBREVIATIONS = frozenset({
+    "z.b.", "d.h.", "usw.", "bzw.", "ca.", "nr.", "vgl.", "ggf.",
+    "inkl.", "zzgl.", "o.ä.", "etc.", "gv.", "s.o.", "s.u.",
+})
+
+
+def _split_speech_sentences(text: str) -> list[str]:
+    """Split prose into sentences without breaking common abbreviations."""
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    merged: list[str] = []
+    for part in parts:
+        if merged:
+            tail = merged[-1].rstrip()
+            words = tail.split()
+            token = words[-1].lower() if words else ""
+            # "z. B. das ..." must not become a one-word chunk.
+            if token in _SPEECH_ABBREVIATIONS and not part[:1].isupper():
+                merged[-1] = tail + " " + part
+                continue
+        merged.append(part)
+    return merged
+
+
+def _hard_split_speech(text: str, max_chars: int) -> tuple[str, str]:
+    """Split one oversized unit at a word boundary, keeping all characters."""
+    if len(text) <= max_chars:
+        return text, ""
+    cut = text.rfind(" ", 0, max_chars + 1)
+    if cut <= 0:
+        cut = max_chars
+    piece = text[:cut].rstrip()
+    remainder = text[cut:].lstrip()
+    return piece, remainder
+
+
+def _split_speech_text(text: str, max_chars: int = 240,
+                      min_chars: int = 100) -> list[str]:
+    """Split a reply into ordered, playback-sized chunks without losing text.
+
+    Chunks break at sentence boundaries and are hard-split only when a single
+    sentence is larger than the cap. Whitespace at split points is normalised;
+    all words and punctuation-bearing content are preserved.
+    """
+    cleaned = _preprocess_for_speech(text).strip()
+    if not cleaned:
+        return []
+    chunks: list[str] = []
+    current = ""
+    for sentence in _split_speech_sentences(cleaned):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if current and len(current) + 1 + len(sentence) > max_chars:
+            chunks.append(current)
+            current = ""
+        current = sentence if not current else f"{current} {sentence}"
+        while len(current) > max_chars:
+            piece, remainder = _hard_split_speech(current, max_chars)
+            if piece:
+                chunks.append(piece)
+            current = remainder
+    if current:
+        chunks.append(current)
+
+    # Avoid a burst of very short requests; merging short neighbours keeps
+    # synthesis/download overhead low while preserving order.
+    merged: list[str] = []
+    for chunk in chunks:
+        if (merged and len(merged[-1]) < min_chars
+                and len(merged[-1]) + 1 + len(chunk) <= max_chars):
+            merged[-1] = f"{merged[-1]} {chunk}"
+        else:
+            merged.append(chunk)
+    return merged
+
+
+def _speak_accepts_terminal_callback(speak: Callable) -> bool:
+    try:
+        parameters = inspect.signature(speak).parameters
+    except (TypeError, ValueError):
+        return False
+    return ("terminal_callback" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ))
+
+
+def _speak_accepts_performance(speak: Callable) -> bool:
+    try:
+        parameters = inspect.signature(speak).parameters
+    except (TypeError, ValueError):
+        return False
+    return ("performance" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ))
+
+
+def _speak_chunks(tts: Any, text: str, *,
+                  on_speech_started: Optional[Callable[[], None]] = None,
+                  on_speech_finished: Optional[Callable[[str], None]] = None,
+                  cancellation_event: Optional[threading.Event] = None,
+                  performance: Optional[Any] = None,
+                  max_chunk_chars: int = 240,
+                  min_chunk_chars: int = 100,
+                  chunk_timeout_sec: float = 300.0) -> str:
+    """Speak ``text`` in ordered chunks and wait for each chunk to finish.
+
+    The full text is split at sentence boundaries and each chunk is requested
+    with a terminal callback; the caller waits for that chunk to finish before
+    requesting the next. No chunk is dropped, no chunk is played twice, and
+    the terminal callback receives the overall outcome ("completed",
+    "partial" when a chunk failed but later chunks continued, "cancelled",
+    "empty" or "failed").
+
+    TTS doubles that only accept ``speak(text)`` are supported with one
+    request, but they cannot provide completion evidence; the real Home
+    Assistant engine supports terminal callbacks and is always chunked.
+    """
+    if tts is None or not getattr(tts, "enabled", False):
+        return "disabled"
+
+    chunks = _split_speech_text(text, max_chunk_chars, min_chunk_chars)
+    if not chunks:
+        if on_speech_finished is not None:
+            _call_speech_callback(on_speech_finished, ("empty",), "speech")
+        return "empty"
+
+    speak = getattr(tts, "speak", None)
+    if not callable(speak):
+        if on_speech_finished is not None:
+            _call_speech_callback(on_speech_finished, ("failed",), "speech")
+        return "failed"
+
+    if not _speak_accepts_terminal_callback(speak):
+        # Lightweight fake/compat doubles: one request, no completion token.
+        if on_speech_started is not None:
+            try:
+                on_speech_started()
+            except Exception as exc:
+                debug_log(f"Speech start callback failed: {type(exc).__name__}", "tts")
+        try:
+            speak_kwargs = {}
+            if _speak_accepts_performance(speak):
+                speak_kwargs["performance"] = performance
+            speak(text, **speak_kwargs)
+        except Exception as exc:
+            debug_log(f"Speech request failed: {type(exc).__name__}: {exc}", "tts")
+            if on_speech_finished is not None:
+                _call_speech_callback(on_speech_finished, ("failed",), "speech")
+            return "failed"
+        if on_speech_finished is not None:
+            _call_speech_callback(on_speech_finished, ("completed",), "speech")
+        return "completed"
+
+    if on_speech_started is not None:
+        try:
+            on_speech_started()
+        except Exception as exc:
+            debug_log(f"Speech start callback failed: {type(exc).__name__}", "tts")
+
+    total = len(chunks)
+    outcome = "completed"
+    for index, chunk in enumerate(chunks, start=1):
+        if cancellation_event is not None and cancellation_event.is_set():
+            outcome = "cancelled"
+            break
+
+        chunk_outcome = "failed"
+        for attempt in range(2):
+            finished = threading.Event()
+            state = {"value": "failed"}
+
+            def _terminal(terminal_outcome: str, _finished=finished, _state=state) -> None:
+                if terminal_outcome in ("completed", "failed", "cancelled", "interrupted"):
+                    state["value"] = terminal_outcome
+                else:
+                    state["value"] = "failed"
+                _finished.set()
+
+            try:
+                speak_kwargs = {
+                    "terminal_callback": _terminal,
+                    "cancellation_event": cancellation_event,
+                }
+                if _speak_accepts_performance(speak):
+                    speak_kwargs["performance"] = performance
+                speak(chunk, **speak_kwargs)
+            except Exception as exc:
+                debug_log(
+                    f"Speech chunk {index}/{total} failed (attempt {attempt + 1}): "
+                    f"{type(exc).__name__}: {exc}",
+                    "tts",
+                )
+                chunk_outcome = "failed"
+            else:
+                if not finished.wait(timeout=chunk_timeout_sec):
+                    debug_log(
+                        f"Speech chunk {index}/{total} did not report completion "
+                        f"within {chunk_timeout_sec:.0f}s",
+                        "tts",
+                    )
+                    chunk_outcome = "failed"
+                else:
+                    chunk_outcome = state["value"]
+            if chunk_outcome in ("completed", "cancelled"):
+                break
+
+        if chunk_outcome == "cancelled":
+            outcome = "cancelled"
+            break
+        if chunk_outcome == "interrupted":
+            # A stop command interrupted the active chunk; do not continue
+            # with the remaining chunks of this reply.
+            outcome = "cancelled"
+            break
+        if chunk_outcome != "completed":
+            # Keep the remaining chunks queued rather than dropping them; the
+            # overall outcome reports the partial delivery explicitly.
+            outcome = "partial"
+            debug_log(
+                f"Speech chunk {index}/{total} not completed; continuing",
+                "tts",
+            )
+
+    if on_speech_finished is not None:
+        _call_speech_callback(on_speech_finished, (outcome,), "speech")
+    return outcome
+
+
+def speak_full_reply(tts: Any, text: str, *,
+                    on_speech_started: Optional[Callable[[], None]] = None,
+                    on_speech_finished: Optional[Callable[[str], None]] = None,
+                    cancellation_event: Optional[threading.Event] = None,
+                    performance: Optional[Any] = None,
+                    max_chunk_chars: int = 240,
+                    min_chunk_chars: int = 100,
+                    chunk_timeout_sec: float = 300.0) -> str:
+    """Synthesize and play a complete reply, waiting for every chunk.
+
+    See :func:`_speak_chunks` for chunking and outcome semantics. The reply
+    engine uses this synchronous form so it cannot return before audible
+    playback is finished.
+    """
+    return _speak_chunks(
+        tts, text,
+        on_speech_started=on_speech_started,
+        on_speech_finished=on_speech_finished,
+        cancellation_event=cancellation_event,
+        performance=performance,
+        max_chunk_chars=max_chunk_chars,
+        min_chunk_chars=min_chunk_chars,
+        chunk_timeout_sec=chunk_timeout_sec,
+    )
+
+
+class SpeechHandle:
+    """Cancellation handle returned by :func:`speak_full_reply_async`."""
+
+    def __init__(self, cancellation_event: threading.Event, tts: Any,
+                 done: threading.Event) -> None:
+        self._cancellation_event = cancellation_event
+        self._tts = tts
+        self._done = done
+
+    def cancel(self) -> None:
+        self._cancellation_event.set()
+        interrupt = getattr(self._tts, "interrupt", None)
+        if callable(interrupt):
+            try:
+                interrupt()
+            except Exception as exc:
+                debug_log(f"Speech interrupt failed: {type(exc).__name__}", "tts")
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self._done.wait(timeout=timeout)
+
+
+def speak_full_reply_async(tts: Any, text: str, *,
+                          on_speech_started: Optional[Callable[[], None]] = None,
+                          on_speech_finished: Optional[Callable[[str], None]] = None,
+                          cancellation_event: Optional[threading.Event] = None,
+                          performance: Optional[Any] = None,
+                          max_chunk_chars: int = 240,
+                          min_chunk_chars: int = 100,
+                          chunk_timeout_sec: float = 300.0) -> SpeechHandle:
+    """Start the central chunked speech pipeline and return a cancellable handle.
+
+    The pipeline runs on a daemon thread so timer notifications can start
+    their alarm immediately while still playing the complete text in order.
+    The returned handle's ``cancel`` stops the current chunk and prevents
+    remaining chunks from starting.
+    """
+    cancellation = cancellation_event or threading.Event()
+    done = threading.Event()
+
+    def _runner() -> None:
+        try:
+            _speak_chunks(
+                tts, text,
+                on_speech_started=on_speech_started,
+                on_speech_finished=on_speech_finished,
+                cancellation_event=cancellation,
+                performance=performance,
+                max_chunk_chars=max_chunk_chars,
+                min_chunk_chars=min_chunk_chars,
+                chunk_timeout_sec=chunk_timeout_sec,
+            )
+        finally:
+            done.set()
+
+    threading.Thread(target=_runner, daemon=True).start()
+    return SpeechHandle(cancellation, tts, done)
+
+
 def _call_speech_callback(callback: Callable, arguments: tuple, label: str) -> None:
     """Isolate observer failures, including cancellation of an observer's own task."""
     try:
@@ -407,6 +723,7 @@ class SpeechRequest:
     terminal_callback: Optional[Callable[[str], None]] = None
     _interrupt_callback: Optional[Callable[['SpeechRequest'], None]] = None
     cancellation_event: Optional[threading.Event] = field(default=None, repr=False, kw_only=True)
+    performance: Optional[Any] = field(default=None, repr=False, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _active: bool = field(default=False, init=False)
     _cancelled: bool = field(default=False, init=False)
@@ -501,6 +818,10 @@ class _QueuedSpeech:
         self._active_request: Optional[SpeechRequest] = None
         self._preparation_started_at = 0.0
         self._playback_callbacks: tuple[Optional[_PlaybackStart], Optional[_PlaybackEnd]] = (None, None)
+        # Actual TTS audio level for the RGB visualizer (0.0-1.0).
+        self._audio_level = 0.0
+        self._audio_level_provider = None
+        self._audio_error: Optional[str] = None
 
     def preparing_request_at(self, capture_time: float) -> Optional[SpeechRequest]:
         """Identify still-active speech whose synthesis overlaps this capture."""
@@ -518,6 +839,37 @@ class _QueuedSpeech:
         """Observe future playback, retaining the matching termination callback."""
         with self._lifecycle_lock:
             self._playback_callbacks = started, finished
+
+    def set_audio_level_provider(self, provider) -> None:
+        """Receive the actual TTS RMS level (0.0-1.0) during playback."""
+        self._audio_level_provider = provider
+
+    def get_audio_level(self) -> float:
+        """Return the latest actual TTS audio level (0.0-1.0)."""
+        return self._audio_level
+
+    def get_audio_error(self) -> Optional[str]:
+        """Return the last audio-envelope error, if any."""
+        return self._audio_error
+
+    def _publish_audio_level(self, level: float) -> None:
+        self._audio_level = max(0.0, min(1.0, float(level)))
+        if self._audio_level_provider is not None:
+            try:
+                self._audio_level_provider(self._audio_level)
+            except Exception:
+                pass
+
+    def _update_audio_from_envelope(self, envelope: list[float],
+                                   duration: float, elapsed: float) -> None:
+        if not envelope:
+            if self._audio_error is None:
+                self._audio_error = "TTS audio envelope unavailable"
+            self._publish_audio_level(0.0)
+            return
+        self._audio_error = None
+        from jarvis.rgb.tts_audio import level_at
+        self._publish_audio_level(level_at(envelope, duration, elapsed))
 
     def _begin_playback(self, request: SpeechRequest, duration: float) -> bool:
         with self._lifecycle_lock:
@@ -543,7 +895,8 @@ class _QueuedSpeech:
         callback = request._playback_callbacks[0]
         if callback is not None:
             _call_speech_callback(callback, (request, duration), 'playback start')
-        return not self._stop.is_set() and not request.abandoned
+        result = not self._stop.is_set() and not request.abandoned
+        return result
 
     def start(self) -> None:
         with self._lifecycle_lock:
@@ -607,10 +960,12 @@ class _QueuedSpeech:
     def speak(self, text: str, completion_callback: Optional[Callable[[], None]] = None,
               duration_callback: Optional[Callable[[float], None]] = None, *,
               terminal_callback: Optional[Callable[[str], None]] = None,
-              cancellation_event: Optional[threading.Event] = None) -> SpeechRequest:
+              cancellation_event: Optional[threading.Event] = None,
+              performance: Optional[Any] = None) -> SpeechRequest:
         request = SpeechRequest(text, completion_callback, duration_callback,
                                 terminal_callback, self._interrupt_request,
-                                cancellation_event=cancellation_event)
+                                cancellation_event=cancellation_event,
+                                performance=performance)
         admitted = False
         outcome = 'rejected'
         try:
@@ -786,6 +1141,8 @@ class ChatterboxTTS(_QueuedSpeech):
                 warnings.warn("Chatterbox TTS not available, skipping speech synthesis")
                 return False
 
+            self._publish_audio_level(0.0)
+
             # Generate audio using Chatterbox
             import tempfile
             import pygame
@@ -806,6 +1163,18 @@ class ChatterboxTTS(_QueuedSpeech):
             exact_duration = wav.shape[-1] / self._model.sr
             debug_log(f"Chatterbox TTS synthesis complete: {exact_duration:.2f}s", "tts")
 
+            # Build an envelope from the actual generated TTS audio.
+            try:
+                import numpy as np
+                audio_np = wav.detach().cpu().numpy()
+                if audio_np.ndim > 1:
+                    audio_np = audio_np.mean(axis=0)
+                from jarvis.rgb.tts_audio import rms_envelope
+                audio_envelope = rms_envelope(audio_np, self._model.sr)
+            except Exception as exc:
+                audio_envelope = []
+                self._audio_error = f"Chatterbox audio envelope failed: {exc}"
+
             # Notify listener of exact duration for precise echo detection
             if request.duration_callback is not None:
                 _call_speech_callback(request.duration_callback, (exact_duration,), 'duration')
@@ -824,6 +1193,7 @@ class ChatterboxTTS(_QueuedSpeech):
                 pygame.mixer.music.load(tmp_path)
                 if not self._begin_playback(request, exact_duration):
                     return False
+                playback_started = time.time()
                 with self._lifecycle_lock:
                     if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
                         return False
@@ -834,9 +1204,13 @@ class ChatterboxTTS(_QueuedSpeech):
                     if self._should_interrupt.is_set() or request.abandoned:
                         pygame.mixer.music.stop()
                         break
+                    self._update_audio_from_envelope(
+                        audio_envelope, exact_duration, time.time() - playback_started
+                    )
                     pygame.time.wait(100)  # Check every 100ms
 
             finally:
+                self._publish_audio_level(0.0)
                 # Cleanup
                 pygame.mixer.quit()
                 try:
@@ -1016,7 +1390,7 @@ class PiperTTS(_QueuedSpeech):
             if self._stop.is_set() or request.abandoned:
                 return False
             self._should_interrupt.clear()
-
+        self._publish_audio_level(0.0)
 
         try:
             # Initialize on first use
@@ -1072,6 +1446,14 @@ class PiperTTS(_QueuedSpeech):
             exact_duration = len(full_audio) / self._sample_rate
             debug_log(f"Piper TTS synthesis complete: {exact_duration:.2f}s, {len(full_audio)} samples", "tts")
 
+            # Build an envelope from the actual TTS samples (not system audio).
+            try:
+                from jarvis.rgb.tts_audio import rms_envelope
+                audio_envelope = rms_envelope(full_audio, self._sample_rate)
+            except Exception as exc:
+                audio_envelope = []
+                self._audio_error = f"Piper audio envelope failed: {exc}"
+
             # Notify listener of exact duration for precise echo detection
             if request.duration_callback is not None:
                 _call_speech_callback(request.duration_callback, (exact_duration,), 'duration')
@@ -1119,6 +1501,7 @@ class PiperTTS(_QueuedSpeech):
                     )
                 if not self._begin_playback(request, exact_duration):
                     return False
+                playback_started = time.time()
                 with self._lifecycle_lock, self._audio_lock:
                     if self._stop.is_set() or request.abandoned:
                         return False
@@ -1131,6 +1514,9 @@ class PiperTTS(_QueuedSpeech):
                         with portaudio_lock:
                             stream.abort()
                         break
+                    self._update_audio_from_envelope(
+                        audio_envelope, exact_duration, time.time() - playback_started
+                    )
                     time.sleep(0.05)
             finally:
                 with self._audio_lock:
@@ -1142,6 +1528,7 @@ class PiperTTS(_QueuedSpeech):
                             stream.close()
                     except Exception as exc:
                         debug_log(f'Piper stream cleanup failed: {type(exc).__name__}', 'tts')
+                self._publish_audio_level(0.0)
 
             actual_duration = time.time() - start_time
             successful = drained.is_set() and not callback_failed.is_set()
@@ -1157,6 +1544,269 @@ class PiperTTS(_QueuedSpeech):
 
 
     # Loopback guard helpers (same interface as TextToSpeech)
+    def is_speaking(self) -> bool:
+        return self._is_speaking.is_set()
+
+    def get_last_spoken_text(self) -> str:
+        return self._last_spoken_text
+
+
+
+class HomeAssistantTTS(_QueuedSpeech):
+    """Home Assistant TTS with local MP3 playback through mpg123."""
+
+    def __init__(
+        self,
+        enabled: bool = True,
+        voice: Optional[str] = None,
+        rate: Optional[int] = None,
+        base_url: str = "http://homeassistant.local:8123",
+        entity_id: str = "tts.pico_tts",
+        token_file: str = "~/.config/jarvis/ha_token",
+    ) -> None:
+        self.enabled = enabled
+        self.voice = voice
+        self.rate = rate or 200
+        self.base_url = base_url.rstrip("/")
+        self.entity_id = entity_id
+        self.token_file = Path(token_file).expanduser()
+        self.player = shutil.which("mpg123")
+        self._player_process = None
+        self._player_lock = threading.Lock()
+        super().__init__()
+
+    def _prepare_speech(self) -> tuple[bool, Optional[str]]:
+        if not self.player:
+            return False, "mpg123 wurde nicht gefunden"
+        if not self.token_file.is_file():
+            return False, f"Home Assistant Token-Datei fehlt: {self.token_file}"
+        if not os.access(self.token_file, os.R_OK):
+            return False, "Home Assistant Token-Datei ist nicht lesbar"
+        try:
+            token = self.token_file.read_text().strip()
+        except OSError:
+            return False, "Home Assistant Token-Datei kann nicht gelesen werden"
+        if not token:
+            return False, "Home Assistant Token-Datei ist leer"
+        return True, None
+
+    def interrupt(self) -> None:
+        self._interrupt_active_request()
+        with self._player_lock:
+            process = self._player_process
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+
+    def _speak_once(self, request: SpeechRequest) -> bool:
+        import requests
+
+        temp_path = None
+        process = None
+        performance = getattr(request, "performance", None)
+        syn_start = syn_end = dl_start = dl_end = pb_start = None
+        success = False
+
+        with self._lifecycle_lock:
+            if self._stop.is_set() or request.abandoned:
+                return False
+            self._should_interrupt.clear()
+
+        try:
+            try:
+                token = self.token_file.read_text().strip()
+                if not token:
+                    raise RuntimeError("Home Assistant Token-Datei ist leer")
+            except OSError as exc:
+                debug_log(f"Home Assistant TTS token read failed: {exc}", "tts")
+                return False
+
+            headers = {"Authorization": f"Bearer {token}"}
+
+            syn_start = time.perf_counter()
+            response = requests.post(
+                f"{self.base_url}/api/tts_get_url",
+                headers=headers,
+                json={
+                    "engine_id": self.entity_id,
+                    "message": request.text,
+                },
+                timeout=(5, 30),
+            )
+            response.raise_for_status()
+            result = response.json()
+            syn_end = time.perf_counter()
+
+            audio_path = result.get("path")
+            if (
+                not isinstance(audio_path, str)
+                or not audio_path.startswith("/")
+                or audio_path.startswith("//")
+                or ".." in audio_path.split("/")
+            ):
+                raise RuntimeError("Home Assistant lieferte einen ungültigen Audiopfad")
+
+            if self._should_interrupt.is_set() or request.abandoned:
+                return False
+
+            dl_start = time.perf_counter()
+            with requests.get(
+                f"{self.base_url}{audio_path}",
+                headers=headers,
+                stream=True,
+                timeout=(5, 30),
+            ) as audio_response:
+                audio_response.raise_for_status()
+
+                fd, temp_path = tempfile.mkstemp(
+                    prefix="jarvis-ha-tts-",
+                    suffix=".mp3",
+                )
+                total = 0
+
+                with os.fdopen(fd, "wb") as audio_file:
+                    for chunk in audio_response.iter_content(64 * 1024):
+                        if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
+                            return False
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > 30 * 1024 * 1024:
+                            raise RuntimeError("TTS-Audiodatei überschreitet 30 MB")
+                        audio_file.write(chunk)
+
+            if total == 0:
+                raise RuntimeError("Home Assistant lieferte eine leere Audiodatei")
+
+            dl_end = time.perf_counter()
+            duration = max(1.0, len(request.text.split()) / max(1, self.rate) * 60)
+
+            # Build an envelope from the actual downloaded TTS audio.
+            audio_envelope: list[float] = []
+            try:
+                from jarvis.rgb.tts_audio import decode_mp3, rms_envelope
+                decoded = decode_mp3(temp_path)
+                if decoded is not None:
+                    audio_samples, audio_rate = decoded
+                    audio_envelope = rms_envelope(audio_samples, audio_rate)
+                    decoded_duration = len(audio_samples) / audio_rate
+                    if 0.1 <= decoded_duration <= 120.0:
+                        duration = decoded_duration
+                    else:
+                        self._audio_error = (
+                            "HA TTS decoded duration implausible; using estimate"
+                        )
+                else:
+                    self._audio_error = "HA TTS audio decode failed"
+            except Exception as exc:
+                audio_envelope = []
+                self._audio_error = f"HA TTS audio envelope failed: {exc}"
+
+            if request.duration_callback:
+                request.duration_callback(duration)
+
+            if not self._begin_playback(request, duration):
+                return False
+
+            if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
+                return False
+
+            pb_start = time.perf_counter()
+            playback_started = time.time()
+            if performance is not None:
+                performance.mark_playback_start()
+            process = subprocess.Popen(
+                [self.player, "-q", temp_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+            with self._player_lock:
+                self._player_process = process
+                should_stop = (
+                    self._stop.is_set()
+                    or self._should_interrupt.is_set()
+                    or request.abandoned
+                )
+
+            if should_stop and process.poll() is None:
+                process.terminate()
+
+            while process.poll() is None:
+                if self._stop.is_set() or self._should_interrupt.is_set() or request.abandoned:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    self._publish_audio_level(0.0)
+                    return False
+                self._update_audio_from_envelope(
+                    audio_envelope, duration, time.time() - playback_started
+                )
+                time.sleep(0.05)
+
+            pb_end = time.perf_counter()
+            success = process.returncode == 0
+            return success
+
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                with self._player_lock:
+                    if self._player_process is process:
+                        self._player_process = None
+
+            self._publish_audio_level(0.0)
+            self._is_speaking.clear()
+
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    debug_log("Could not remove temporary TTS audio file", "tts")
+
+            if performance is not None:
+                if syn_start is not None:
+                    if syn_end is not None:
+                        performance.add_phase(
+                            "tts_synthesis", (syn_end - syn_start) * 1000.0,
+                        )
+                    else:
+                        performance.add_phase(
+                            "tts_synthesis",
+                            (time.perf_counter() - syn_start) * 1000.0,
+                            "failed",
+                        )
+                if dl_start is not None:
+                    if dl_end is not None:
+                        performance.add_phase(
+                            "audio_download", (dl_end - dl_start) * 1000.0,
+                        )
+                    else:
+                        performance.add_phase(
+                            "audio_download",
+                            (time.perf_counter() - dl_start) * 1000.0,
+                            "failed",
+                        )
+                if pb_start is not None:
+                    performance.mark_playback_end()
+                    performance.add_phase(
+                        "playback",
+                        (time.perf_counter() - pb_start) * 1000.0,
+                        "completed" if success else "failed",
+                    )
+
     def is_speaking(self) -> bool:
         return self._is_speaking.is_set()
 
@@ -1181,6 +1831,9 @@ def create_tts_engine(
     piper_noise_scale: float = 0.667,
     piper_noise_w: float = 0.8,
     piper_sentence_silence: float = 0.2,
+    home_assistant_url: str = "http://homeassistant.local:8123",
+    home_assistant_entity_id: str = "tts.pico_tts",
+    home_assistant_token_file: str = "~/.config/jarvis/ha_token",
 ):
     """Factory function to create the appropriate TTS engine.
 
@@ -1188,6 +1841,15 @@ def create_tts_engine(
     - "piper" (default): Neural TTS with auto-download, exact duration tracking
     - "chatterbox": AI voice with emotion control (requires PyTorch)
     """
+    if engine.lower() == "home_assistant":
+        return HomeAssistantTTS(
+            enabled=enabled,
+            voice=voice,
+            rate=rate,
+            base_url=home_assistant_url,
+            entity_id=home_assistant_entity_id,
+            token_file=home_assistant_token_file,
+        )
     if engine.lower() == "chatterbox":
         return ChatterboxTTS(
             enabled=enabled,

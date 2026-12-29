@@ -187,15 +187,15 @@ def get_required_models() -> List[str]:
     """Get the Ollama models that must be present locally, given the active
     providers.
 
-    Only models that actually run on Ollama are required:
-    - Chat model + intent-judge model — when the chat provider is Ollama
-      (both run through the chat backend). Skipped for an OpenAI-compatible
-      chat provider, where those are remote model names, not Ollama pulls.
-    - Embedding model — when the effective embedding provider is Ollama
-      (covers the advanced split where chat is remote but embeddings are
-      local). Skipped when embeddings are remote.
+    Only models that actually run locally are required:
+    - Chat model — when the chat provider is Ollama. With LM Studio the
+      model is loaded by LM Studio, not by the Jarvis/Ollama stack.
+    - Embedding model — only when embeddings are explicitly enabled and
+      the embedding provider is Ollama. Embeddings are off by default, so
+      a normal install requires no embedding model.
 
-    A pure OpenAI-compatible setup therefore requires nothing locally.
+    There is no fast/intent model: routing is deterministic and every LLM
+    context uses the single chat model.
     """
     try:
         cfg = load_settings()
@@ -203,31 +203,22 @@ def get_required_models() -> List[str]:
         embed_provider = getattr(cfg, "embedding_provider", "") or llm_provider
         models = []
 
-        # Chat model runs on the chat provider's backend.
-        if llm_provider != "openai_compatible":
-            if cfg.ollama_chat_model:
-                models.append(cfg.ollama_chat_model)
+        if llm_provider == "ollama" and cfg.ollama_chat_model:
+            models.append(cfg.ollama_chat_model)
 
-        # Embedding model runs on the embedding provider's backend.
-        if embed_provider != "openai_compatible":
-            if cfg.ollama_embed_model and cfg.ollama_embed_model not in models:
-                models.append(cfg.ollama_embed_model)
-
-        # The fast model powers voice intent classification and the other
-        # real-time passes, but is only an Ollama pull when the chat
-        # provider is Ollama (config load resolves it per provider).
-        if llm_provider != "openai_compatible":
-            fast_model = getattr(cfg, "fast_model", DEFAULT_FAST_MODEL)
-            if fast_model and fast_model not in models:
-                models.append(fast_model)
+        # Embeddings are optional but, when explicitly enabled on Ollama,
+        # their model must be present locally regardless of the chat provider.
+        if (getattr(cfg, "embeddings_enabled", False)
+                and embed_provider == "ollama"
+                and cfg.ollama_embed_model
+                and cfg.ollama_embed_model not in models):
+            models.append(cfg.ollama_embed_model)
 
         return models
     except Exception:
-        # Default models if config can't be loaded
-        defaults = [DEFAULT_CHAT_MODEL, DEFAULT_EMBEDDING_MODEL]
-        if DEFAULT_FAST_MODEL not in defaults:
-            defaults.append(DEFAULT_FAST_MODEL)
-        return defaults
+        # Default chat model if config can't be loaded; no embedding/fast
+        # model is required by default.
+        return [DEFAULT_CHAT_MODEL]
 
 
 def resolve_ollama_path() -> str:
@@ -1222,11 +1213,11 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             form, "Embedding model (optional)",
             "Optional, for memory search")
 
-        # Fast model link toggle + selector
-        self._openai_linked = False
-        self._openai_link_cb = QCheckBox(
-            "Use chat model for fast tasks")
-        self._openai_link_cb.setChecked(False)
+        # Single-model mode: no fast/intent selector.
+        self._openai_linked = True
+        self._openai_link_cb = QCheckBox("Use chat model for fast tasks")
+        self._openai_link_cb.setChecked(True)
+        self._openai_link_cb.setVisible(False)
         self._openai_link_cb.setStyleSheet("font-size: 13px; color: #e4e4e7; padding: 4px 0;")
         self._openai_link_cb.toggled.connect(self._on_openai_link_toggled)
         form.addWidget(self._openai_link_cb)
@@ -1245,8 +1236,8 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         self._fast_model_combo.currentTextChanged.connect(
             lambda *_: self.completeChanged.emit())
         form.addWidget(self._fast_model_combo)
-        self._fast_label.setVisible(True)
-        self._fast_model_combo.setVisible(True)
+        self._fast_label.setVisible(False)
+        self._fast_model_combo.setVisible(False)
 
         # Shown only when the probe finds the server can't embed: a one-click
         # way to keep full semantic memory by routing embeddings to Ollama.
@@ -1652,8 +1643,10 @@ class OpenAICompatiblePage(ScrollableWizardPage):
                          default=(chat_models[0] if chat_models else ""))
         self._fill_combo(self._embed_model_combo, embed_models or models, blank=True,
                          default=(embed_models[0] if embed_models else ""))
-        self._fill_combo(self._fast_model_combo, models, blank=True,
-                         default=self._preferred_fast_default(models))
+        # No separate fast model; keep the hidden selector aligned.
+        self._fast_model_combo.setCurrentText(
+            self._chat_model_combo.currentText().strip()
+        )
         self._refresh_memory_display()
 
     def _fill_combo(self, combo, items, *, blank: bool, default: str):
@@ -1681,13 +1674,15 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         self._api_key_input.setText(str(config.get("llm_api_key", "") or ""))
         self._chat_model_combo.setCurrentText(str(config.get("llm_chat_model", "") or ""))
         self._embed_model_combo.setCurrentText(str(config.get("embedding_model", "") or ""))
-        saved_fast = str(config.get("fast_model", "") or "")
-        self._fast_model_combo.setCurrentText(saved_fast)
-        if saved_fast:
-            self._openai_linked = False
-            self._openai_link_cb.setChecked(False)
-            self._fast_label.setVisible(True)
-            self._fast_model_combo.setVisible(True)
+        # Single-model mode: ignore retired fast_model values.
+        self._fast_model_combo.setCurrentText(
+            str(config.get("llm_chat_model", "") or "")
+        )
+        self._openai_linked = True
+        self._openai_link_cb.setChecked(True)
+        self._openai_link_cb.setVisible(False)
+        self._fast_label.setVisible(False)
+        self._fast_model_combo.setVisible(False)
         self._use_ollama_embed.setVisible(False)
         self._connect_status.setText("")
         self._refresh_memory_runtime()
@@ -1770,14 +1765,8 @@ class OpenAICompatiblePage(ScrollableWizardPage):
                 else:
                     config.pop("embedding_model", None)
 
-            # Save fast model: when linked it's left empty (defaults to chat)
-            # Save fast model: write only when unlinked and non-empty
-            is_linked = True  # safe default (backward compat for __new__-constructed pages)
-            try:
-                is_linked = self._openai_linked
-            except Exception:
-                pass
-            config["fast_model"] = fast_model if (not is_linked and fast_model) else ""
+            # Single-model mode: never persist a separate fast model.
+            config["fast_model"] = ""
 
             config_path.parent.mkdir(parents=True, exist_ok=True)
             _save_json(config_path, config)
@@ -2160,9 +2149,10 @@ class ModelsPage(ScrollableWizardPage):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTitle("")
-        self._linked = False
+        self._linked = True
         self._chat_model = DEFAULT_CHAT_MODEL
-        self._fast_model = DEFAULT_FAST_MODEL
+        # One model for every LLM context: no fast/intent model.
+        self._fast_model = DEFAULT_CHAT_MODEL
         self._detected_vram_mb = None
 
         layout = QVBoxLayout()
@@ -2174,26 +2164,27 @@ class ModelsPage(ScrollableWizardPage):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Jarvis needs a chat model (conversations) and a fast model "
-            "(voice intent, tool routing). Pick them separately for "
-            "best VRAM usage."
+            "Jarvis uses one chat model (Qwen 2.5 Coder 0.5B on LM Studio) "
+            "for conversations and deterministic local routing. There is no "
+            "separate fast/intent model."
         )
         subtitle.setObjectName("subtitle")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
         layout.addSpacing(8)
 
-        # Link toggle (off by default — separate models recommended)
+        # Single-model mode: the link toggle and fast-model selector are
+        # intentionally hidden so a second model cannot be loaded.
         self._link_cb = QCheckBox("\u2699\ufe0f Use same model for both roles")
-        self._link_cb.setChecked(False)
+        self._link_cb.setChecked(True)
+        self._link_cb.setVisible(False)
         self._link_cb.setStyleSheet("font-size: 14px; color: #e4e4e7; padding: 4px 0;")
         self._link_cb.toggled.connect(self._on_link_toggled)
         layout.addWidget(self._link_cb)
 
         hint = QLabel(
-            "When linked, one model handles both chat and fast tasks "
-            "(shares VRAM). Separate models let you pick a lightweight "
-            "fast model."
+            "One model handles chat, planning and any remaining LLM calls. "
+            "Simple commands never call a model at all."
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 11px; color: #71717a; padding: 0 0 0 24px;")
@@ -2243,6 +2234,7 @@ class ModelsPage(ScrollableWizardPage):
             self._fast_combo.addItem(f"{info['name']}  •  VRAM: {info['vram']}", mid)
         self._fast_combo.setCurrentIndex(self._fast_combo.findData(self._fast_model))
         self._fast_combo.currentIndexChanged.connect(self._on_fast_combo_changed)
+        self._fast_combo.setVisible(False)
         card_layout.addWidget(self._fast_combo)
 
         layout.addWidget(selection_card)
@@ -2379,25 +2371,8 @@ class ModelsPage(ScrollableWizardPage):
         self._update_models_display()
 
     def _constrain_fast_model(self):
-        """Keep a fitting choice, or select a replacement with the smallest fallback."""
-        overhead = self._EMBED_VRAM_MB + self._whisper_vram_mb()
-        chat_mb = required_vram_mb(self._chat_model) or 0
-
-        def fits(model):
-            fast_mb = required_vram_mb(model) or 0
-            total = chat_mb + overhead
-            if model != self._chat_model:
-                total += fast_mb
-            return (fast_mb <= chat_mb
-                    and (self._detected_vram_mb is None or total <= self._detected_vram_mb))
-
-        if fits(self._fast_model):
-            return
-        candidates = sorted(self._FAST_MODEL_IDS,
-                            key=lambda model: required_vram_mb(model) or 0,
-                            reverse=True)
-        self._fast_model = next((model for model in candidates if fits(model)), candidates[-1])
-        debug_log(f"Fast model memory recommendation: {self._fast_model}", "setup")
+        """There is no separate fast model; keep both roles on the chat model."""
+        self._fast_model = self._chat_model
 
     def _sync_combo_states(self):
         """Sync combo selections to reflect current model choices."""
@@ -2411,16 +2386,17 @@ class ModelsPage(ScrollableWizardPage):
         self._update_models_display()
 
     def _refresh_vram_display(self):
-        overhead = self._EMBED_VRAM_MB + self._whisper_vram_mb()
-        fv = required_vram_mb(self._fast_model) or 0
+        # Single model: no separate fast VRAM bucket. Embeddings are opt-in
+        # and only counted when enabled.
+        overhead = self._whisper_vram_mb()
+        try:
+            if load_settings().embeddings_enabled and load_settings().embedding_model:
+                overhead += self._EMBED_VRAM_MB
+        except Exception:
+            pass
         cv = required_vram_mb(self._chat_model) or 0
-        if self._linked or self._fast_model == self._chat_model:
-            total = cv + overhead
-            detail = f"(chat {cv // 1024} GB + embed+whisper {overhead // 1024} GB — shared VRAM)"
-        else:
-            total = fv + cv + overhead
-            detail = (f"(fast {fv // 1024} GB + chat {cv // 1024} GB "
-                      f"+ embed+whisper {overhead // 1024} GB)")
+        total = cv + overhead
+        detail = f"(chat {cv // 1024} GB + whisper/embed {overhead // 1024} GB)"
         tg = total / 1024
         if self._detected_vram_mb is not None:
             dg = self._detected_vram_mb / 1024
@@ -2453,9 +2429,11 @@ class ModelsPage(ScrollableWizardPage):
         except Exception:
             pass
         req = [self._chat_model]
-        if self._fast_model not in req:
-            req.append(self._fast_model)
-        if em not in req:
+        try:
+            embeddings_enabled = bool(load_settings().embeddings_enabled)
+        except Exception:
+            embeddings_enabled = False
+        if embeddings_enabled and em and em not in req:
             req.append(em)
         installed = []
         if isinstance(wiz, SetupWizard) and wiz.ollama_status:
@@ -2483,23 +2461,23 @@ class ModelsPage(ScrollableWizardPage):
             cp = get_config_path()
             cp.parent.mkdir(parents=True, exist_ok=True)
             cfg = _load_json(cp) or {}
-            cfg["ollama_chat_model"] = self._chat_model
-            cfg["fast_model"] = self._fast_model
+            cfg["llm_chat_model"] = self._chat_model
+            cfg["llm_provider"] = "openai_compatible"
+            cfg["fast_model"] = ""
             return _save_json(cp, cfg)
         except Exception:
             return False
 
     def initializePage(self):
         cc = DEFAULT_CHAT_MODEL
-        fc = DEFAULT_FAST_MODEL
         try:
             c = load_settings()
-            cc = c.ollama_chat_model
-            fc = getattr(c, "fast_model", DEFAULT_FAST_MODEL)
+            cc = c.llm_chat_model or DEFAULT_CHAT_MODEL
         except Exception:
             pass
         self._chat_model = cc if cc in self._ALL_MODELS else DEFAULT_CHAT_MODEL
-        self._fast_model = fc if fc in self._ALL_MODELS else DEFAULT_FAST_MODEL
+        # No fast model: it always mirrors the single chat model.
+        self._fast_model = self._chat_model
         from jarvis.config import _load_json, get_config_path
         saved = _load_json(get_config_path())
         if self._detected_vram_mb is not None and cc == DEFAULT_CHAT_MODEL and "ollama_chat_model" not in saved:
@@ -2509,10 +2487,11 @@ class ModelsPage(ScrollableWizardPage):
                 self._fast_model = recommended_fast
             debug_log(f"Default chat memory recommendation: {self._chat_model}", "setup")
         self._constrain_fast_model()
-        # Default to unlinked — separate fast model is the recommended layout
-        # even when both happen to be the same model ID.
-        self._linked = False
-        self._link_cb.setChecked(False)
+        # Single-model mode.
+        self._linked = True
+        self._link_cb.setChecked(True)
+        self._link_cb.setVisible(False)
+        self._fast_combo.setVisible(False)
         self._sync_combo_states()
         self._refresh_vram_display()
         self._update_models_display()

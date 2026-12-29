@@ -1,0 +1,2 @@
+# Optional extras (web automation, etc.).
+playwright>=1.40.0

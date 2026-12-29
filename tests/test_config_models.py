@@ -82,23 +82,21 @@ class TestGetSupportedModelIds:
         assert DEFAULT_CHAT_MODEL in result
 
 
-class TestHighEndModelPreset:
-    """Tests for the high-end chat model preset."""
+class TestSingleChatModel:
+    """Exactly one chat model: LM Studio Qwen 2.5 Coder 0.5B."""
 
-    def test_high_end_preset_is_qwen38_27b(self):
-        """The high-end preset (name tagged "(High-end)") must be qwen3.8:27b."""
-        high_end = [
-            model_id
-            for model_id, info in SUPPORTED_CHAT_MODELS.items()
-            if "(High-end)" in info.get("name", "")
-        ]
-        assert high_end == ["qwen3.8:27b"]
+    def test_only_one_chat_model_is_supported(self):
+        assert len(SUPPORTED_CHAT_MODELS) == 1
+        assert DEFAULT_CHAT_MODEL in SUPPORTED_CHAT_MODELS
 
-    def test_high_end_preset_fields_are_populated(self):
-        """The high-end preset must carry the usual metadata fields."""
-        info = SUPPORTED_CHAT_MODELS["qwen3.8:27b"]
-        assert info["name"] == "Qwen 3.8 27B (High-end)"
-        assert "Best performance" in info["description"]
+    def test_no_secondary_or_intent_models_are_supported(self):
+        for retired in ("qwen3.5:0.8b", "qwen3.8:27b", "gemma4:e2b", "gemma4:e4b"):
+            assert retired not in SUPPORTED_CHAT_MODELS
+
+    def test_default_model_metadata_is_populated(self):
+        info = SUPPORTED_CHAT_MODELS[DEFAULT_CHAT_MODEL]
+        assert info["name"]
+        assert info["description"]
         assert "GB" in info["size"]
         assert "GB+" in info["vram"]
 

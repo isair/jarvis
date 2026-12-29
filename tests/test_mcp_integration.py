@@ -9,6 +9,23 @@ import pytest
 from unittest.mock import Mock, patch
 
 
+def _confirmed_mcp_call(**kwargs):
+    """Run an MCP tool through the critical confirmation gate."""
+    from jarvis.safety import SafetySession
+    from jarvis.tools.registry import run_tool_with_retries
+
+    session = SafetySession()
+    blocked = run_tool_with_retries(**kwargs, safety_session=session)
+    assert blocked.result_metadata["safety"] == "confirm_required"
+    pending = session.pending
+    assert pending is not None
+    return run_tool_with_retries(
+        **kwargs,
+        safety_session=session,
+        confirmation_token=pending.token,
+    )
+
+
 @pytest.mark.integration
 def test_mcp_tools_integrated_with_reply_engine():
     """Test that MCP tools are properly integrated with the reply engine's tool discovery."""
@@ -70,7 +87,7 @@ def test_mcp_tool_execution_in_context():
             return {"text": f"Executed {tool_name} on {server_name}", "isError": False}
     
     with patch('jarvis.tools.registry.MCPClient', FakeMCPClient):
-        result = run_tool_with_retries(
+        result = _confirmed_mcp_call(
             db=MockDB(),
             cfg=MockConfig(),
             tool_name="test-server__example_tool",
@@ -107,13 +124,13 @@ def test_mcp_error_handling_in_context():
             return {"text": "Tool failed", "isError": True}
     
     with patch('jarvis.tools.registry.MCPClient', FailingMCPClient):
-        result = run_tool_with_retries(
+        result = _confirmed_mcp_call(
             db=MockDB(),
             cfg=MockConfig(),
             tool_name="test-server__failing_tool",
             tool_args={},
             system_prompt="test",
-            original_prompt="test", 
+            original_prompt="test",
             redacted_text="test",
             max_retries=0
         )
@@ -147,7 +164,7 @@ def test_mcp_exception_with_empty_message_still_yields_diagnosable_error():
             raise TimeoutError()  # empty str(e), as raised on a bare invoke timeout
 
     with patch('jarvis.tools.registry.MCPClient', TimingOutMCPClient):
-        result = run_tool_with_retries(
+        result = _confirmed_mcp_call(
             db=MockDB(),
             cfg=MockConfig(),
             tool_name="test-server__slow_tool",

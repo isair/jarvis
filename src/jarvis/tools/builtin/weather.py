@@ -22,63 +22,51 @@ _NO_PLACE_SENTINELS = frozenset({
 })
 
 
-def _extract_place_from_user_text(text: str, cfg) -> Optional[str]:
-    """Ask a small LLM to pull a place name out of the user's utterance.
+def _extract_place_from_user_text(text: str, cfg=None) -> Optional[str]:
+    """Deterministically pull a named place out of a weather utterance.
 
-    Used as a last-ditch fallback when the tool-calling LLM didn't fill the
-    ``location`` argument AND GeoIP auto-detect is unavailable. Small chat
-    models (e.g. gemma4:e2b) regularly fail to propagate a city into tool
-    args even when the user literally just said one — pulling the place
-    straight from the user's text sidesteps that weakness so the user
-    doesn't have to keep repeating themselves.
-
-    Returns ``None`` when no place is named, the call fails, or the
-    extractor gives back something that doesn't look like a place.
+    This replaces the former LLM extraction call so ordinary weather
+    questions never need a second model. It understands common
+    "in/city", "for/city" and bare-city forms and returns None when no
+    plausible place is present.
     """
     if not isinstance(text, str) or not text.strip():
         return None
-    if cfg is None:
-        return None
+    import re
 
-    from ...llm import resolve_model, Tier
-    model = resolve_model(cfg, Tier.FAST)
-    if not model:
-        return None
+    patterns = [
+        r"\bin(?: der| dem| der| eine| einem)?\s+([A-Z][A-Za-zÄÖÜäöüß\-]*(?:\s+[A-Z][A-Za-zÄÖÜäöüß\-]*){0,3})",
+        r"\bfor\s+([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})",
+        r"\bto\s+([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        place = match.group(1).strip(" ?.,!;:")
+        place = re.sub(r"\b(jetzt|heute|morgen|aktuell|bitte|mal|rage|woher)\b.*$", "", place, flags=re.I)
+        place = place.strip(" ?.,!;:")
+        if not place or len(place) < 2:
+            continue
+        if place.casefold() in {"was", "wie", "wo", "wer", "wetter", "regen", "schnee"}:
+            continue
+        return place
+    return None
 
-    sys_prompt = (
-        "You extract a single place name from a user's utterance so a weather "
-        "tool can look it up. Reply with ONLY the place name (city, town, or "
-        "country), with no punctuation, quotes, or explanation. If the user "
-        "did not name any place, reply with exactly: none"
-    )
-    user_prompt = f"User utterance: {text}\n\nPlace:"
 
-    try:
-        resp = get_llm_backend(cfg).direct(
-            model, sys_prompt, user_prompt,
-            timeout_sec=float(getattr(cfg, "llm_tools_timeout_sec", 8.0)),
-            max_tokens=_PLACE_TOKEN_BUDGET,
-        )
-    except Exception as e:
-        debug_log(f"    ⚠️ place extraction failed: {e}", "tools")
-        return None
-
-    if not resp or not isinstance(resp, str):
-        return None
-
-    # Strip punctuation and quotes the extractor might wrap around the name.
-    place = resp.strip().strip("'\"`*.,:;!?()[]{}<>").split("\n", 1)[0].strip()
-    if not place:
-        return None
-    if place.lower() in _NO_PLACE_SENTINELS:
-        return None
-    # Bound explanatory output while retaining punctuation within place names.
-    # Short names such as "New York", "Stratford-upon-Avon" and "São Paulo"
-    # fit within the five-word limit.
-    if len(place) > 60 or len(place.split()) > 5:
-        return None
-    return place
-
+# German weather descriptions for natural spoken output
+_WMO_TO_GERMAN = {
+    0: "klarer Himmel", 1: "überwiegend klar", 2: "teilweise bewölkt",
+    3: "bewölkt", 45: "neblig", 48: "gefrierender Nebel",
+    51: "leichter Nieselregen", 53: "mäßiger Nieselregen", 55: "dichter Nieselregen",
+    56: "leichter gefrierender Nieselregen", 57: "dichter gefrierender Nieselregen",
+    61: "leichter Regen", 63: "mäßiger Regen", 65: "starker Regen",
+    66: "leichter gefrierender Regen", 67: "starker gefrierender Regen",
+    71: "leichter Schneefall", 73: "mäßiger Schneefall", 75: "starker Schneefall",
+    77: "Schneekörner", 80: "leichte Regenschauer", 81: "mäßige Regenschauer",
+    82: "starke Regenschauer", 85: "leichte Schneeschauer", 86: "starke Schneeschauer",
+    95: "Gewitter", 96: "Gewitter mit leichtem Hagel", 99: "Gewitter mit starkem Hagel",
+}
 
 # WMO Weather interpretation codes
 # https://open-meteo.com/en/docs
@@ -241,8 +229,7 @@ class WeatherTool(Tool):
                     # "I need it for London" → "please tell me which city"
                     # ping-pong loop.
                     user_text = getattr(context, "redacted_text", "") or ""
-                    cfg = getattr(context, "cfg", None)
-                    extracted = _extract_place_from_user_text(user_text, cfg)
+                    extracted = _extract_place_from_user_text(user_text)
                     if extracted:
                         debug_log(
                             f"    📍 auto-detect unavailable; extracted place from user text: '{extracted}'",
@@ -256,8 +243,12 @@ class WeatherTool(Tool):
                         return ToolExecutionResult(
                             success=False,
                             reply_text=(
-                                "I couldn't auto-detect your location. "
-                                "Please tell me which city to check the weather for."
+                                ("I couldn't auto-detect your location. "
+                                 "Please tell me which city to check the weather for."
+                                 if not (isinstance(getattr(context, "language", None), str) and
+                                         getattr(context, "language", "").lower().startswith("de")) else
+                                 "Ich konnte deinen Standort nicht automatisch ermitteln. "
+                                 "Sag mir bitte, für welche Stadt du das Wetter sehen willst.")
                             ),
                             missing_context="location",
                         )
@@ -287,7 +278,10 @@ class WeatherTool(Tool):
                 if not geo_data.get("results"):
                     return ToolExecutionResult(
                         success=False,
-                        reply_text=f"Could not find location '{location_str}'. Try a different city name or spelling."
+                        reply_text=(f"Ort '{location_str}' nicht gefunden. Versuch einen anderen Stadtnamen."
+                                    if (isinstance(getattr(context, "language", None), str) and
+                                    getattr(context, "language", "").lower().startswith("de")) else
+                                    f"Could not find location '{location_str}'. Try a different city name or spelling.")
                     )
 
                 place = geo_data["results"][0]
@@ -328,7 +322,10 @@ class WeatherTool(Tool):
             if not current:
                 return ToolExecutionResult(
                     success=False,
-                    reply_text=f"Weather data temporarily unavailable for {location_display}."
+                    reply_text=(f"Wetterdaten für {location_display} sind vorübergehend nicht verfügbar."
+                                if (isinstance(getattr(context, "language", None), str) and
+                                    getattr(context, "language", "").lower().startswith("de")) else
+                                f"Weather data temporarily unavailable for {location_display}.")
                 )
 
             # Extract current weather values
@@ -346,85 +343,64 @@ class WeatherTool(Tool):
             # Get weather description
             weather_desc = WMO_CODES.get(weather_code, "Unknown conditions")
 
-            # Build response text — current conditions
-            lines = [
-                f"Current weather in {location_display}:",
-                f"",
-                f"Conditions: {weather_desc}",
-            ]
+            # Determine display language from context.
+            _context_language = getattr(context, "language", None)
+            if isinstance(_context_language, str) and _context_language.lower().startswith("de"):
+                lang = "de"
+            else:
+                lang = "en"
+            # Build a concise, natural-language weather summary.
+            # Default: current conditions + today's min/max only.
+            short_name = location_display.split(",")[0].strip()
+            desc_de = _WMO_TO_GERMAN.get(weather_code, weather_desc)
 
-            observation_time = current.get("time")
-            if observation_time:
-                zone = weather_data.get("timezone")
-                zone_suffix = f" ({zone})" if zone else ""
-                lines.append(f"Local observation time: {observation_time}{zone_suffix}")
-
+            summary_parts = []
             if temp_c is not None:
-                lines.append(f"Temperature: {temp_c}°C ({temp_f}°F)")
+                summary_parts.append(f"{temp_c}°C")
+            if desc_de:
+                summary_parts.append(desc_de)
+            if wind_speed is not None and wind_speed > 20:
+                summary_parts.append(f"Wind {wind_speed} km/h")
 
-            if feels_like_c is not None and feels_like_c != temp_c:
-                lines.append(f"Feels like: {feels_like_c}°C ({feels_like_f}°F)")
-
-            if humidity is not None:
-                lines.append(f"Humidity: {humidity}%")
-
-            if wind_speed is not None:
-                wind_info = f"Wind: {wind_speed} km/h"
-                if wind_gusts and wind_gusts > wind_speed:
-                    wind_info += f" (gusts up to {wind_gusts} km/h)"
-                lines.append(wind_info)
-
-            # Append today's hourly forecast (remaining hours)
-            hourly = weather_data.get("hourly", {})
-            hourly_times = hourly.get("time", [])
-            hourly_temps = hourly.get("temperature_2m", [])
-            hourly_codes = hourly.get("weather_code", [])
-
-            if hourly_times and hourly_temps:
-                # Get current hour from the current time field
-                current_time = current.get("time", "")
-                current_hour_str = current_time[11:13] if len(current_time) >= 13 else ""
-                current_hour = int(current_hour_str) if current_hour_str.isdigit() else 0
-                today_prefix = current_time[:10] if len(current_time) >= 10 else ""
-
-                hourly_lines = []
-                for i, t in enumerate(hourly_times):
-                    if not t.startswith(today_prefix):
-                        continue
-                    hour_str = t[11:13] if len(t) >= 13 else ""
-                    hour = int(hour_str) if hour_str.isdigit() else -1
-                    # Show every 3 hours from now onwards
-                    if hour > current_hour and hour % 3 == 0 and i < len(hourly_temps) and i < len(hourly_codes):
-                        desc = WMO_CODES.get(hourly_codes[i], "")
-                        hourly_lines.append(f"  {hour:02d}:00 — {hourly_temps[i]}°C, {desc}")
-
-                if hourly_lines:
-                    lines.append("")
-                    lines.append("Today's forecast (upcoming hours):")
-                    lines.extend(hourly_lines)
-
-            # Append daily forecast
             daily = weather_data.get("daily", {})
             daily_dates = daily.get("time", [])
             daily_codes = daily.get("weather_code", [])
             daily_max = daily.get("temperature_2m_max", [])
             daily_min = daily.get("temperature_2m_min", [])
 
-            if daily_dates and daily_max and daily_min:
-                lines.append("")
-                lines.append("7-day forecast:")
-                for i, date_str in enumerate(daily_dates):
-                    if i < len(daily_max) and i < len(daily_min) and i < len(daily_codes):
-                        desc = WMO_CODES.get(daily_codes[i], "")
-                        try:
-                            weekday = date.fromisoformat(date_str).strftime("%A")
-                            calendar_label = f"{date_str} ({weekday})"
-                        except (TypeError, ValueError):
-                            calendar_label = str(date_str)
-                            debug_log("weather forecast row has no valid calendar date", "tools")
-                        lines.append(f"  {calendar_label}: {daily_min[i]}–{daily_max[i]}°C, {desc}")
+            today_min = daily_min[0] if daily_min else None
+            today_max = daily_max[0] if daily_max else None
 
-            reply_text = "\n".join(lines)
+            forecast_lines = []
+            _weekday_de = {
+                "Monday": "Mo", "Tuesday": "Di", "Wednesday": "Mi",
+                "Thursday": "Do", "Friday": "Fr", "Saturday": "Sa",
+                "Sunday": "So",
+            }
+            for i in range(min(3, len(daily_dates))):
+                if i < len(daily_min) and i < len(daily_max) and i < len(daily_codes):
+                    try:
+                        wd = date.fromisoformat(daily_dates[i]).strftime("%A")
+                        wd = _weekday_de.get(wd, wd[:2])
+                    except (TypeError, ValueError):
+                        wd = daily_dates[i]
+                    fc_desc = _WMO_TO_GERMAN.get(daily_codes[i], WMO_CODES.get(daily_codes[i], ""))
+                    forecast_lines.append(f"{wd}: {daily_min[i]}–{daily_max[i]}°C, {fc_desc}")
+
+            lines = []
+            lines.append(f"Wetter in {short_name}: {', '.join(summary_parts)}.")
+            if today_min is not None and today_max is not None:
+                lines.append(f"Heute: {today_min}–{today_max}°C.")
+            if forecast_lines:
+                lines.append("Kurzvorhersage: " + "; ".join(forecast_lines) + ".")
+
+            reply_text = " ".join(lines)
+
+            debug_log(f"    ✅ weather retrieved: {weather_desc}, {temp_c}°C", "tools")
+            context.user_print(f"✅ Weather for {short_name}: {weather_desc}, {temp_c}°C")
+
+            return ToolExecutionResult(success=True, reply_text=reply_text)
+
 
             debug_log(f"    ✅ weather retrieved: {weather_desc}, {temp_c}°C", "tools")
             # Use first part of location_display for concise output

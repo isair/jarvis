@@ -1,0 +1,5 @@
+# Desktop GUI (PyQt6) and packaging helpers.
+PyQt6>=6.6.0
+PyQt6-WebEngine>=6.6.0
+psutil>=5.9.0
+pyinstaller>=6.13.0

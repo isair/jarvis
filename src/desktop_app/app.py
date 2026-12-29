@@ -8,6 +8,7 @@ Supports Windows, Ubuntu (Linux), and macOS.
 from __future__ import annotations
 import sys
 import os
+import json
 import time
 
 # Fix OpenBLAS threading crash in bundled apps
@@ -32,6 +33,7 @@ import signal
 import psutil
 import threading
 import traceback
+import uuid
 import atexit
 import webbrowser
 import urllib.parse
@@ -41,8 +43,10 @@ from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from desktop_app.cuda_recovery import CudaRecoveryAction
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMainWindow, QTextEdit, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QDialog, QPushButton, QProgressBar, QScrollArea, QFrame
-from PyQt6.QtGui import QIcon, QAction, QFont, QTextCursor, QTextCharFormat, QColor
+from PyQt6.QtWidgets import (QApplication, QSystemTrayIcon, QMenu, QMainWindow, QTextEdit,
+                            QVBoxLayout, QHBoxLayout, QWidget, QLabel, QDialog, QPushButton,
+                            QProgressBar, QScrollArea, QFrame, QMessageBox)
+from PyQt6.QtGui import QIcon, QAction, QFont, QTextCursor, QTextCharFormat, QColor, QGuiApplication, QCursor
 from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QObject, QThread, QUrl
 from desktop_app.qt_worker import KeepAliveWorker
 
@@ -68,9 +72,15 @@ from jarvis.utils.console import configure_utf8_streams
 from jarvis.llm.model_names import missing_ollama_models
 from jarvis.config import get_config_path, _default_db_path, get_model_recommendations, Settings
 from desktop_app.diary_dialog import DiaryUpdateDialog
-from desktop_app.themes import JARVIS_THEME_STYLESHEET, COLORS, apply_theme
+from desktop_app.themes import JARVIS_THEME_STYLESHEET, COLORS, apply_theme, ThemeManager
 from desktop_app.log_output import LogStream, clean_log, parse_progress
 from desktop_app.face_widget import FaceWindow
+from desktop_app.dashboard_window import DashboardWindow
+from desktop_app.energy_core_window import EnergyCoreWindow
+from desktop_app.push_to_talk import (
+    PushToTalkController, PTTState, format_pynput_key,
+)
+from desktop_app.sounds import SoundPlayer
 from jarvis.timer_events import TIMER_ALARM_IPC_PREFIX, parse_alarm_event, alarm_event_token
 from desktop_app.timer_alarm_dialog import TimerAlarmDialog
 
@@ -1160,6 +1170,10 @@ class LogSignals(QObject):
     new_log = pyqtSignal(str)
     voice_status = pyqtSignal(object, str)
     task_event = pyqtSignal(str)
+    ptt_status = pyqtSignal(str)
+    ptt_transcript = pyqtSignal(str)
+    ptt_error = pyqtSignal(str)
+    ptt_ack = pyqtSignal(str, str)
 
     def dispatch_output(self, line: str) -> None:
         """Separate task protocol frames from user-facing activity lines."""
@@ -1816,6 +1830,20 @@ class JarvisSystemTray:
         self.log_viewer = LogViewerWindow()
         self.log_signals = LogSignals()
         self.log_signals.new_log.connect(self.log_viewer.append_log)
+
+        # Theme manager (live theme switching)
+        try:
+            from jarvis.config import load_settings
+            cfg = load_settings()
+            self.theme_manager = ThemeManager.instance(
+                getattr(cfg, "ui_theme", "dark_amber"),
+                getattr(cfg, "ui_accent_color", None),
+                getattr(cfg, "ui_core_theme", None),
+            )
+        except Exception:
+            self.theme_manager = ThemeManager.instance()
+        self.theme_manager.theme_changed.connect(self._on_theme_changed)
+        self.theme_manager.core_theme_changed.connect(self._on_core_theme_changed)
         self.log_signals.voice_status.connect(self._on_voice_pause_status)
 
         # Timer-alarm dialogue (singleton, created lazily on the GUI
@@ -1831,6 +1859,157 @@ class JarvisSystemTray:
         # Note: Creating the face window also initializes the SpeakingState singleton
         # in the main thread, which is important for cross-thread signal delivery
         self.face_window = FaceWindow()
+        try:
+            from jarvis.config import load_settings
+            _cfg = load_settings()
+            _core_theme = getattr(_cfg, "ui_core_theme", None)
+        except Exception:
+            _core_theme = None
+        self.dashboard_window = DashboardWindow(core_theme=_core_theme)
+        self.energy_core_window = EnergyCoreWindow(core_theme=_core_theme)
+        try:
+            self.dashboard_window.core_preview_requested.connect(self._preview_core_theme)
+        except Exception:
+            pass
+        try:
+            self.energy_core_window.core_preview_requested.connect(self._preview_core_theme)
+        except Exception:
+            pass
+        # Push-to-Talk key client: global/focused key capture runs here;
+        # audio, Whisper and reply submission run in the daemon.
+        self._sound_player = SoundPlayer()
+        self._ptt_controller = PushToTalkController(
+            send_command=self._send_ptt_command,
+            play_sound=self._sound_player.play,
+        )
+        self._ptt_controller.state_changed.connect(self._on_ptt_state_changed)
+        self._ptt_controller.error.connect(self._on_ptt_error)
+        # Phase 69.2: standalone global Energy Core HUD. The overlay runs in
+        # its own process and hosts the original AICoreWidget; the controller
+        # only translates PTT states and sends IPC commands.
+        self._voice_hud = None
+        try:
+            from desktop_app.voice_hud_controller import VoiceHUDController
+            from desktop_app.voice_hud_effect_backend import build_voice_hud_overlay
+
+            try:
+                from jarvis.config import load_settings
+
+                _hud_cfg = load_settings()
+                _hud_enabled = bool(getattr(_hud_cfg, "voice_hud_enabled", True))
+            except Exception:
+                _hud_enabled = True
+            _display_mode = getattr(_hud_cfg, "jarvis_display_mode", "always_large")
+            _small_position = getattr(_hud_cfg, "small_jarvis_position", "bottom_right")
+            _overlay = build_voice_hud_overlay(size_percent=65, display_mode=_display_mode,
+                                             small_position=_small_position)
+            self._voice_hud = VoiceHUDController(overlay=_overlay, enabled=_hud_enabled,
+                                                 display_mode=_display_mode,
+                                                 small_position=_small_position)
+            # Initial target screen/theme. The overlay starts asynchronously;
+            # configure/state calls made before READY are queued in order.
+            _screen_name = None
+            _output_metadata = None
+            try:
+                from desktop_app.voice_hud_output import resolve_output_metadata
+
+                _scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+                _screen_name = _scr.name()
+                _output_metadata = resolve_output_metadata(
+                    _screen_name,
+                    screen_lookup=lambda name: (
+                        QGuiApplication.screenAt(QCursor.pos())
+                        if name == _screen_name else None
+                    ),
+                    current_screen=lambda: _scr,
+                )
+            except Exception:
+                pass
+            _theme = getattr(_hud_cfg, "ui_core_theme", None)
+            if _hud_enabled:
+                _configure_kwargs = {"screen": _screen_name, "theme": _theme,
+                                     "size_percent": 65,
+                                     "display_mode": _display_mode,
+                                     "small_position": _small_position}
+                if _output_metadata is not None:
+                    _configure_kwargs["output_metadata"] = _output_metadata
+                try:
+                    _configure_ok = self._voice_hud.configure(**_configure_kwargs)
+                except TypeError:
+                    # Custom/test controllers may predate output metadata.
+                    _configure_ok = self._voice_hud.configure(_screen_name, _theme, 65)
+                if not _configure_ok:
+                    # Always warn the user (not only in voice-debug mode) so a
+                    # missing helper library is not silent.
+                    import sys as _sys
+
+                    _sys.stderr.write(
+                        "⚠️  Voice HUD overlay did not become ready; the Energy "
+                        "Core will not appear on F9. For the native KWin effect, "
+                        "install it with bash kwin/jarvis_reactor/install.sh and "
+                        "enable the jarvis-reactor plugin in KWin; or set "
+                        "JARVIS_VOICE_HUD_BACKEND=layershell and build the "
+                        "layer-shell helper. "
+                        f"Reason: {getattr(self._voice_hud, 'last_error', '')}\n"
+                    )
+                    _sys.stderr.flush()
+                    debug_log(
+                        "Voice HUD overlay did not become ready; will retry on next F9",
+                        "voice_hud",
+                    )
+            # Update the target screen/theme on each new press before the
+            # state handler runs (connection order matters).
+            self._ptt_controller.state_changed.connect(self._sync_voice_hud_target)
+            # Order matters: key_released must arrive before the transient
+            # IDLE acknowledgement so the overlay stays visible while the
+            # daemon is still transcribing/processing.
+            self._ptt_controller.key_released.connect(
+                self._voice_hud.handle_key_released
+            )
+            self._ptt_controller.state_changed.connect(
+                self._voice_hud.handle_ptt_state
+            )
+            self._ptt_controller.error.connect(self._voice_hud.handle_error)
+            self._voice_hud_enabled = _hud_enabled
+        except Exception as exc:
+            # The HUD is additive: never let an overlay failure prevent the
+            # existing voice assistant from starting. Stop an overlay that was
+            # already launched before failing.
+            if self._voice_hud is not None:
+                try:
+                    self._voice_hud.shutdown()
+                except Exception:
+                    pass
+            # Use the module-level debug_log imported at the top of this file.
+            # A local import here would bind debug_log as a function-local
+            # name and raise UnboundLocalError at the final log statement.
+            debug_log(
+                f"Voice HUD initialisation failed: {exc}",
+                "desktop",
+            )
+            self._voice_hud = None
+            self._voice_hud_enabled = False
+        try:
+            self.log_signals.ptt_status.connect(self._on_ptt_daemon_status)
+            self.log_signals.ptt_transcript.connect(self._on_ptt_daemon_transcript)
+            self.log_signals.ptt_error.connect(self._on_ptt_daemon_error)
+            self.log_signals.ptt_ack.connect(self._ptt_controller.apply_ack)
+        except Exception:
+            pass
+        try:
+            from jarvis.config import load_settings
+            _cfg = load_settings()
+            self._ptt_controller.configure(
+                str(getattr(_cfg, "push_to_talk_key", "Key_Control") or "Key_Control")
+            )
+        except Exception:
+            self._ptt_controller.configure("Key.ctrl")
+        # In bundled mode the daemon runs in-process; poll its PTT state so
+        # the dashboard does not depend on stdout IPC framing.
+        # JarvisSystemTray is intentionally a plain class, not a QObject, so
+        # the timer must not use it as a parent.
+        self._start_ptt_poll_timer()
+        self._refresh_ptt_mode()
 
         # Create dictation history window (hidden by default)
         from desktop_app.dictation_history import DictationHistoryWindow
@@ -1913,9 +2092,45 @@ class JarvisSystemTray:
         except Exception as e:
             debug_log(f"error cleaning up orphaned processes: {e}", "desktop")
 
+    def _start_ptt_poll_timer(self) -> None:
+        """Start the bundled-mode PTT poller exactly once."""
+        existing = getattr(self, "_ptt_poll_timer", None)
+        if existing is not None:
+            if not existing.isActive():
+                existing.start()
+            return
+        # No parent: JarvisSystemTray is not a QObject. The Python attribute
+        # keeps the QTimer alive for the tray's lifetime.
+        timer = QTimer()
+        timer.setInterval(200)
+        timer.timeout.connect(self._poll_ptt_engine)
+        timer.start()
+        self._ptt_poll_timer = timer
+
+    def _stop_ptt_poll_timer(self) -> None:
+        """Stop and release the PTT poller during shutdown."""
+        timer = getattr(self, "_ptt_poll_timer", None)
+        if timer is None:
+            return
+        try:
+            timer.stop()
+            try:
+                timer.timeout.disconnect(self._poll_ptt_engine)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        self._ptt_poll_timer = None
+
     def cleanup_on_exit(self) -> None:
         """Cleanup when app is exiting."""
         debug_log("cleaning up on exit", "desktop")
+        try:
+            if getattr(self, "_voice_hud", None) is not None:
+                self._voice_hud.shutdown()
+        except Exception:
+            pass
+        self._stop_ptt_poll_timer()
         if self.is_listening:
             self.stop_daemon()
         # Stop memory viewer server
@@ -1971,6 +2186,14 @@ class JarvisSystemTray:
         self.face_action = QAction("👤 Show Face")
         self.face_action.triggered.connect(self.show_face_window)
         self.menu.addAction(self.face_action)
+
+        # Phase 69: system-wide voice HUD toggle.
+        self.voice_hud_action = QAction("🌐 Voice HUD", checkable=True)
+        self.voice_hud_action.setChecked(bool(getattr(self, "_voice_hud_enabled", True)))
+        if getattr(self, "_voice_hud", None) is None:
+            self.voice_hud_action.setEnabled(False)
+        self.voice_hud_action.toggled.connect(self._on_voice_hud_toggled)
+        self.menu.addAction(self.voice_hud_action)
 
         # Setup wizard action
         self.setup_wizard_action = QAction("🔧 Setup Wizard")
@@ -2032,6 +2255,57 @@ class JarvisSystemTray:
 
         apply_theme(self.menu)
         self.tray_icon.setContextMenu(self.menu)
+
+    def _voice_hud_target(self):
+        """Return (screen name, selected core theme, output metadata) for the pointer monitor."""
+        from PyQt6.QtGui import QCursor, QGuiApplication
+
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        from jarvis.config import load_settings
+
+        output_metadata = None
+        try:
+            from desktop_app.voice_hud_output import output_metadata_for_screen
+
+            output_metadata = output_metadata_for_screen(screen)
+        except Exception:
+            output_metadata = None
+        return screen.name(), getattr(load_settings(), "ui_core_theme", None), output_metadata
+
+    def _sync_voice_hud_target(self, state: str) -> None:
+        """Keep the overlay on the pointer monitor and selected core theme."""
+        if self._voice_hud is None or not getattr(self, "_voice_hud_enabled", False):
+            return
+        if state not in ("KEY_HOLD_PENDING", "ACTIVATION_SOUND"):
+            return
+        try:
+            screen_name, theme, output_metadata = self._voice_hud_target()
+            try:
+                self._voice_hud.configure(screen_name, theme, 65,
+                                          output_metadata=output_metadata,
+                                          display_mode=getattr(self._voice_hud, "_display_mode", "always_large"),
+                                          small_position=getattr(self._voice_hud, "_small_position", "bottom_right"))
+            except TypeError:
+                self._voice_hud.configure(screen_name, theme, 65)
+        except Exception as exc:
+            debug_log(f"voice HUD target sync failed: {exc}", "voice_hud")
+
+    def _on_voice_hud_toggled(self, enabled: bool) -> None:
+        self._voice_hud_enabled = bool(enabled)
+        if getattr(self, "_voice_hud", None) is not None:
+            self._voice_hud.set_enabled(bool(enabled))
+            if enabled:
+                try:
+                    screen_name, theme, output_metadata = self._voice_hud_target()
+                    try:
+                        self._voice_hud.configure(screen_name, theme, 65,
+                                                  output_metadata=output_metadata,
+                                                  display_mode=getattr(self._voice_hud, "_display_mode", "always_large"),
+                                                  small_position=getattr(self._voice_hud, "_small_position", "bottom_right"))
+                    except TypeError:
+                        self._voice_hud.configure(screen_name, theme, 65)
+                except Exception as exc:
+                    debug_log(f"voice HUD enable sync failed: {exc}", "voice_hud")
 
     def _maybe_add_cuda_recovery_action(self) -> None:
         """Add the GPU-libraries reinstall action to the tray menu, when applicable."""
@@ -2129,11 +2403,31 @@ class JarvisSystemTray:
         from desktop_app.settings_window import SettingsWindow
         from PyQt6.QtWidgets import QMessageBox
 
-        dialog = SettingsWindow()
+        dialog = SettingsWindow(
+            rgb_actions=self._make_rgb_actions(),
+            ptt_controller=self._ptt_controller,
+        )
+        try:
+            self._ptt_controller.global_hotkey_status.connect(
+                dialog.on_global_hotkey_status
+            )
+            dialog.on_global_hotkey_status(
+                self._ptt_controller.global_hotkey_status_text()
+            )
+        except Exception:
+            pass
         result = dialog.exec()
 
         if result == QDialog.DialogCode.Accepted:
             self._refresh_task_interface()
+            try:
+                from jarvis.config import load_settings
+                self._refresh_ptt_mode()
+                self._apply_speech_mode(
+                    str(getattr(load_settings(), "voice_control_mode", "wake_word"))
+                )
+            except Exception as exc:
+                debug_log(f"could not apply voice mode: {exc}", "voice")
 
         # If settings were saved and daemon is running, offer to restart
         if result == QDialog.DialogCode.Accepted and self.is_listening:
@@ -2262,8 +2556,9 @@ class JarvisSystemTray:
         self.log_viewer.show()
         self.log_viewer.raise_()
         self.log_viewer.activateWindow()
-        self.face_window.show()
-        self.face_window.raise_()
+        if getattr(self, "energy_core_window", None) is not None:
+            self.energy_core_window.show()
+            self.energy_core_window.raise_()
 
     def show_log_viewer(self) -> None:
         """Show the log viewer window and bring it to front."""
@@ -2405,6 +2700,414 @@ class JarvisSystemTray:
         """Show the face window and bring it to front."""
         self.face_window.show()
         self.face_window.raise_()
+
+    # -- Push-to-Talk --------------------------------------------------------
+
+    def _ptt_submit_text(self, text: str) -> None:
+        """Send transcribed text through the existing Jarvis chat pipeline."""
+        if self._chat_submit_fn is not None:
+            try:
+                self._chat_submit_fn(text)
+                return
+            except Exception as exc:
+                debug_log(f"PTT chat submit failed: {exc}", "voice")
+        try:
+            from jarvis.daemon import CHAT_QUERY_IPC_PREFIX
+            import json
+            if self.daemon_process is not None and self.daemon_process.stdin is not None:
+                self.daemon_process.stdin.write(
+                    f"{CHAT_QUERY_IPC_PREFIX}{json.dumps({'text': text}, ensure_ascii=False)}\n"
+                )
+                self.daemon_process.stdin.flush()
+        except Exception as exc:
+            debug_log(f"PTT fallback submit failed: {exc}", "voice")
+
+    def _set_voice_paused(self, paused: bool) -> None:
+        """Pause/resume the daemon listener so PTT never shares the mic."""
+        try:
+            from jarvis.daemon import VOICE_PAUSE_IPC_PREFIX
+            import json
+            if self.daemon_process is not None and self.daemon_process.stdin is not None:
+                self.daemon_process.stdin.write(
+                    f"{VOICE_PAUSE_IPC_PREFIX}{json.dumps({'paused': paused, 'request_id': 'ptt'})}\n"
+                )
+                self.daemon_process.stdin.flush()
+        except Exception:
+            pass
+
+    def _ptt_play(self, name: str) -> None:
+        self._sound_player.play(name)
+
+    def _on_ptt_state_changed(self, state: str) -> None:
+        try:
+            if hasattr(self, "dashboard_window"):
+                # The daemon owns Vosk pause/resume around capture so the
+                # GUI cannot resume the listener while PTT is still recording.
+                self.dashboard_window.set_ptt_state(state)
+        except Exception:
+            pass
+
+    def _on_ptt_error(self, message: str) -> None:
+        # Surface the PTT error state without exposing internal messages in
+        # the HUD; details stay in logs.
+        dashboard = getattr(self, "dashboard_window", None)
+        if dashboard is not None:
+            try:
+                dashboard.set_ptt_state("ERROR")
+            except Exception:
+                pass
+
+    def _poll_ptt_engine(self) -> None:
+        try:
+            if not self.is_bundled:
+                return
+            from jarvis.daemon import _global_ptt_engine
+            engine = _global_ptt_engine
+            if engine is None:
+                return
+            state = str(getattr(engine, "state", "IDLE"))
+            if str(self._ptt_controller.state) != state:
+                self._ptt_controller.apply_status(state)
+        except Exception:
+            pass
+
+    def _send_ptt_command(self, command: str, request_id: str | None = None) -> bool:
+        """Forward a PTT key/sound/mode event to the daemon."""
+        debug_log(f"[PTT-IPC] sending {command} id={request_id}", "ptt")
+        try:
+            from jarvis.daemon import (
+                PTT_PRESS_IPC_PREFIX, PTT_RELEASE_IPC_PREFIX,
+                PTT_CONFIRM_IPC_PREFIX, PTT_MODE_IPC_PREFIX, _global_ptt_engine,
+            )
+            if self.is_bundled:
+                engine = _global_ptt_engine
+                if engine is not None:
+                    if command == "press":
+                        engine.press()
+                    elif command == "release":
+                        engine.release()
+                    elif command == "confirm_activation":
+                        engine.confirm("activation")
+                    elif command == "confirm_deactivation":
+                        engine.confirm("deactivation")
+                    elif command.startswith("mode:"):
+                        engine.set_mode(command.split(":", 1)[1])
+                    if request_id:
+                        action = ("press" if command == "press"
+                                  else "release" if command == "release"
+                                  else None)
+                        if action is not None:
+                            try:
+                                self._ptt_controller.apply_ack(request_id, action)
+                            except Exception:
+                                pass
+                    return True
+                debug_log("[PTT-IPC] no in-process PTT engine", "ptt")
+                return False
+            if self.daemon_process is None or self.daemon_process.stdin is None:
+                debug_log("[PTT-IPC] daemon process/stdin not available", "ptt")
+                return False
+            if command == "press":
+                prefix, payload = PTT_PRESS_IPC_PREFIX, json.dumps({"request_id": request_id})
+            elif command == "release":
+                prefix, payload = PTT_RELEASE_IPC_PREFIX, json.dumps({"request_id": request_id})
+            elif command == "confirm_activation":
+                prefix, payload = PTT_CONFIRM_IPC_PREFIX, json.dumps({"phase": "activation", "request_id": request_id})
+            elif command == "confirm_deactivation":
+                prefix, payload = PTT_CONFIRM_IPC_PREFIX, json.dumps({"phase": "deactivation", "request_id": request_id})
+            elif command.startswith("mode:"):
+                prefix, payload = PTT_MODE_IPC_PREFIX, json.dumps({"mode": command.split(":", 1)[1], "request_id": request_id})
+            else:
+                return False
+            self.daemon_process.stdin.write(f"{prefix}{payload}\n")
+            self.daemon_process.stdin.flush()
+            debug_log(f"[PTT-IPC] forwarded {command} id={request_id} to daemon", "ptt")
+            return True
+        except Exception as exc:
+            debug_log(f"[PTT-IPC] send failed for {command} id={request_id}: {exc}", "ptt")
+            return False
+
+    def _apply_speech_mode(self, mode: str) -> None:
+        """Apply the saved speech mode to the running daemon immediately."""
+        try:
+            self._send_ptt_command(f"mode:{mode}")
+        except Exception as exc:
+            debug_log(f"could not apply speech mode: {exc}", "voice")
+
+    def _on_ptt_daemon_status(self, line: str) -> None:
+        try:
+            import json
+            from jarvis.daemon import PTT_STATUS_IPC_PREFIX
+            payload = json.loads(line[len(PTT_STATUS_IPC_PREFIX):])
+            state = str(payload.get("state", "IDLE"))
+            self._ptt_controller.apply_status(state)
+
+            # Sounds are played by the desktop; acknowledge completion so the
+            # daemon does not start recording/transcribing early.
+            if state == "ACTIVATION_SOUND":
+                debug_log("[PTT] activation sound started", "ptt")
+                if self._sound_player.play("ptt_activate"):
+                    def _finished_activation():
+                        debug_log("[PTT] activation sound finished", "ptt")
+                        self._send_ptt_command("confirm_activation")
+                    QTimer.singleShot(int((self._ptt_sound_duration("ptt_activate") + 0.05) * 1000),
+                                     _finished_activation)
+                else:
+                    message = (f"Activation sound could not be played: "
+                               f"{self._sound_player.last_error}")
+                    print(f"❌ [PTT] {message}", flush=True)
+                    QMessageBox.warning(None, "Push-to-Talk", message)
+                    # Recording must never start without a completed cue.
+                    self._send_ptt_command("release", uuid.uuid4().hex)
+            elif state == "DEACTIVATION_SOUND":
+                debug_log("[PTT] deactivation sound started", "ptt")
+                if self._sound_player.play("ptt_deactivate"):
+                    def _finished_deactivation():
+                        debug_log("[PTT] deactivation sound finished", "ptt")
+                        self._send_ptt_command("confirm_deactivation")
+                    QTimer.singleShot(int((self._ptt_sound_duration("ptt_deactivate") + 0.05) * 1000),
+                                     _finished_deactivation)
+                else:
+                    message = (f"Deactivation sound could not be played: "
+                               f"{self._sound_player.last_error}")
+                    print(f"⚠️ [PTT] {message}; transcribing anyway", flush=True)
+                    QMessageBox.warning(None, "Push-to-Talk", message)
+                    # Capture is already stopped; transcription may proceed.
+                    self._send_ptt_command("confirm_deactivation", uuid.uuid4().hex)
+        except Exception as exc:
+            debug_log(f"PTT status parse failed: {exc}", "voice")
+
+    def _ptt_sound_duration(self, name: str) -> float:
+        # Use the bundled file duration so recording never starts before the
+        # cue has fully played (plus the 50 ms confirmation buffer).
+        import wave
+        from desktop_app.sounds import sound_path
+        try:
+            with wave.open(sound_path(name), "rb") as wf:
+                frames = wf.getnframes()
+                rate = wf.getframerate()
+                if frames > 0 and rate > 0:
+                    return frames / rate
+        except Exception:
+            pass
+        return 0.16 if name == "ptt_activate" else 0.14
+
+    def _on_ptt_daemon_transcript(self, line: str) -> None:
+        try:
+            import json
+            from jarvis.daemon import PTT_TRANSCRIPT_IPC_PREFIX
+            payload = json.loads(line[len(PTT_TRANSCRIPT_IPC_PREFIX):])
+            text = str(payload.get("text", ""))
+            self._ptt_controller.apply_transcript(text)
+        except Exception as exc:
+            debug_log(f"PTT transcript parse failed: {exc}", "voice")
+
+    def _on_ptt_daemon_error(self, line: str) -> None:
+        try:
+            import json
+            from jarvis.daemon import PTT_ERROR_IPC_PREFIX
+            payload = json.loads(line[len(PTT_ERROR_IPC_PREFIX):])
+            message = str(payload.get("message", "PTT error"))
+            self._ptt_controller.apply_error(message)
+            dashboard = getattr(self, "dashboard_window", None)
+            if dashboard is not None:
+                try:
+                    dashboard.set_ptt_state("ERROR")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _refresh_stt_status(self) -> None:
+        try:
+            from jarvis.daemon import _global_stt_manager
+            manager = _global_stt_manager
+            if manager is None:
+                return
+            if self.is_bundled:
+                from jarvis.daemon import _global_ptt_engine, _last_ptt_init_error
+                if _global_ptt_engine is None:
+                    if getattr(self, "dashboard_window", None) is not None:
+                        if _last_ptt_init_error is not None:
+                            self.dashboard_window.ptt_label.setText("PTT: ERROR")
+                        else:
+                            self.dashboard_window.ptt_label.setText("PTT: INITIALIZING")
+                    return
+            status = manager.status()
+            active_engine = status.get("active_engine", "vosk")
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.set_stt_status(
+                    status.get("vosk_connected", False),
+                    status.get("whisper_loaded", False),
+                    active_engine,
+                    getattr(self.dashboard_window.ptt_label, "text", "").replace("PTT: ", "") or "IDLE",
+                    status.get("vosk_error"),
+                )
+        except Exception:
+            pass
+
+    def _refresh_ptt_mode(self) -> None:
+        """Reconcile the controller with the persisted speech mode."""
+        try:
+            from jarvis.config import load_settings
+            cfg = load_settings()
+            mode = str(getattr(cfg, "voice_control_mode", "wake_word"))
+            key = str(getattr(cfg, "push_to_talk_key", "Key.ctrl_r") or "Key.ctrl_r")
+        except Exception:
+            mode, key = "wake_word", "Key.ctrl"
+        try:
+            from jarvis.config import load_settings
+            global_capture = bool(getattr(load_settings(), "push_to_talk_global_capture", True))
+        except Exception:
+            global_capture = True
+        if hasattr(self, "dashboard_window"):
+            self.dashboard_window._ptt_mode = mode
+        debug_log(f"[PTT-KEY] mode={mode} key={key} global_capture={global_capture}", "ptt")
+        if mode == "push_to_talk":
+            self._ptt_controller.configure(key, global_capture=global_capture)
+            self._ptt_controller.start()
+        else:
+            self._ptt_controller.shutdown()
+
+    def show_dashboard(self) -> None:
+        """Show the Jarvis dashboard window."""
+        # Keep the PTT key listener in sync with the last saved settings.
+        try:
+            self._refresh_ptt_mode()
+        except Exception:
+            pass
+        try:
+            self._refresh_stt_status()
+        except Exception:
+            pass
+        try:
+            self.dashboard_window._poll_state()
+        except Exception:
+            pass
+        try:
+            self.dashboard_window.show()
+            self.dashboard_window.raise_()
+            self.dashboard_window.activateWindow()
+        except Exception as e:
+            debug_log(f"dashboard show failed: {e}", "gui")
+
+    def show_energy_core(self) -> None:
+        """Show the dedicated Jarvis energy core window."""
+        try:
+            if getattr(self, "energy_core_window", None) is None:
+                from desktop_app.energy_core_window import EnergyCoreWindow
+                self.energy_core_window = EnergyCoreWindow()
+            self.energy_core_window.show()
+            self.energy_core_window.raise_()
+            self.energy_core_window.activateWindow()
+        except Exception as e:
+            debug_log(f"show_energy_core failed: {e}", "gui")
+
+    def _on_theme_changed(self, theme: str, accent: object) -> None:
+        """Re-apply the theme to all open windows."""
+        try:
+            accent_str = accent if isinstance(accent, str) else None
+            from desktop_app.themes import apply_theme
+            apply_theme(self.log_viewer, theme, accent_str)
+            apply_theme(self.memory_viewer, theme, accent_str)
+            if hasattr(self, "dashboard_window"):
+                apply_theme(self.dashboard_window, theme, accent_str)
+                if hasattr(self.dashboard_window, "core"):
+                    self.dashboard_window.core.apply_theme(theme, accent_str)
+                    try:
+                        from jarvis.config import load_settings
+                        _ct = getattr(load_settings(), "ui_core_theme", None)
+                        if _ct:
+                            self.dashboard_window.apply_core_theme(_ct)
+                    except Exception:
+                        pass
+        except Exception as e:
+            debug_log(f"theme apply failed: {e}", "gui")
+
+    def _on_core_theme_changed(self, core_theme: str) -> None:
+        """Re-apply the energy core theme to the dashboard and RGB devices."""
+        try:
+            if hasattr(self, "dashboard_window"):
+                self.dashboard_window.apply_core_theme(core_theme)
+        except Exception as e:
+            debug_log(f"core theme apply failed: {e}", "gui")
+
+        # Keep the keyboard/mouse on the actual active core color.
+        try:
+            from jarvis.core_themes import core_hex
+            color = core_hex(core_theme)
+            process = getattr(self, "daemon_process", None)
+            if process is not None and process.stdin is not None:
+                process.stdin.write(f"__RGB_COLOR__:{color}\n")
+                process.stdin.flush()
+            else:
+                from jarvis.daemon import _global_rgb_manager
+                if _global_rgb_manager is not None:
+                    _global_rgb_manager.set_base_color(color)
+        except Exception as e:
+            debug_log(f"RGB core color sync failed: {e}", "gui")
+
+        # Forward the selected core to the standalone HUD overlay.
+        try:
+            if (getattr(self, "_voice_hud", None) is not None
+                    and getattr(self, "_voice_hud_enabled", False)):
+                screen_name, _theme, output_metadata = self._voice_hud_target()
+                try:
+                    self._voice_hud.configure(screen_name, core_theme, 65,
+                                              output_metadata=output_metadata,
+                                              display_mode=getattr(self._voice_hud, "_display_mode", "always_large"),
+                                              small_position=getattr(self._voice_hud, "_small_position", "bottom_right"))
+                except TypeError:
+                    self._voice_hud.configure(screen_name, core_theme, 65)
+        except Exception as e:
+            debug_log(f"voice HUD theme sync failed: {e}", "voice_hud")
+
+    def _preview_core_theme(self, core_name: str) -> None:
+        """Show the selected energy core on the desktop for 1 s (preview only)."""
+        try:
+            if getattr(self, "_voice_hud", None) is None:
+                return
+            self._voice_hud.preview_core(core_name)
+        except Exception as exc:
+            from jarvis.debug import debug_log
+            debug_log(f"core preview failed: {exc}", "voice_hud")
+
+    def _make_rgb_actions(self) -> dict:
+        """Return RGB test/reconnect actions for the settings dialog.
+
+        In subprocess mode the commands go to the daemon stdin; in bundled
+        mode the in-process manager is called directly.
+        """
+        process = getattr(self, "daemon_process", None)
+
+        def send(line: str) -> bool:
+            if process is not None and process.stdin is not None:
+                try:
+                    process.stdin.write(line + "\n")
+                    process.stdin.flush()
+                    return True
+                except Exception:
+                    return False
+            try:
+                from jarvis.daemon import _global_rgb_manager
+                manager = _global_rgb_manager
+                if manager is None:
+                    return False
+                if line.startswith("__RGB_TEST_COLOR__:"):
+                    manager.set_base_color(line.split(":", 1)[1])
+                    return True
+                if line == "__RGB_RECONNECT__":
+                    import threading
+                    threading.Thread(target=manager.reconnect, daemon=True).start()
+                    return True
+            except Exception:
+                return False
+            return False
+
+        return {
+            "test_color": lambda hex_color: send(f"__RGB_TEST_COLOR__:{hex_color}"),
+            "reconnect": lambda: send("__RGB_RECONNECT__"),
+        }
 
     def open_directory(self, directory_path: Path, directory_name: str) -> None:
         """Open a directory in the system file manager."""
@@ -2775,6 +3478,10 @@ class JarvisSystemTray:
                 self.log_signals.new_log.emit("🚀 Jarvis daemon started\n")
 
             self.is_listening = True
+            try:
+                self.dashboard_window._daemon_running = True
+            except Exception:
+                pass
             self.toggle_action.setText("⏻ Turn Off")
             self.status_action.setText("🟢 Status: Listening")
             self.update_icon()
@@ -2812,6 +3519,11 @@ class JarvisSystemTray:
             return
         if self.is_listening:
             self.is_listening = False
+            try:
+                if getattr(self, "_voice_hud", None) is not None:
+                    self._voice_hud.shutdown()
+            except Exception:
+                pass
             self._chat_submit_fn = None
             self.toggle_action.setText("▶️ Turn On")
             self.status_action.setText("⚪ Status: Stopped")
@@ -2847,7 +3559,10 @@ class JarvisSystemTray:
         if not self.daemon_process or not self.daemon_process.stdout:
             return
 
-        from jarvis.daemon import CHAT_IPC_PREFIX, VOICE_STATUS_IPC_PREFIX
+        from jarvis.daemon import (
+            CHAT_IPC_PREFIX, VOICE_STATUS_IPC_PREFIX,
+            PTT_STATUS_IPC_PREFIX, PTT_TRANSCRIPT_IPC_PREFIX, PTT_ERROR_IPC_PREFIX,
+        )
         from jarvis.tasks import TASK_EVENT_PREFIX
         process = self.daemon_process
 
@@ -2869,6 +3584,20 @@ class JarvisSystemTray:
                     self._chat_ipc_signals.line_received.emit(line)
                 elif line.startswith(VOICE_STATUS_IPC_PREFIX):
                     self.log_signals.voice_status.emit(process, line)
+                elif line.startswith(PTT_STATUS_IPC_PREFIX):
+                    self.log_signals.ptt_status.emit(line)
+                elif line.startswith(PTT_TRANSCRIPT_IPC_PREFIX):
+                    self.log_signals.ptt_transcript.emit(line)
+                elif line.startswith(PTT_ERROR_IPC_PREFIX):
+                    self.log_signals.ptt_error.emit(line)
+                elif line.startswith("__PTT_ACK__:"):
+                    try:
+                        payload = json.loads(line[len("__PTT_ACK__:"):])
+                        self.log_signals.ptt_ack.emit(
+                            str(payload.get("id", "")), str(payload.get("action", ""))
+                        )
+                    except Exception:
+                        pass
                 elif line.startswith(TASK_EVENT_PREFIX):
                     self.log_signals.task_event.emit(line)
                 if _should_emit_as_log(line):
@@ -3130,6 +3859,10 @@ class JarvisSystemTray:
 
             self._daemon_stop_expected = False
             self.is_listening = False
+            try:
+                self.dashboard_window._daemon_running = False
+            except Exception:
+                pass
             self.toggle_action.setText("▶️ Turn On")
             self.status_action.setText("⚪ Status: Stopped")
             self.update_icon()
@@ -3206,6 +3939,11 @@ class JarvisSystemTray:
             skip_diary: If True, skips the diary dialog during shutdown.
                        Used when quitting for an update to allow faster exit.
         """
+        # Stop push-to-talk first so no mic/stream survives app shutdown.
+        try:
+            self._ptt_controller.shutdown()
+        except Exception:
+            pass
         # Stop daemon if running
         if self.is_listening:
             self.stop_daemon(show_diary_dialog=not skip_diary)
@@ -3858,11 +4596,11 @@ def main() -> int:
         # Close splash screen
         splash.close_splash()
 
-        # Open the log and face windows once at launch. start_daemon and
-        # stop_daemon never change window visibility (the tray menu's
-        # View Logs / Show Face actions are the only controls after this),
-        # so the launch windows are opened here explicitly.
-        tray_instance.show_launch_windows()
+        # Phase 70: Jarvis starts in the background (tray only). The
+        # log viewer and Energy Core window are NOT shown on launch; the
+        # user opens them on demand via the tray menu. start_daemon and
+        # stop_daemon remain visibility-neutral.
+        # (launch windows are not auto-opened; tray menu only)
 
         if crash_log_file:
             # Show notification with log file location

@@ -107,6 +107,7 @@ class OllamaBackend(LLMBackend):
         num_ctx: int = CHAT_CONTEXT_TOKENS,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         """Direct LLM call without temporal context, location, or other
         ``ask_coach`` features.

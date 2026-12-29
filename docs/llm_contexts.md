@@ -40,6 +40,14 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
 
 **Configuration source.** Runtime settings and desktop configuration share [`get_config_path()`](../src/jarvis/config.py). An explicit `JARVIS_CONFIG_PATH` applies to settings and wizard writes as well as runtime loading. Model tiers, prompts, deadlines and context gates resolve from that selected configuration.
 
+> **Phase 20: one chat LLM and deterministic routing.** LM Studio is the only chat backend and `qwen3-0.6b` is the only chat model. There is no fast/intent/router model and no model fallback: `resolve_model(cfg, Tier.FAST)` and `Tier.CHAT` both return `cfg.llm_chat_model`. Common commands are routed by [`intent_router.py`](../src/jarvis/listening/intent_router.py) before the planner/model, so system stats, time, weather, app launch, volume and Home Assistant lights never call LM Studio. The previous LLM intent judge and LLM tool router are retired; `intent_judge.py` is compatibility-only and the listener uses `DeterministicIntentJudge`. Embeddings are optional and off by default; when disabled, memory search uses full-text/keyword retrieval. TTS defaults to Home Assistant Pico (synthesis on the Pi, MP3 download and local playback on the PC). Startup warmup is disabled: the single model loads on the first chat request and failures are surfaced then.
+
+**Phase 21 targeted fixes:** identity questions use a fixed Jarvis answer and never read memory/context, even if the wake word was customized. Incomplete or ambiguous fragments get a short clarification before any router/planner/memory call; reply-only explanation/chat requests skip tool execution, while greetings/identity/system commands bypass the planner. Small-model text mode sends no native tools array and no JSON schema (the prompt defines the text protocol); the LLM backend caches unsupported structured-output/native-tools capability per server/model, filters non-OpenAI/unknown options, includes a sanitized 400 message by default, and returns `None` for empty/HTTP-error completions instead of inventing text. Disk statistics come from `psutil.disk_partitions()` plus `psutil.disk_usage(mountpoint)` with duplicate/pseudo mounts skipped.
+
+**Phase 22 routing/context fixes:** smalltalk variants (including "wie gehts dir", "wie geht's", "wie läuft's" and "schön dich zu hören") bypass memory/tool selection/planner/web search/LLM execution. Natural system-stat questions are classified before phrase rules, distinguishing RAM/Arbeitsspeicher from storage/Speicherplatz/festplatte and supporting CPU/combined/status; knowledge questions use the chat model without tool selection. The keyword fallback is capped at 8 matched tools (plus stop) and returns no tools for vague/no-match input instead of the full catalogue; explicit meal/search synonyms remain bounded. The assembled prompt caps memory/history blocks and the total system prompt, recent messages/tool results are bounded, and a conservative pre-request budget trims old history while protecting the system and current user message. Context-overflow HTTP errors raise `ContextOverflowError` without retry and produce a concise German reply. Routing diagnostics log intent/route and whether memory/planner/tool selection/LLM were called, without raw user text.
+
+**Phase 27 safety and detailed system info.** A central execution gate in [`src/jarvis/safety.py`](../src/jarvis/safety.py) classifies built-in and MCP tools as read-only, normal or critical. Critical calls require a per-conversation pending action bound to the exact tool name and arguments; the action is single-use, expires after 120 seconds and is cleared by a new request. The gate lives in `run_tool_with_retries` before any side effect, and MCP/external tools default to critical until explicitly marked safe. `localFiles` deletes and overwrites are critical; new files and appends are normal. The reply engine resolves explicit confirmation before routing/planning/model work and declines or expires stale confirmations without execution. A separate read-only `getSystemInfo` tool exposes CPU model/load/temperature, GPU, disks/partitions, network addresses/throughput, OS/kernel/Plasma/desktop version, uptime, battery, running systemd services and installed applications. Readers use local `psutil`, `/proc`, `/sys`, bounded `lsblk`/`systemctl`/version commands and a 5-second per-metric cache; unavailable values are reported as unavailable rather than estimated. Deterministic routing maps common questions for these metrics to `getSystemInfo`, so routine queries do not need the chat model. Deterministic arithmetic also understands German number words; ambiguous math-like text without a valid expression asks for the intended operation instead of guessing. Empty, filler-only or noise-like transcripts are clarified before routing/tool selection. Vosk remains the only STT backend, with no Whisper fallback or second recognizer.
+
 **Background task admission.** `background_tasks_enabled` defaults to false.
 Disabled daemon runs do not allocate a task manager or replay task history, and
 submissions cannot enter the reply engine. Enabling the feature preserves the
@@ -75,9 +83,24 @@ profile fixes temperature at zero, controls the reasoning template uniformly,
 retains output caps and records explicit timeout overrides. The rewrite
 control is evaluation-only; raw-context data flow matches the reply path.
 
-> **Backend abstraction.** Every context below routes through [`jarvis.llm`](../src/jarvis/llm/factory.py) via `get_llm_backend(cfg)` / `get_embedding_backend(cfg)`. Picking `llm_provider: openai_compatible` swaps the wire shape end-to-end without touching call sites. The active chat model is read directly from `cfg.llm_chat_model` (the `Settings` field that always carries the resolved value, populated by config-load from `ollama_chat_model` when the provider-aware key is left empty).
+**LLM outage handling (Phase 52).** When the configured chat backend cannot be
+reached (connection refused, timeout, DNS failure, HTTP 5xx, invalid response
+format) the reply engine raises ``LLMServerError`` from ``chat_with_messages``
+instead of returning ``None``. ``run_reply_engine`` catches it and returns the
+single German message ``Meine KI-Verbindung ist gerade nicht verfügbar.`` so
+the user never receives a fabricated answer or a fake transcription error.
+Connection errors and HTTP 429/5xx are retried once; timeouts and 4xx (other
+than the capability probes) are not. The OpenAI-compatible backend sets
+``last_error`` and logs endpoint/model/status/error type without URLs, keys or
+private prompt content. PTT and chat state machines follow their normal terminal
+path; no extra LLM request is issued.
 
-**Ollama reasoning controls.** Across direct, streaming and agentic chat contexts, canonical GPT-OSS models receive `think: "low"` for a false thinking flag and `think: "high"` for a true flag. Explicit named `think` overrides are preserved. GPT-OSS reasoning cannot be switched off. Other models retain their boolean controls; context prompts, tiers, deadlines and token caps are unchanged by this translation.
+**OpenAI-compatible thinking control (Phase 52).** The OpenAI-compatible backend sends
+``chat_template_kwargs: {"enable_thinking": false}`` by default so Qwen3 (and other
+reasoning models) do not emit long ``reasoning_content`` blocks that dominate
+latency. Callers that need reasoning pass ``thinking=True``. Servers that reject
+the field (HTTP 400) drop it and retry once; the capability is not cached
+because the field is harmless to omit.
 
 ---
 
@@ -94,7 +117,7 @@ requests do not supply this event.
 
 - **File**: [src/jarvis/reply/engine.py](../src/jarvis/reply/engine.py) — `reply()` and the loop at ~lines 1370-1650; native tool-call path in `chat_with_messages()` (~1424, 1455).
 - **Trigger**: every user message. Runs within `agentic_max_turns` (default 8) reply slots. Native tool batches execute serially, with one slot per request and matching identifiers on every request/outcome. A batch exceeding the remaining slots receives explicit failed outcomes without execution. The allow-list is fixed for each batch; discovery exposes tools for subsequent model turns. Cancellation and stop prevent later queued actions; a valid stop still dismisses an oversized batch.
-- **Model / gating**: `cfg.llm_chat_model` via `get_llm_backend(cfg)`. Ollama defaults to E4B chat; setup budgets chat and fast together after embedding and Whisper overhead from the shared desktop model catalogue, preserving explicit saved choices. Larger chat recommendations retain room for E2B fast. Not optional. No size branching on the loop itself — size branching affects the digests around it.
+- **Model / gating**: `cfg.llm_chat_model` via `get_llm_backend(cfg)`, which must be LM Studio (`openai_compatible`, default `http://127.0.0.1:1234/v1`) running `qwen3-0.6b`. There is no fast model and no fallback model. Simple commands are intercepted before this loop by the deterministic router and never reach it. Not optional for chat turns; a clear connection/model error is shown instead of a fake success. No size branching on the loop itself — size branching affects the digests around it.
 - **Inputs**:
   - Redacted user query. Shared structural scrubbing masks URI user information credentials while retaining the endpoint host, port and path.
   - Recent dialogue (last 5 minutes), including in-loop tool-call + tool-role messages from prior replies within the active conversation (tool carryover, `DialogueMemory.record_tool_turn` / `get_recent_turns_with_tools` in [src/jarvis/memory/conversation.py](../src/jarvis/memory/conversation.py); per-prompt cap via `cfg.tool_carryover_max_turns` / `tool_carryover_per_entry_chars`; storage cap `_tool_turns_max_storage = 16`; cleared on `stop` signal AND on new-conversation entry; UNTRUSTED WEB EXTRACT fence markers preserved on truncation; both `content` and `tool_calls[*].function.arguments` scrubbed on write). Recognised textual tool requests carry canonical assistant call metadata alongside their outcomes, preserving request arguments and the matching `tool_call_id` on native-role and tagged text outcomes in follow-up history. Rejected and capped outcomes retain failure metadata; repeated-call feedback retains the original outcome without executing again. Feedback does not advance executed-task progress or supply evidence of a new action.
@@ -125,10 +148,10 @@ requests do not supply this event.
 - **Local transport privacy**: Both provider backends bypass ambient proxies and `.netrc` for loopback endpoints through response-scoped HTTP sessions. Explicit authentication and HTTPS certificate trust remain available. Remote endpoints retain Requests environment settings.
 - **Transport boundary**: OpenAI-compatible requests encode arguments in copied outbound tool-call rows. Caller-owned history and decoded responses retain their canonical values, including on transport failures.
 - **Output**: OpenAI-style `{content, tool_calls, thinking}`. Consumed by the tool orchestrator and TTS pipeline. Completed natural-language content passes through spoken rendering (#17) when English speech delivery is selected.
-- **Speech playback**: Listener echo references begin at actual local playback with preprocessed text and exact audio duration, including error feedback and announcements. Queued or synthesising speech does not replace that reference. Matching termination records the echo tail; stale termination cannot finish a newer playback. Voice-query thinking and playback activity release only their current ownership. Configured cancellation captured during current synthesis remains available through preparation timing without creating playback or model engagement.
-- **Speech termination**: Local speech workers separate successful playback completion from terminal resource cleanup. Only successful completion can activate the conversational follow-up window. Rejected, failed, cancelled and interrupted requests release their ownership without creating follow-up engagement.
-- **Reply delivery context**: `spoken_output` declares caller-owned speech; an enabled engine-owned TTS instance also selects spoken delivery. The snapshot gates `ENGLISH_SPEECH_REPLY_GUIDANCE` versus `SILENT_REPLY_GUIDANCE` from `system_prompt.py`. The main reply model uses the English output policy for spoken Piper/Chatterbox delivery. The max-turn digest has its own request-language contract. Silent text/tasks follow the current user request's language. Guidance shares the memoised clock/location insertion point before final tool-call syntax, remains stable across in-loop calls and is reinserted once when the system message is rebuilt.
-- **Limits**: `num_ctx: 8192` (explicit). Timeout `llm_chat_timeout_sec` (45s). Auto-fallback from native to text tool-calls on HTTP 400 (`ToolsNotSupportedError`), sticky for the session. Risk: `fetch_web_page` truncates at 50,000 chars (~37k tokens) — mitigated for SMALL models by tool-result digest (#5) which compresses the payload before it enters the messages history. LARGE models receive the raw payload and may silently see a truncated context.
+- **Speech playback**: Listener echo references begin at actual local playback with preprocessed text and exact audio duration, including error feedback and announcements. Queued or synthesising speech does not replace that reference. Matching termination records the echo tail; stale termination cannot finish a newer playback. Voice-query thinking and playback activity release only their current ownership. Configured cancellation captured during current synthesis remains available through preparation timing without creating playback or model engagement. Reply playback is chunked, so each chunk is a separate playback reference while the reply as a whole remains one utterance.
+- **Speech termination**: Local speech workers separate successful playback completion from terminal resource cleanup. Only successful completion can activate the conversational follow-up window. Rejected, failed, cancelled and interrupted requests release their ownership without creating follow-up engagement. The reply pipeline reports "completed" only after the final chunk, "partial" when a chunk failed but later chunks continued, and "cancelled" or "failed" when playback stopped or could not start; PTT/activity IDLE and chat completion follow that terminal outcome.
+- **Reply delivery context**: `spoken_output` declares caller-owned speech; an enabled engine-owned TTS instance also selects spoken delivery. The public `run_reply_engine` wrapper is the single reply speech path: it receives the final text from every route (deterministic fast path, planner/tool result, context overflow, malformed fallback and error fallback), prints it, and speaks it through `speak_full_reply`. The helper splits preprocessed text at sentence boundaries into at most 240-character chunks, merges short neighbours up to 100 characters, requests each chunk with a terminal callback and waits for that chunk before requesting the next. It returns after the final chunk, stops remaining chunks on cancellation/interruption, retries a failed chunk once, and still attempts later chunks after a persistent failure while reporting "partial". `on_speech_started` and `on_speech_finished` therefore bracket audible playback rather than queue admission, and PTT, activity and chat completion release only after the final chunk. No user-facing reply bypasses this path. The snapshot gates `ENGLISH_SPEECH_REPLY_GUIDANCE` versus `SILENT_REPLY_GUIDANCE` from `system_prompt.py`. The main reply model uses the German output policy for spoken Piper/Chatterbox/Home-Assistant delivery; German is also the default for silent text. The max-turn digest has its own request-language contract. Silent text/tasks follow the current user request's language. Guidance shares the memoised clock/location insertion point before final tool-call syntax, remains stable across in-loop calls and is reinserted once when the system message is rebuilt.
+- **Limits**: `num_ctx: 8192` (explicit). Timeout `llm_chat_timeout_sec` (45s). Auto-fallback from native to text tool-calls on HTTP 400 (`ToolsNotSupportedError`), with the unsupported capability cached per server/model so later requests omit native tools instead of repeating the 400. Risk: `fetch_web_page` truncates at 50,000 chars (~37k tokens) — mitigated for SMALL models by tool-result digest (#5) which compresses the payload before it enters the messages history. LARGE models receive the raw payload and may silently see a truncated context.
 - **Compound fallback guidance**: When no plan exists, conjunction-derived request parts are advisory. Text-mode tool results retain every part for comparison with all available results, without deriving completion from call counts. One result may cover multiple outcomes or satisfy a constraint. Text syntax and small-model result guidance require available tools to obtain missing requested evidence before answering, rather than offering to continue. Dependent requests use discovered facts as inputs to further calls; omission from one result does not establish tool unavailability. Actions require execution and confirmation before completion claims. Completed actions are not repeated and failed actions are not assumed successful.
 - **Persistent MCP lifecycle**: tool discovery and invocation share per-server sessions. Startup and replacement serialise for that server while other ready servers remain available. Pending setup stays owned through cleanup; a stale failure cannot retire a newer session.
 - **Queued TTS tails**: Post-playback hot-window transcripts pass the shared deterministic echo and mixed-speech salvage policy before intent inference, including captures made during TTS and active thinking cues. Captured TTS identity prevents matching against a different playback; active-playback controls retain their priority. Literal word comparison canonicalises internal straight/curly apostrophes between Unicode letters or marks, retaining word distinctions while ignoring surrounding quotes and numeric grouping apostrophes. The comparison is shared with prefix cleanup. Pure echo does not invoke the judge, start a cue or extend the follow-up deadline.
@@ -141,12 +164,21 @@ semantics and constraints remain available for built-in and selected MCP tools.
 Existing reply contexts retain their configured models, deadlines and generation
 limits.
 
-## 2. Intent Judge
+## 2. Intent Judge (retired) / Deterministic Intent Router (active)
+
+> **Phase 20 replaces the LLM intent judge.** The listener no longer constructs
+> `IntentJudge`; it uses `DeterministicIntentJudge` from
+> [`intent_router.py`](../src/jarvis/listening/intent_router.py). The old
+> `intent_judge.py` is retained only for compatibility imports/tests and is not
+> on the runtime path. The router returns `directed`/`stop` from exact command,
+> identity, wake-word and hot-window rules; uncertain ambient speech is not
+> addressed. A deterministic command is handled by the reply engine's step 1b
+> without any model call.
 
 - **File**: [src/jarvis/listening/intent_judge.py](../src/jarvis/listening/intent_judge.py) — `IntentJudge.evaluate()`.
 - **Trigger**: on a speech segment *only if* there is an engagement signal (wake word detected, hot-window active, or TTS playing). Pure ambient speech skips it. Hot-window echo gating uses exact contiguous Unicode-token matches when either the utterance or TTS reference is short, and fuzzy matching when both are longer, consistently before judging and on result/fallback delivery; short near-matches reach the classifier without stripping request terms, and fuzzy prefix alignment requires the shared minimum source-word evidence. The classifier admits genuine one-word questions, standalone statements and topic shifts without requiring an explicit request. Wake detection and prompt alias replacement use canonical Unicode composition and whole-name matches with combining marks inside tokens; captured speech stays unchanged. Approximate primary-name tokens also retain their marks. Wake detection requires whole primary-name or alias matches; approximate matching applies only to the single-word primary name, with `wake_fuzzy_ratio`, allowing shorter pronunciations and at most one additional character.
 - **Execution / cancellation**: Runs serially on the listener thread, independently of the audio-frame worker. Callback-entry generation snapshots discard audio invalidated during status bookkeeping, pause checks or sample copies before it can reach transcription and intent judging. Shutdown or any capture pause transition invalidates an outstanding decision before it can start query collection or dispatch. Independent pause reasons keep user pause active after dictation, and resumed voice starts with clean engagement context. Model deadlines and capture-time echo metadata remain unchanged.
-- **Model / gating**: FAST tier — `resolve_model(cfg, Tier.FAST)` via `get_llm_backend(cfg).chat(...)`. Provider-aware default at config load: `gemma4:e2b` (~2B) on the Ollama chat path; on an OpenAI-compatible chat provider an unset `fast_model` resolves to the active `llm_chat_model` (the Ollama pull-name does not exist on the user's server). Ollama setup can select shared E4B for both tiers when a separate E2B exceeds the estimated budget; shared models are counted once. An explicit `fast_model` in config.json wins on both paths. The backend re-raises `ConnectionError` so the judge can apply a 30s cooldown after the server actively refuses; falls back to text-based wake detection while the cooldown is active.
+- **Model / gating**: none. `DeterministicIntentJudge` performs exact/keyword/regex matching and wake-word/hot-window heuristics; it never constructs an LLM backend or loads a model. The retired LLM judge is no longer called by the listener, so the 6s intent timeout and 30s failure cooldown no longer apply to runtime routing.
 - **Inputs**:
   - Structured JSON reference data in an escaped fence: current utterance, wake/hot-window state, redacted rolling transcript (last 120s, with timestamps and echo/current markers) and last TTS metadata. Speech text is a string field, separate from mode and timing. In the hot window the current utterance keeps its recognised casing and the last 200 redacted characters of playback retain closing questions and offers. A short reply can answer one of these or start a new topic. Timing alone cannot establish that an unrelated fragment or speech to another person is addressed to Jarvis.
   - Low-confidence decisions require a wake signal. A high-confidence rejection ends processing. When a running judge returns no decision, the listener retains non-echo questions, answers to a question, interruptions recovered from playback and unpunctuated continuations sharing a word with playback. Other speech falls back to configured wake detection.
@@ -162,7 +194,11 @@ limits.
 - **File**: [src/jarvis/reply/enrichment.py](../src/jarvis/reply/enrichment.py) — `extract_search_params_for_memory()` (~line 71).
 - **Trigger**: once per reply, **only when the pre-flight planner (#12) emitted a `searchMemory` directive or returned an empty plan (fail-open)**. Pure reply-only plans skip this entirely — saves one LLM call per greeting / small-talk turn.
 - **Diary availability gate**: diary-only enrichment first checks for any saved summary with a bounded local query. A confirmed empty diary skips extraction and retrieval; availability is read again on each reply. Read failures preserve recall. Graph and combined-source enrichment retain their preparation gates.
-- **Model / gating**: FAST tier — `resolve_model(cfg, Tier.FAST)`. Factory-dispatched. Small classification task; rides the same small/warm model as the router. Silent empty-dict on failure (early-return when no chat model is configured — no wasted LLM round-trip).
+- **Model / gating**: the single chat model via `get_llm_backend(cfg)`
+  (`qwen3-0.6b` on LM Studio). Memory extraction is an LLM
+  call and is skipped for deterministic commands because the router returns
+  before the planner. Silent empty-dict on failure (early-return when no chat
+  model is configured — no wasted LLM round-trip).
 - **Inputs**: user query (with the planner's `topic` hint appended when present), optional context hint (live-context compact summary plus redacted speech reference) or UTC-now anchor, both carried in the USER message.
 - **System prompt**: inline at [enrichment.py](../src/jarvis/reply/enrichment.py). Byte-static — no hint block, no timestamp — so the system prompt is identical across every extractor call and stays cacheable; the per-call hint / UTC anchor rides at the end of the user content.
 - **Output**: `{from, to, keywords, questions}`. The static prompt decides whether the answer requires saved history or missing personal facts before extracting parameters. Self-contained utility/general-fact requests return empty keywords/questions and null date fields in every language. For needed memory lookups, it resolves the requested period before removing time words from keywords. Date fields are null for timeless lookups; dated lookups use the reference clock and UTC timestamps. Parallel English/Turkish examples distinguish dated and timeless lookup; personal questions cover missing facts and exclude facts already visible in live context. A single valid model JSON object supplies the parameters and recall decision; the function returns the four search fields. Consumed by memory search in the reply engine.
@@ -207,17 +243,37 @@ limits.
 
 - **File**: [src/jarvis/reply/enrichment.py](../src/jarvis/reply/enrichment.py) — `digest_loop_for_max_turns()` (~line 847).
 - **Trigger**: when the loop exhausts `agentic_max_turns` without producing a natural-language reply (e.g. pure tool-call loop). Natural-language content terminates the loop immediately.
-- **Model / gating**: FAST tier — `resolve_model(cfg, Tier.FAST)`. Factory-dispatched.
+- **Model / gating**: the single chat model via `get_llm_backend(cfg)`
+  (`qwen3-0.6b` on LM Studio). No FAST tier exists.
 - **Inputs**: original user query + separate redacted transcript reference + loop activity (tool calls, results summaries, any prose).
 - **System prompt**: `_LOOP_DIGEST_SYSTEM_PROMPT` — caveat-prefixed, user-language, concise.
 - **Output**: caveat-prefixed final reply. Fails open to the last raw candidate or generic error.
 - **Limits**: `llm_digest_timeout_sec` (8s, shared). `max_tokens: 1024` (`_LOOP_DIGEST_TOKEN_BUDGET`), including reasoning and the final partial reply.
 
-## 7. Tool Router (pre-loop tool selection)
+## 7. Tool Router (deterministic) / LLM router (retired)
+
+> **Phase 20 active path:** [`route_deterministic()`](../src/jarvis/listening/intent_router.py)
+> runs before the reply engine's planner/router. It maps German/English command
+> variants to `getSystemStats`, `getSystemInfo`, `getTime`, `getWeather`,
+> `launchApp`, `setVolume` and `setLight`, and answers identity/capability
+> questions locally.
+> A match executes the builtin tool and returns its ready-to-say text directly;
+> no planner, LLM router or chat model runs. Unmatched text falls through to
+> keyword tool selection and the chat model. The old LLM-based
+> `tools/selection.py::_select_llm` is not the default and `tool_selection_strategy`
+> is `keyword` by default; LLM routing was removed.
 
 - **File**: [src/jarvis/tools/selection.py](../src/jarvis/tools/selection.py) — `_select_llm()`.
-- **Trigger**: once per reply, **at the very front of the flow before the planner (#12)**. Always runs — the router is the authoritative tool picker, and its narrowed catalogue is what the planner sees. When the planner later references tools, those names are unioned into the router's allow-list but never replace it; small models tend to default to `webSearch` where a dedicated tool like `getWeather` should win, and the router is tuned for that classification. `tool_selection_strategy == "llm"` is the default; other strategies (`all`, `keyword`, `embedding`) also run here.
-- **Model / gating**: FAST tier — `resolve_model(cfg, Tier.FAST)`. Factory-dispatched.
+- **Trigger**: the deterministic router runs first for every utterance
+  (`intent_router.route_deterministic`). If it returns a tool or reply, the
+  reply engine executes it and returns immediately; no planner or LLM router
+  runs. Otherwise the engine uses keyword tool selection (`tool_selection_strategy`
+  defaults to `keyword`) before the planner. The old LLM router is not used by
+  default and the `llm` strategy is rejected by config loading.
+- **Model / gating**: none for the deterministic path. Keyword selection is pure
+  string/token matching; there is no embedding or LLM call. Optional embeddings
+  are disabled by default and only used if explicitly enabled for tool/memory
+  ranking; the single chat model is used only when text falls through to chat.
 - **Inputs**: user query, tool catalogue (builtin + MCP with bounded descriptions and required input names), optional narrow-down hint and redacted speech snapshot. The router distinguishes a resolved subject from an available answer when interpreting transcript or dialogue references. User-prompt order is KV-cache-disciplined: the mostly-static catalogue opens, the dynamic hint (time + dialogue) follows, the query is the final token — consecutive router calls in one conversation share the full catalogue as prefix.
 - **System prompt**: inline (~lines 260-315). Identifies the requested operation before selecting up to five matching tool capabilities.
 - **Output**: JSON with a non-empty `requested_operation` English translation preserving the requested verb and target and a `tools` array of exact names. Only the array contributes names; invalid output uses keyword fallback. An empty array means no additional tools. Capped at `_LLM_MAX_SELECTED` (5). The router includes `stop`; the reply engine also exposes `toolSearchTool`.
@@ -350,6 +406,18 @@ LLM routing strategy and its prompts are independent of this cache.
 - **Output**: `(tool_name, arguments)` tuple or `None`. Unknown tool names are rejected via the allow-list guard.
 - **Limits**: `planner_timeout_sec` (3s). `max_tokens: 1024` (shared `_PLANNER_TOKEN_BUDGET`, including reasoning and answer). Fail-open → `None` (engine falls back to the chat-model turn).
 
+## 13b. Reply hardening and deterministic gates (2.10)
+
+- **Small-talk fast path**: `src/jarvis/reply/smalltalk.py` recognizes complete social turns (greetings, thanks, health/activity/identity/capability questions, goodbyes, duplicates) without a router/planner/memory/tools call. Canned German replies cover the most frequent phrases; other small-talk turns use a reply-only LLM path. Mixed utterances (a greeting plus a task) are not small talk.
+- **Deterministic tool hints**: `src/jarvis/reply/tool_hints.py` bypasses the router/planner for short, single-intent weather/time questions (with a concrete place when named) and explicit web-search requests. Multi-location, timer, search/local/memory, long and multi-intent queries fall through. Hints never invent placeholders; unresolved places use the resolver.
+- **Planner output normalization**: standalone stop steps are preserved; trailing stop clauses and non-final synthesis steps are removed; a final tool step is followed by an explicit synthesis step. Plans naming unknown tools fall open to the router allow-list without a synthesized/direct-exec plan.
+- **Evidence gate**: a plan with tool steps requires a successful tool result in the current turn; failure-phrased replies and valid `question`/`blocker` clarifications are allowed, but completion claims without execution are withheld and retried. A single-step plan blocks repeats of the same executed tool; multi-step plans allow distinct operations/arguments. Discovery tools do not count as execution.
+- **Malformed/placeholder recovery**: one corrective model turn for malformed JSON; meta/placeholder sentences are stripped and pure meta/placeholder is treated as an empty response with recovery; the German fallback is used only after the budget. LLM I/O timeouts/network errors get one recovery turn, then a German safe reply.
+- **Turn budget**: a configured `agentic_max_turns` of 1 is preserved for pure replies but raised to 2 when a plan has a tool step (tool result + reply). Fail-open plans without a tool step respect the configured budget.
+- **No-tools schema**: an explicit empty allow-list produces an empty schema (not all built-ins). Text-mode/small-model turns omit both native tools and the JSON schema (the prompt defines the text protocol); reply-only/knowledge turns omit both; an explicit empty allow-list still produces an empty schema. The keyword fallback is capped at 8 matched tools plus stop and returns no tools for vague/no-match input instead of the full catalogue. This avoids strict-backend HTTP 400s and context overflow.
+- **Language**: the system prompt and silent guidance default to German; spoken Piper/Chatterbox/HA use German guidance; already-German replies skip the extra rendering call. Fallback/unexecuted messages are German.
+- **Cancellation**: preparation and the pre-direct-exec/pre-reply stages observe `cancel_event` and return None without delivering/recording.
+
 ## 14. Tool-specific LLM calls
 
 - **Nutrition fetchMeals** performs no model inference. Its raw result distinguishes missing estimates from zero, labels partial per-nutrient totals with meal coverage and retains zero totals for an empty range. Logging and retrieval share finite, non-negative amount validation; unavailable or unrepresentable amounts are not presented as known consumption.
@@ -393,18 +461,18 @@ LLM routing strategy and its prompts are independent of this cache.
 | # | Context | Per reply | Optional? | Model tier |
 |---|---------|-----------|-----------|------------|
 | 1 | Main chat loop | 1-8 | No | LARGE |
-| 2 | Intent judge | 1 (voice only) | fallback available | SMALL |
-| 3 | Memory enrichment extract | 0-1 | planner and diary availability | SMALL (FAST tier) |
+| 2 | Deterministic intent router | 1 (voice only) | no | NO LLM |
+| 3 | Memory enrichment extract | 0-1 | planner and diary availability | CHAT (single model) |
 | 4 | Memory digest | 0-N | auto by size | SMALL (uses chat model) |
 | 5 | Tool-result digest | 0-N | auto by size | SMALL (uses chat model) |
 | 6 | Max-turn digest | 0-1 | No | SMALL |
-| 7 | Tool router | 1 | always runs; planner picks unioned in | SMALL |
+| 7 | Deterministic tool router / keyword selection | 1 | deterministic first; else keyword | NO LLM |
 | 8 | Tool searcher | 0-3 | model-initiated | SMALL (reuses #7) |
 | 9 | Summariser | ~1/session | No (background) | LARGE |
 | 10 | Graph extraction | ~1/session | No (background) | LARGE |
 | 10b | Graph fact hygiene | 0-1/extraction | non-empty candidates and remaining budget | same as #10 |
-| 11 | Graph best-child | 0-N | No (background) | SMALL (FAST tier) |
-| 11b | Graph node merge | 0-N (per node, batched) | No (background) | SMALL (FAST tier) |
+| 11 | Graph best-child | 0-N | No (background) | CHAT (single model) |
+| 11b | Graph node merge | 0-N (per node, batched) | No (background) | CHAT (single model) |
 | 11c | Graph node split | 0-N | nodes above split threshold | same as #10 |
 | 12 | Planner (plan_query) | 1 | yes (planner_enabled) | LARGE/SMALL (tracks chat model) |
 | 13 | Plan step resolver | 0-N (SMALL only) | auto by size + plan | tracks chat model (CHAT tier; runs only when that model is SMALL) |
@@ -425,11 +493,22 @@ Driven by `detect_model_size(model_name) → SMALL (≤7.5B) | LARGE (>7.5B)` �
 
 ## Config keys
 
-- Models: `llm_chat_model` (CHAT tier), `fast_model` (FAST tier). Every context resolves via `resolve_model(cfg, tier)`. Legacy on-disk keys (`ollama_chat_model` as a v1 → v2 alias; `intent_judge_model` / `tool_router_model` / `evaluator_model` / `planner_model` folded into `fast_model` by the v2 → v3 migration) are readable but no longer part of `Settings`.
-- Flags: `memory_digest_enabled`, `tool_result_digest_enabled`, `llm_thinking_enabled`, `intent_judge_thinking_enabled`, `tool_selection_strategy`, `low_power_mode`
-- Timeouts: `llm_chat_timeout_sec` (180s), `llm_digest_timeout_sec` (8s, shared across #4/#5/#6), `llm_tools_timeout_sec`, `intent_judge_timeout_sec` (6s), `planner_timeout_sec` (3s)
+- Models: `llm_chat_model` only; it is the sole chat model
+  (`qwen3-0.6b` by default on LM Studio). `resolve_model`
+  returns it for both tiers. `fast_model` is retained only as a compatibility
+  field and is forced equal to the chat model; retired judge/router keys are
+  removed by migration, never promoted to a second model. Embeddings are
+  optional via `embeddings_enabled` + `embedding_model`; disabled by default.
+- Flags: `memory_digest_enabled`, `tool_result_digest_enabled`,
+  `llm_thinking_enabled`, `tool_selection_strategy` (`keyword` default),
+  `embeddings_enabled`, `low_power_mode`
+- Timeouts: `llm_chat_timeout_sec` (180s), `llm_digest_timeout_sec` (8s,
+  shared across #4/#5/#6), `llm_tools_timeout_sec`, `planner_timeout_sec` (3s).
+  `intent_judge_timeout_sec` is unused by the deterministic runtime.
 - Caps: `agentic_max_turns` (8), `tool_search_max_calls` (3), `_LLM_MAX_SELECTED` (5), `_DIGEST_MAX_CHARS` (400), `_TOOL_DIGEST_MAX_CHARS` (600). Per-context `max_tokens` caps are listed above; classification budgets include reasoning plus the answer, and rewrite tasks scale with input length.
-- Runtime residency: `low_power_mode` skips startup LLM warmups and shortens Ollama `keep_alive` for intent judge and warmup calls from `"30m"` to `"1m"`. It does not change prompts, model selection, timeouts, or context limits.
+- Runtime residency: startup LLM warmup is disabled entirely (one on-demand
+  chat model, no intent/router/embed probes). `low_power_mode` therefore does
+  not change model selection, prompts, timeouts or context limits.
 
 ## KV-cache discipline (prompt construction rules)
 
@@ -447,10 +526,11 @@ Anything that reorders messages between calls, injects a changing value at the h
 
 ```
 user input
-  └─▶ [2] Intent Judge            (voice only, directedness/stop decisions)
-        └─▶ original speech + immutable redacted SpeechContext
-              └─▶ [7] Tool router (narrows catalogue for the planner)
-                    └─▶ [12] Planner (gates memory; advisory for the router allow-list)
+  └─▶ [2] Deterministic intent router (voice only; no LLM)
+        ├─ command/identity match → direct tool/reply, no model
+        └─ otherwise → original speech + immutable redacted SpeechContext
+              └─▶ [7] Keyword tool selection (no LLM by default)
+                    └─▶ [12] Planner (gates memory; advisory for the allow-list)
                     ├─ plan requests searchMemory  → [3] Enrichment extract → [4] Memory digest (optional)
                     ├─ plan empty (fail-open)      → [3] Enrichment extract → [4] Memory digest
                     └─ plan reply-only             → skip #3 and #4 entirely
@@ -480,9 +560,14 @@ user input
 7. Narrow `llm_thinking_enabled` to router/planner only, not every context.
 8. Intent judging has a six-second configured deadline. Frame capture runs independently; intent decisions and query dispatch remain serial.
 
-## 21. Model warm-up probes
+## 21. Model warm-up probes (disabled in Phase 20)
 
-The listener starts one probe per distinct chat, intent and LLM routing model in parallel. Low-power mode skips these probes. Each backend sends a fixed ping with streaming disabled and a one-token generation cap.
+The listener no longer runs startup chat/intent/router/embed warmup probes.
+Jarvis has one on-demand chat model; LM Studio loads it on the first request
+and failures are surfaced as a clear chat error. Embeddings are never probed
+unless the user explicitly enables embeddings, and even then there is no
+startup probe. This avoids loading a second model and removes false warmup
+failures for unavailable optional models.
 
 - **Ollama** (`src/jarvis/llm/ollama.py`) checks `GET /api/version` for up to five seconds, then sends `POST /api/chat` with a system message, `keep_alive`, zero temperature and `num_ctx: 8192`. The shared chat window avoids a change of runner settings between warmup, intent, routing, planning and speech rendering. The chat timeout is the remaining budget with a one-second minimum. HTTP 200 indicates success.
 - **OpenAI-compatible** (`src/jarvis/llm/openai_compatible.py`) checks `GET /models` with a quarter of the budget clamped to one to five seconds, then sends `POST /chat/completions` with the remaining budget and a 0.1-second minimum. The result is `resp.ok`. Ollama context and residency options stay off this path.
@@ -506,6 +591,12 @@ It records per-context p50/p95 latencies using a monkey-patch recorder that infe
 Baseline on a local gemma4:e2b (as of 2026-04-22, 3 queries × 3 runs): main chat turn p50 ~4.5s, enrichment extract p50 ~0.9s (small-model chain), micro-prompt floor ~0.15s. Sample sizes: main 25 calls, enrichment 9. Use these as rough reference points — the assertions in the test are relative-shape (router ≤ 1.5× main chat turn), not absolute.
 
 When you add or change a context, update `_CALLER_TO_CONTEXT` so it shows up in the report instead of landing in the `other:` bucket.
+
+### Per-request telemetry
+
+`jarvis/performance.py` records one request-scoped record per user request with `time.perf_counter()`: PTT recording, Vosk STT, routing, memory, planner, tool execution, Qwen/LM Studio generation, HA Pico TTS synthesis, MP3 download and audio playback. Components that did not run stay `skipped` with 0 ms; no values are estimated. TTS totals are only reported after the playback process actually exits, and failed/cancelled requests do not produce a successful total response time.
+
+The daemon writes an atomic JSON snapshot (latest request, last 20 summaries and averages) plus a JSONL log. The log stores durations, counts and status only — no transcript text. The desktop HUD reads the snapshot and shows the latest completed request and last-20 averages; **Details** exposes the full component/history view. This telemetry is separate from the benchmark above and does not change prompt or model behaviour.
 
 ## Keep this doc in sync
 

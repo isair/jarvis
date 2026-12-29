@@ -52,9 +52,12 @@ class TestFieldMetadata:
             )
 
     def test_all_fields_reference_existing_config_keys(self):
-        """Every field key must exist in get_default_config()."""
+        """Every persistent field key must exist in get_default_config()."""
         defaults = get_default_config()
         for fm in FIELD_METADATA:
+            if fm.field_type == "status":
+                # Live status rows are display-only and are not config keys.
+                continue
             assert fm.key in defaults, (
                 f"Field '{fm.key}' not found in default config"
             )
@@ -68,7 +71,10 @@ class TestFieldMetadata:
 
     def test_field_types_are_valid(self):
         """All field_type values must be from the allowed set."""
-        valid_types = {"bool", "int", "float", "str", "choice", "device", "list", "password"}
+        valid_types = {
+            "bool", "int", "float", "str", "choice", "device", "list",
+            "password", "status",
+        }
         for fm in FIELD_METADATA:
             assert fm.field_type in valid_types, (
                 f"Field '{fm.key}' has invalid type '{fm.field_type}'"
@@ -137,11 +143,11 @@ class TestLLMProviderFields:
         assert "llm_provider" in cat_keys
 
     def test_provider_fields_present(self):
-        """All eight provider-aware config keys are surfaced."""
+        """All provider-aware config keys are surfaced, including optional embeddings."""
         expected = {
-            "llm_provider", "llm_base_url", "llm_api_key", "llm_chat_model",
+            "llm_provider", "llm_api_key",
             "embedding_provider", "embedding_base_url", "embedding_api_key",
-            "embedding_model",
+            "embedding_model", "embeddings_enabled",
         }
         present = {fm.key for fm in FIELD_METADATA}
         missing = expected - present
@@ -151,7 +157,7 @@ class TestLLMProviderFields:
         """The provider connection/credential fields group under the
         'LLM Provider' category, not scattered across 'llm'."""
         for key in (
-            "llm_provider", "llm_base_url", "llm_api_key", "llm_chat_model",
+            "llm_provider", "llm_api_key",
             "embedding_provider", "embedding_base_url", "embedding_api_key",
             "embedding_model",
         ):
@@ -159,6 +165,11 @@ class TestLLMProviderFields:
             assert fm is not None and fm.category == "llm_provider", (
                 f"'{key}' should be in the 'llm_provider' category"
             )
+        # Chat model/base URL live with the other LLM settings, not the
+        # provider connection category.
+        for key in ("llm_chat_model", "llm_base_url"):
+            fm = self._field(key)
+            assert fm is not None and fm.category == "llm"
 
     def test_llm_provider_choices_match_config(self):
         """The provider dropdown offers exactly the values the config loader
@@ -166,7 +177,7 @@ class TestLLMProviderFields:
         fm = self._field("llm_provider")
         assert fm is not None and fm.field_type == "choice"
         values = {v for v, _ in (fm.choices or [])}
-        assert values == {"ollama", "openai_compatible"}
+        assert values == {"openai_compatible"}
 
     def test_embedding_provider_offers_inherit_option(self):
         """embedding_provider includes the empty 'same as chat provider'
@@ -175,7 +186,7 @@ class TestLLMProviderFields:
         assert fm is not None and fm.field_type == "choice"
         values = {v for v, _ in (fm.choices or [])}
         assert "" in values, "must offer an inherit-from-chat-provider option"
-        assert {"ollama", "openai_compatible"} <= values
+        assert {"openai_compatible"} <= values
 
     def test_api_key_fields_are_password_type(self):
         """API keys must use the password field type so they render masked."""
@@ -189,19 +200,16 @@ class TestLLMProviderFields:
         """The provider model fields are free text — an OpenAI-compatible
         server's model name is not in the Ollama SUPPORTED_CHAT_MODELS
         catalogue, so a choice dropdown would be wrong."""
-        for key in ("llm_chat_model", "embedding_model"):
-            fm = self._field(key)
-            assert fm is not None and fm.field_type == "str", (
-                f"'{key}' should be a free-text str field"
-            )
+        chat_fm = self._field("llm_chat_model")
+        assert chat_fm is not None and chat_fm.field_type == "choice"
+        embed_fm = self._field("embedding_model")
+        assert embed_fm is not None and embed_fm.field_type == "str"
 
     def test_connection_fields_are_nullable(self):
         """Connection/credential/model fields are nullable so leaving them
         empty falls back to the Ollama settings and keeps config.json minimal."""
-        for key in (
-            "llm_base_url", "llm_api_key", "llm_chat_model",
-            "embedding_base_url", "embedding_api_key", "embedding_model",
-        ):
+        for key in ("llm_api_key", "embedding_base_url",
+                    "embedding_api_key", "embedding_model"):
             fm = self._field(key)
             assert fm is not None and fm.nullable, f"'{key}' should be nullable"
 
@@ -351,12 +359,17 @@ class TestConfigSaveLogic:
 
         path = settings_config_path
         defaults = get_default_config()
-        initial = {fm.key: defaults[fm.key] for fm in FIELD_METADATA}
+        persistent = [
+            fm for fm in sw.FIELD_METADATA if fm.field_type != "status"
+        ]
+        initial = {fm.key: defaults[fm.key] for fm in persistent}
         path.write_text(json.dumps(initial), encoding="utf-8")
         window = sw.SettingsWindow()
         assert window._config_path == path
         window._on_save()
-        assert json.loads(path.read_text(encoding="utf-8")) == {}
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved == {}
+        assert "rgb_status" not in saved
 
     def test_actual_save_keeps_changes_and_unmanaged_keys(self, settings_config_path):
         from desktop_app import settings_window as sw
@@ -368,14 +381,14 @@ class TestConfigSaveLogic:
         window = sw.SettingsWindow()
         enabled = not get_default_config()["tts_enabled"]
         window._widgets["tts_enabled"].setChecked(enabled)
-        chat = window._widgets["ollama_chat_model"]
-        model = next(chat.itemData(i) for i in range(chat.count())
-                     if chat.itemData(i) != get_default_config()["ollama_chat_model"])
-        chat.setCurrentIndex(chat.findData(model))
+        # The single supported chat model equals the default, so change a
+        # different scalar field for the round-trip assertion.
+        timeout = window._widgets["llm_chat_timeout_sec"]
+        timeout.setValue(90.0)
         assert window._config_path == path
         window._on_save()
         assert json.loads(path.read_text(encoding="utf-8")) == {
-            **initial, "tts_enabled": enabled, "ollama_chat_model": model,
+            **initial, "tts_enabled": enabled, "llm_chat_timeout_sec": 90.0,
         }
 
     def test_removing_last_mcp_is_staged_until_save(self, settings_config_path, monkeypatch):

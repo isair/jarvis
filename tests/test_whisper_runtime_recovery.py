@@ -12,10 +12,12 @@ pytestmark = pytest.mark.unit
 
 def listener_with_model(monkeypatch, device, transcribe):
     monkeypatch.setattr('jarvis.listening.listener.MLX_WHISPER_AVAILABLE', False)
-    cfg = SimpleNamespace(sample_rate=16000, vad_enabled=False, echo_tolerance=0.3,
-                          echo_energy_threshold=2.0, hot_window_seconds=3.0,
-                          tune_enabled=False, whisper_model='small',
-                          whisper_compute_type='float16', whisper_min_confidence=0.3,
+    cfg = SimpleNamespace(stt_engine="whisper", sample_rate=16000, vad_enabled=False,
+                          echo_tolerance=0.3, echo_energy_threshold=2.0,
+                          hot_window_seconds=3.0, tune_enabled=False,
+                          whisper_model='small',
+                          whisper_compute_type='float16',
+                          whisper_min_confidence=0.3,
                           whisper_no_speech_threshold=0.5)
     listener = VoiceListener(MagicMock(), cfg, None, MagicMock())
     listener._whisper_backend = 'faster-whisper'

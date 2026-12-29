@@ -1,0 +1,3 @@
+# Optional local TTS engines. Home Assistant Pico TTS needs no extra package.
+piper-tts>=1.3.0
+pygame>=2.1.0

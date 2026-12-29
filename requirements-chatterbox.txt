@@ -1,0 +1,3 @@
+# Optional heavy voice cloning TTS. Not compatible with every Python version;
+# install only if you need Chatterbox and have a compatible torch.
+chatterbox-tts==0.1.2

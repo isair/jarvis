@@ -15,6 +15,22 @@ class DummyDB:
     pass
 
 
+def _confirmed_mcp_call(**kwargs):
+    """Run a configured MCP tool through the critical confirmation gate."""
+    from jarvis.safety import SafetySession
+
+    session = SafetySession()
+    blocked = run_tool_with_retries(**kwargs, safety_session=session)
+    assert blocked.result_metadata["safety"] == "confirm_required"
+    pending = session.pending
+    assert pending is not None
+    return run_tool_with_retries(
+        **kwargs,
+        safety_session=session,
+        confirmation_token=pending.token,
+    )
+
+
 @pytest.fixture
 def discover_servers(monkeypatch):
     def discover(replies):
@@ -109,7 +125,7 @@ def test_mcp_tool_execution_new_format(monkeypatch):
     import jarvis.tools.registry as registry_mod
     monkeypatch.setattr(registry_mod, "MCPClient", FakeClient)
 
-    result = run_tool_with_retries(
+    result = _confirmed_mcp_call(
         db=db,
         cfg=cfg,
         tool_name="test-server__read",
@@ -142,7 +158,7 @@ def test_mcp_tool_execution_error_handling(monkeypatch):
     import jarvis.tools.registry as registry_mod
     monkeypatch.setattr(registry_mod, "MCPClient", FakeClient)
 
-    result = run_tool_with_retries(
+    result = _confirmed_mcp_call(
         db=db,
         cfg=cfg,
         tool_name="test-server__read",
@@ -198,7 +214,7 @@ def test_mcp_tool_exception_handling(monkeypatch):
     import jarvis.tools.registry as registry_mod
     monkeypatch.setattr(registry_mod, "MCPClient", FakeClient)
 
-    result = run_tool_with_retries(
+    result = _confirmed_mcp_call(
         db=db,
         cfg=cfg,
         tool_name="test-server__read",

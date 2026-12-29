@@ -121,6 +121,43 @@ class JarvisOrb(QWidget):
             painter.drawLine(x, 50 - height // 2, x, 50 + height // 2)
 
 
+class TypingIndicator(QWidget):
+    """Animated three-dot typing indicator shown while Jarvis is replying."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(28)
+        self._phase = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(320)
+        self._timer.timeout.connect(self._advance)
+        self._dots = [QLabel("•") for _ in range(3)]
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 4, 16, 4)
+        layout.setSpacing(6)
+        for d in self._dots:
+            d.setStyleSheet(f"color: {COLORS['accent_secondary']}; font-size: 18px;")
+            layout.addWidget(d)
+        layout.addStretch(1)
+
+    def _advance(self) -> None:
+        self._phase = (self._phase + 1) % 3
+        for i, d in enumerate(self._dots):
+            d.setStyleSheet(
+                f"color: {COLORS['accent_secondary'] if i == self._phase else COLORS['text_muted']}; "
+                f"font-size: 18px;"
+            )
+
+    def start(self) -> None:
+        self._phase = 0
+        self._advance()
+        self._timer.start()
+        self.show()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self.hide()
+
 class ChatSizeGrip(QSizeGrip):
     """A visible resize affordance, including on platforms with blank grips."""
 
@@ -387,6 +424,8 @@ class ChatWindow(QMainWindow):
         # written to disk, and a fresh app run starts blank (the daemon's
         # dialogue memory owns the durable record).
         self._messages: list[dict] = []
+        self._typing_indicator = TypingIndicator()
+        self._typing_indicator.hide()
 
         # Signal bridge: daemon worker -> Qt main thread.
         self.signals = ChatSignals()
@@ -897,10 +936,25 @@ class ChatWindow(QMainWindow):
     def _set_thinking(self, thinking: bool) -> None:
         self._query_in_flight = thinking and self._daemon_available
         self.stop_button.setVisible(self._query_in_flight)
+        if thinking and self._daemon_available:
+            # Show typing indicator at the bottom of the transcript.
+            self.transcript_widget.show()
+            self.empty_state.hide()
+            self._transcript_layout.insertWidget(
+                self._transcript_layout.count() - 1, self._typing_indicator
+            )
+            self._typing_indicator.start()
+        else:
+            self._typing_indicator.stop()
+            try:
+                self._transcript_layout.removeWidget(self._typing_indicator)
+            except Exception:
+                pass
         self._refresh_status_label()
         self._refresh_send_button()
         self._refresh_rewind_buttons()
         self._refresh_header_status()
+        self._scroll_to_bottom()
 
     def _refresh_rewind_buttons(self) -> None:
         """Disable rewind while a query is in flight or the daemon is down."""

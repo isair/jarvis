@@ -26,11 +26,10 @@ def test_loaded_settings_resolve_both_tiers_for_the_chat_provider(tmp_path, monk
     if explicit:
         values["fast_model"] = "chosen-fast"
     settings, _ = _load_settings_from(tmp_path, monkeypatch, values)
-    expected_chat = values["ollama_chat_model"] if provider == "ollama" else values["llm_chat_model"]
-    expected_fast = values["fast_model"] if explicit else (
-        DEFAULT_FAST_MODEL if provider == "ollama" else expected_chat)
-    assert settings.fast_model == expected_fast
-    assert resolve_model(settings, Tier.FAST) == expected_fast
+    expected_chat = values["llm_chat_model"]
+    # One chat model for every tier; explicit fast_model values are ignored.
+    assert settings.fast_model == expected_chat
+    assert resolve_model(settings, Tier.FAST) == expected_chat
     assert resolve_model(settings, Tier.CHAT) == expected_chat
 
 
@@ -40,15 +39,14 @@ def test_embedding_provider_does_not_change_the_fast_tier(tmp_path, monkeypatch)
         "embedding_base_url": "http://localhost:1234/v1",
         "embedding_model": "served-embedding",
     })
-    assert settings.fast_model == DEFAULT_FAST_MODEL
+    assert settings.fast_model == settings.llm_chat_model
 
 
 @pytest.mark.parametrize("fast", ["chosen-fast", "", None, "  "])
 @pytest.mark.parametrize("tier", [Tier.FAST, Tier.CHAT])
-def test_tier_resolution_uses_the_chosen_model_or_chat_fallback(fast, tier):
+def test_tier_resolution_always_uses_the_single_chat_model(fast, tier):
     settings = SimpleNamespace(fast_model=fast, llm_chat_model="chosen-chat")
-    expected = fast if tier is Tier.FAST and fast == "chosen-fast" else settings.llm_chat_model
-    assert resolve_model(settings, tier) == expected
+    assert resolve_model(settings, tier) == settings.llm_chat_model
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -63,21 +61,23 @@ def test_tier_resolution_uses_the_chosen_model_or_chat_fallback(fast, tier):
 ])
 def test_migration_preserves_chosen_models_unrelated_settings_and_repeat_loads(tmp_path, monkeypatch, version, legacy, chosen):
     extra = {"extension_settings": {"literal": "İstanbul, 東京", "enabled": False}}
-    values = {"ollama_chat_model": "chosen-chat", **extra, **legacy}
+    values = {
+        "llm_provider": "openai_compatible",
+        "llm_chat_model": "chosen-chat",
+        **extra,
+        **legacy,
+    }
     settings, path = _load_settings_from(tmp_path, monkeypatch, values, version)
     on_disk = json.loads(path.read_text())
-    assert settings.fast_model == (chosen or DEFAULT_FAST_MODEL)
-    assert settings.llm_chat_model == values["ollama_chat_model"]
-    if chosen is None:
-        assert "fast_model" not in on_disk
-    else:
-        assert on_disk["fast_model"] == chosen
+    # Retired judge/router/fast choices must not create a second model.
+    assert settings.fast_model == settings.llm_chat_model == "chosen-chat"
+    assert "fast_model" not in on_disk
     for retired in ("intent_judge_model", "tool_router_model", "evaluator_model", "planner_model"):
         assert retired not in on_disk
     assert on_disk["_config_version"] >= 3
     assert on_disk["extension_settings"] == extra["extension_settings"]
     if version == 1:
-        assert on_disk["llm_chat_model"] == values["ollama_chat_model"]
+        assert on_disk["llm_chat_model"] == "chosen-chat"
     saved_bytes = path.read_bytes()
     reloaded = load_settings()
     assert reloaded.fast_model == settings.fast_model

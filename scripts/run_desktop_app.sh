@@ -67,10 +67,25 @@ if ! python -c "$PYTHON_VERSION_CHECK"; then
 fi
 echo ""
 
-# Install dependencies from requirements.txt
-echo "📦 Installing dependencies..."
-pip install -q -r requirements.txt
-echo ""
+# Install dependencies only when needed (core + GUI).
+STAMP=".venv/.deps_installed_desktop"
+NEED_INSTALL=0
+if [ ! -f "$STAMP" ]; then
+  NEED_INSTALL=1
+else
+  FP="$(sha256sum requirements-core.txt requirements-gui.txt 2>/dev/null | cut -d' ' -f1 | tr -d '\n')$(sha256sum requirements-stt.txt requirements-tts.txt 2>/dev/null | cut -d' ' -f1 | tr -d '\n')"
+  if [ "$(cat "$STAMP" 2>/dev/null)" != "$FP" ]; then
+    NEED_INSTALL=1
+  fi
+fi
+if [ "$NEED_INSTALL" = "1" ]; then
+  echo "📦 Installing dependencies..."
+  pip install -q -r requirements-core.txt
+  pip install -q -r requirements-gui.txt
+  FP="$(sha256sum requirements-core.txt requirements-gui.txt 2>/dev/null | cut -d' ' -f1 | tr -d '\n')$(sha256sum requirements-stt.txt requirements-tts.txt 2>/dev/null | cut -d' ' -f1 | tr -d '\n')"
+  echo "$FP" > "$STAMP"
+  echo ""
+fi
 
 # Generate icons
 echo "🎨 Generating icons..."
@@ -86,6 +101,28 @@ echo ""
 
 # Set PYTHONPATH to include src directory (already at project root)
 export PYTHONPATH="$(pwd)/src:$PYTHONPATH"
+
+# Build the Wayland layer-shell helper if needed (KDE Wayland HUD).
+# The helper is a small native library; if it is missing the HUD overlay
+# refuses to show an ordinary window and stays invisible.
+HELPER="build/layershell_helper/libjarvis_layershell.so"
+if [ ! -f "$HELPER" ]; then
+    if [ -x tools/layershell_helper/build.sh ]; then
+        echo "🔧 Building Wayland layer-shell helper..."
+        if bash tools/layershell_helper/build.sh >/tmp/jarvis_layershell_build.log 2>&1; then
+            echo "   ✅ Helper built: $HELPER"
+        else
+            echo "   ⚠️  Helper build failed; HUD will stay hidden on Wayland."
+            echo "      See /tmp/jarvis_layershell_build.log"
+            echo "      Install Qt6 + LayerShellQt dev packages and retry."
+            cat /tmp/jarvis_layershell_build.log | tail -5
+        fi
+    fi
+fi
+if [ -f "$HELPER" ]; then
+    export JARVIS_LAYERSHELL_LIB="$(pwd)/$HELPER"
+    echo "   Layer-shell helper: $HELPER"
+fi
 
 # Set voice debug environment variable if requested
 if [ "$VOICE_DEBUG" = "1" ]; then

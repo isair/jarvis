@@ -1,6 +1,7 @@
 """Timer preparation preserves activity and playback remains independent of Qt."""
 import importlib.abc
 import sys
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -38,6 +39,9 @@ def test_timer_activity_does_not_require_a_desktop(monkeypatch, tmp_path, tts_av
     assert state.state is activity.JarvisState.THINKING
     if tts_available:
         engine._run()
+        deadline = time.time() + 3.0
+        while not outcomes and time.time() < deadline:
+            time.sleep(0.01)
         assert state.state is activity.JarvisState.IDLE
         assert engine.get_last_spoken_text() == 'Tea is ready.'
         assert outcomes == ['completed']
