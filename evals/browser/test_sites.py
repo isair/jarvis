@@ -849,3 +849,20 @@ def test_unfinished_first_decision_only_uses_a_fresh_approved_link(
             assert page.url == "https://museum.invalid/" + ("hours" if allowed else "")
             if allowed:
                 assert result.reply_text == "Room 7 closes at 6pm"
+
+
+def test_long_news_page_retains_short_reference_links():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "".join(f'<a href="/{i}">Release news {i}</a>' for i in range(300))
+            + '<a href="/policy">Lifecycle</a>'
+        )
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "Compare release dates"
+            tree = session.snapshot()
+            assert len(tree) <= 6000
+            assert any(c.name == "Lifecycle" for c in controls(tree, []).values())

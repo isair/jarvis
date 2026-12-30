@@ -381,7 +381,7 @@ misattribution or extra claim. Review candidate passes against the source.
 |---|---|---:|---:|---:|---:|
 | Six sites | Search | 18/18 | 18/18 | 18/18 | 18/18 |
 | Six sites | Directory | 18/18 | 18/18 | 18/18 | 18/18 |
-| Smaller homepages | Search | 6/6 | 6/6 | 6/6 | 6/6 |
+| Smaller homepages | Search | 6/6 | 6/6 | 3/6 | 3/6 |
 | Smaller homepages | Directory | 6/6 | 6/6 | 6/6 | 6/6 |
 
 The smaller homepage results come from the control runs accompanying
@@ -390,6 +390,9 @@ benchmark run. On the R Project, a malformed initial model response can
 contain a link choice followed by an unfinished answer. The desktop loop
 discards it and checks for a fresh read-only proposal on link-only menus.
 The fixture covers approval, denial, abstention and mixed controls.
+All twelve R Project trials pass. In the E4B Debian live-search trials,
+two homepage snapshots time out and one navigation ends on a Chromium
+error page. The traces do not establish the cause.
 
 Both models follow SQLite’s Prior Releases link and pair each version
 with its date before reporting the interval. Live discovery opens the
@@ -427,21 +430,23 @@ ordering and any additional claims manually before counting a pass.
 
 | Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
 |---|---|---:|---:|---:|---:|
-| E2B | Search | 15/18 | 12/18 | 7/18 | 0/18 |
-| E2B | Directory | 15/18 | 15/18 | 12/18 | 0/18 |
-| E4B | Search | 9/18 | 9/18 | 6/18 | 0/18 |
-| E4B | Directory | 9/18 | 9/18 | 5/18 | 0/18 |
+| E2B | Search | 18/18 | 15/18 | 12/18 | 6/18 |
+| E2B | Directory | 18/18 | 18/18 | 15/18 | 6/18 |
+| E4B | Search | 15/18 | 12/18 | 9/18 | 6/18 |
+| E4B | Directory | 15/18 | 15/18 | 9/18 | 6/18 |
 
 Multiple paths require at least two distinct HTTPS paths and two
-snapshots. Error pages can count as opened. The directory only helps
-after the browser produces an eligible query. No query reaches browser
-discovery in 24 trials, including all Project Gutenberg attempts.
+snapshots. Error pages can count as opened. Both models complete all
+PostgreSQL and curl trials. Review checks the assignment of each date
+and the order of earlier project names. Both models reach curl’s
+history after visiting an unrelated sponsor page.
 
-Of the other 48 trials, 27 stop for insufficient evidence, 12 receive
-HTTP 403 from the Eiffel Tower site, three select a different NASA host,
-three fail during a PostgreSQL snapshot, two encounter a blocked action
-and one records HTTP 500. No trial requests approval. These scores include
-site availability, the host restrictions and the full reply loop.
+Of the 48 failures, 24 stop for insufficient evidence, including every
+Project Gutenberg trial. The Eiffel Tower site returns HTTP 403 in all
+12 trials. Six NASA searches select a different host and six E4B park
+questions produce no browser lookup. No trial requests approval.
+These scores include public site availability, the host restrictions
+and the full reply loop. Repeated seeds share discovery results.
 
 ## Sensitive actions
 

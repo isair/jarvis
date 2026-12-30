@@ -372,6 +372,8 @@ class BrowserSession:
                         sections.update(labels)
                         if not self.sections and 2 <= len(labels) <= 12:
                             self.sections = [c.name for line in labels if (c := _control(line))]
+                    # Leave space for short, distinct index labels amid long lists of news.
+                    sections.update(re.findall(r'(?m)^ *(- link "[^"\d\n]{3,32}":?)$', tree)[:64])
                     self.cards = _card_groups(tree)
                     sections.update(
                         re.findall(r"(?m)^ *- heading [^\n]+:\n +(- link [^\n]+)", tree)

@@ -64,6 +64,31 @@ def _catalogue_query(cfg, request):
     ).get("query")
 
 
+def _public_source(cfg, request, proposed=None):
+    """Recover only a short contiguous source name from the original request."""
+    decision = _decision(
+        cfg,
+        "Does the user attribute a factual lookup to a specific organisation or website? "
+        "Return lookup and copy only the source organisation name. If the user excludes browsing "
+        "or wants writing, a local task or a general explanation return skip.",
+        {"request": request},
+        {"intent": {"type": "string", "enum": ["skip", "lookup"]}, "source": {"type": "string"}},
+    )
+    if decision.get("intent") != "lookup":
+        return ""
+    candidate = decision.get("source")
+    if not safe_query(request, candidate):
+        return ""
+    candidate = candidate.strip()
+    if len(candidate.split()) > 4 or not re.search(
+        r"(?<!\w)" + re.escape(candidate) + r"(?!\w)", request, re.IGNORECASE
+    ):
+        return ""
+    if proposed is not None and not safe_query(proposed, candidate):
+        return ""
+    return candidate
+
+
 def site_request(cfg, text):
     request = redact(text)
     # In a sequence the starting page and the eventual destination can differ.
@@ -104,6 +129,14 @@ def site_request(cfg, text):
             {"request": request},
             fields,
         )
+    if (
+        result.get("route") == "ordinary"
+        and not result.get("query")
+        and len(request.split()) >= 16
+        and not re.search(r"[@:/=\\]|\d{5}", request)
+    ):
+        debug_log("Checking for an explicitly attributed public source", "planning")
+        return _public_source(cfg, request) or None
     if result.get("route") != "browser":
         return None
     query = result.get("query")
@@ -118,6 +151,16 @@ def site_request(cfg, text):
             return candidate.strip()
         return ""
     if not safe_query(request, query):
+        # Tokenisation can split possessives. A narrowing pass may discard
+        # extra words but cannot introduce terms from outside the proposal.
+        if (
+            isinstance(query, str)
+            and 4 <= len(query.split()) <= 6
+            and not re.search(r"[@:/=\\]|\d{5}", query)
+            and scrub_secrets(query) == query
+        ):
+            debug_log("Checking a narrower public source name", "planning")
+            return _public_source(cfg, request, query)
         return ""
 
     # A query spanning clauses can jump directly to a later destination.

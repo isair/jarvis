@@ -529,3 +529,141 @@ def test_dated_comparison_rejects_swaps_and_invented_intervals():
     assert _dates_match("1.2.3 on 2024-02-28, 1.2.4 on 2024-03-01, 2 days apart.", facts)
     assert not _dates_match("1.2.3 on 2024-03-01, 1.2.4 on 2024-02-28, 2 days apart.", facts)
     assert not _dates_match("1.2.3 on 2024-02-28, 1.2.4 on 2024-03-01, 3 days apart.", facts)
+
+
+def test_missing_facts_survive_a_dead_end_without_keeping_guesses(monkeypatch):
+    from jarvis.reply import browser
+
+    goal = "For my trip to the museum, which room contains the exhibition and when does it close on Friday?"
+    progress = browser._Research()
+    replies = iter(
+        [
+            {
+                "facts": ["which room", "when does it close on Friday"],
+                "sections": ["Visitor guide"],
+            },
+            {"quotes": ["Room 7", "9pm"]},
+            {"quotes": [""]},
+            {"quotes": ["Friday closes at 6pm"]},
+        ]
+    )
+    monkeypatch.setattr(browser, "_decide", lambda *_: next(replies))
+    progress.plan(None, None, goal)
+    progress.observe(None, None, "- paragraph: Room 7")
+    assert progress.missing() == ["when does it close on Friday"]
+    progress.observe(None, None, '- link "Room 7"\n- paragraph: Donations')
+    assert progress.missing() == ["when does it close on Friday"]
+    progress.observe(None, None, "- paragraph: Friday closes at 6pm")
+    assert not progress.missing()
+    assert list(progress.evidence.values()) == ["Room 7", "Friday closes at 6pm"]
+
+
+def test_reference_table_preserves_header_and_each_requested_row():
+    from jarvis.reply.browser import _reference_rows
+
+    tree = '- row "Model Start End"\n- row "41 2020-01-01 2024-01-01"\n- row "42 2021-01-01 2025-01-01"\n- row "43 2023-01-01 2027-01-01"'
+    assert _reference_rows(tree, "Compare 42 and 43") == [
+        "Model Start End",
+        "42 2021-01-01 2025-01-01",
+        "43 2023-01-01 2027-01-01",
+    ]
+    assert not _reference_rows(tree, "Compare 42 and 44")
+    assert not _reference_rows(tree + '\n- row "43 2020-01-01 2025-01-01"', "Compare 42 and 43")
+
+
+def test_table_comparison_cannot_drop_the_second_key_or_swap_its_dates():
+    from jarvis.reply.browser import _rows_supported
+
+    rows = ["Model Start End", "41 May 5, 2015 June 2, 2017", "42 May 8, 2016 June 4, 2018"]
+    first = "Model 41 started May 5, 2015 and ended June 2, 2017."
+    second = "Model 42 started May 8, 2016 and ended June 4, 2018."
+    assert _rows_supported(first + " " + second, rows)
+    assert not _rows_supported(first, rows)
+    assert not _rows_supported(first + " " + second.replace("2016", "2015"), rows)
+    assert not _rows_supported(first + " " + second.replace("2016", "2031"), rows)
+
+
+def test_numbered_history_keeps_initial_and_renamed_releases_until_requested_version():
+    from jarvis.reply.browser import _milestones
+
+    lines = [
+        "An introduction in 1994.",
+        "Robin launched Acorn version 0.1 in 1995.",
+        "Acorn 1.0 was published in 1996.",
+        "The project became Oak 2.0 in 1997.",
+        "In 2000 Forest 3 was launched.",
+        "Forest 3.1 added colours in 2001.",
+    ]
+    page = "\n".join("- paragraph: " + line for line in lines)
+    assert _milestones(page, "When did Forest 3 launch?") == [lines[1], lines[3], lines[4]]
+    assert not _milestones(page, "When did Forest 4 launch?")
+
+
+def test_research_retains_early_evidence_when_empty_draft_leads_to_irrelevant_page(monkeypatch):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Museum"
+
+    screens = iter(
+        [
+            "- paragraph: Room 7\n" + "\n".join(f'- link "Section {n}"' for n in range(6)),
+            '- paragraph: Coffee shop\n- link "Section 0"\n- link "Timetable"\n- button "Submit"',
+            "- paragraph: Friday closes at 6pm",
+        ]
+    )
+
+    def decide(cfg, session, prompt, data, fields):
+        if "facts" in fields:
+            return {"facts": ["room", "closing time"], "sections": ["Timetable"]}
+        if "quotes" in fields:
+            return {"quotes": ["Room 7", ""] if not session.trace else [""]}
+        if "link" in fields:
+            if not session.trace:
+                return {"link": "Section 0"}
+            if data["missing"] == ["closing time"] and data["links"] == ["Timetable"]:
+                return {"link": "Timetable"}
+            return {"link": "none"}
+        if "coverage" in fields:
+            return {
+                "coverage": "complete"
+                if "Room 7" in str(data) and "6pm" in str(data)
+                else "incomplete"
+            }
+        if "answer" in fields:
+            if len(session.trace) == 2 and "Room 7" in str(data):
+                return {"answer": "Room 7 closes at 6pm"}
+            return {"answer": ""}
+        return {"choice": "done", "text": ""}
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: True) as session:
+        session.claimed = session.desktop = True
+        monkeypatch.setattr(session, "snapshot", lambda: next(screens))
+        monkeypatch.setattr(
+            session, "act", lambda *_, **kw: ("continue" if kw.get("reading") else "denied", None)
+        )
+        result = browser.run_browser_steps(
+            None,
+            "For my visit to the museum which room has the exhibition and what is the Friday closing time?",
+            None,
+        )
+        assert result.reply_text == "Room 7 closes at 6pm"
+
+
+def test_research_drops_markup_and_irrelevant_quotes_instead_of_marking_facts_found(monkeypatch):
+    from jarvis.reply import browser
+
+    progress = browser._Research(facts=["statute languages", "similar organisations", "membership"])
+    monkeypatch.setattr(
+        browser,
+        "_decide",
+        lambda *_: {
+            "quotes": ["- paragraph:", "Read the installation guide online", "Membership is open"]
+        },
+    )
+    progress.observe(
+        None, None, "- paragraph: Read the installation guide online\n- text: Membership is open"
+    )
+    assert progress.missing() == ["statute languages", "similar organisations"]

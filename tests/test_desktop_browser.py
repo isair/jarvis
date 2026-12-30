@@ -770,3 +770,46 @@ def test_index_refusals_malformed_results_and_exhausted_retries_stop(monkeypatch
     monkeypatch.setattr(discovery, "_decision", lambda *_: pytest.fail("No verified destinations"))
     cfg = replace(load_settings(), brave_search_api_key="")
     assert discovery.find_site(cfg, "Library", "Visit Library", lambda: False) is None
+
+
+@pytest.mark.parametrize(
+    "route,query,source,expected",
+    [
+        ("ordinary", "", "Harbour Museum", "Harbour Museum"),
+        ("ordinary", "", "Harbour Island", None),
+        ("ordinary", "", "", None),
+        (
+            "browser",
+            "Harbour Museum Island Collection Fisherman's Tools",
+            "Harbour Museum",
+            "Harbour Museum",
+        ),
+        ("browser", "Harbour Museum Island Collection Fisherman's Tools", "North Harbour", ""),
+        ("browser", "Harbour Museum @private", "Harbour Museum", ""),
+    ],
+)
+def test_public_source_recovery_is_bounded_and_verbatim(
+    monkeypatch, route, query, source, expected
+):
+    from jarvis.reply import browser_discovery as discovery
+
+    text = "According to the Harbour Museum, what are the date and size of the Island Collection of Fisherman's Tools in North Harbour?"
+    replies = iter([{"route": route, "query": query}, {"intent": "lookup", "source": source}])
+    monkeypatch.setattr(discovery, "_decision", lambda *_: next(replies))
+    assert discovery.site_request(None, text) == expected
+
+
+def test_explicit_skip_cannot_be_turned_into_a_lookup(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    replies = iter(
+        [{"route": "ordinary", "query": ""}, {"intent": "skip", "source": "Harbour Museum"}]
+    )
+    monkeypatch.setattr(discovery, "_decision", lambda *_: next(replies))
+    assert (
+        discovery.site_request(
+            None,
+            "Don't browse or use online search. From memory alone, what does the Harbour Museum say about boats?",
+        )
+        is None
+    )

@@ -819,6 +819,16 @@ two-part model format. A discontinuous three-word query can use the first
 two words together if that phrase occurs in the request. All refinements
 run before search, on the same redacted input. No result or page data
 enters a query.
+For an ordinary decision without a query on a request of at least
+sixteen words, a second local check can identify a factual lookup
+attributed to a public source. This check excludes requests containing
+address syntax or long digit strings. An invalid four-to-six-word
+proposal without secret or address syntax can also trigger the check.
+CHAT receives the redacted request alone and returns a lookup or skip
+decision and a source. A lookup must supply a contiguous name of at most
+four words in the request. Narrowing a proposal also requires every token
+in that proposal's vocabulary. The normal query checks apply in both cases.
+
 If the query mixes words from the opening clause and later clauses, a
 local check repeats the routing decision with the same redacted request
 and only the starting-page instructions. Its query can replace the first
@@ -975,6 +985,31 @@ nine decisions and requires the same live control and approval checks.
 For a linked heading repeated above a descriptive paragraph the read step
 joins the heading and paragraph and asks for exact phrases from the page.
 Action selection and approval retain the original snapshot.
+On large menus a desktop lookup can keep up to 64 short, non-numeric
+link labels among the section candidates for the bounded excerpt.
+The full live control checks still apply.
+
+For an initial desktop menu with at least six controls and a request
+of sixteen or more words, a structured CHAT call uses the request alone
+to propose two to five facts and up to three possible section names.
+It uses the selector settings. These hints remain local. They cannot
+establish facts or supply destinations. A malformed plan is discarded.
+On a link-only homepage missing all requested standalone numeric keys,
+the selector can propose a starting section without drafting an answer.
+When comparing two numeric keys it favours a lifecycle policy, with
+short, non-numeric labels if at least three are available. Otherwise
+it sees the remaining questions, predicted topics and prior choices
+alongside the request and eligible labels. A declined starting section
+stops the attempt. Research links use the same-host reading checks.
+
+A unique pair of keyed rows with two dates each and a single table
+header can supply a focused CHAT reading. The answer must preserve
+both keys and all four dates in order. On a dated history page,
+a named numbered release can anchor a reading of two to five earlier
+milestones and the target paragraph. The selector receives these
+untrusted passages and the original question. Coverage review still
+uses the full scrubbed view.
+
 An unused named control normally takes priority over reading. After
 link-only navigation, a focused reading can take priority instead. It
 uses the same CHAT settings and receives the goal and scrubbed passages.
@@ -997,13 +1032,23 @@ a linked heading with its description or when a draft contains multiple
 visible link names, it also sees completed choices and
 the scrubbed host and path so terse answers can be judged in context.
 
-An incomplete verdict can trigger a second CHAT call with only the goal
-and unused link labels. During an evidence follow-up, an empty answer
+An incomplete verdict can trigger a link proposal. For multi-part
+lookups with a plan, CHAT first sees the outstanding fact descriptions
+and visible text, paragraphs, rows, cells and list items. It can return
+one quotation per question. The input strips accessibility role markers. Each retained quotation
+must be an exact substring of a supplied line, be 4 to 160 characters
+long and share a word of at least four characters with its question.
+Inline passages with distinct relationships keep their focused reading. An empty
+or malformed extraction leaves questions outstanding. These passages
+are available to subsequent reading and review. A match helps prioritise
+links but cannot certify completeness. The proposal uses remaining
+questions and prior choices to avoid repeating a fruitless path.
+Without a plan, the link selector sees only the goal and unused labels. During an evidence follow-up, an empty answer
 also goes to this restricted selector without another coverage call.
 The ordinary action menu stays unavailable on that path. Destination
 hints from the accessibility tree exclude off-site, secret-bearing and
-visited destinations, ignoring fragments for visit comparisons. Only labels go to
-the model. Both calls use the same settings as action selection. The
+visited destinations, ignoring fragments for visit comparisons. Navigation
+choices use labels only. All calls use the same settings as action selection. The
 model can decline. An exact
 label can propose a same-host HTTPS link. Live checks reject downloads,
 credentials, secret-bearing URLs, the current page and visited destinations before
