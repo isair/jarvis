@@ -5,6 +5,8 @@ import os
 import re
 from urllib.parse import quote_plus, urlsplit
 
+from curl_cffi.requests.exceptions import Timeout
+
 from ..debug import debug_log
 from ..llm import Tier, extract_text_from_response, get_llm_backend, resolve_model
 from ..tools.builtin.web_search import _brave_search, search_links
@@ -48,6 +50,9 @@ def safe_query(request, query):
         and set(words) <= set(re.findall(r"\w+", request.casefold()))
         and not re.search(r"[@:/=\\\\]|\d{5}", query)
     )
+
+
+PRODUCT_CODE = re.compile(r"\b[A-Z]{2,} [A-Za-z]{2,}\d{1,3}\b")
 
 
 def _catalogue_query(cfg, request):
@@ -131,14 +136,12 @@ def site_request(cfg, text):
         ):
             return candidate.strip()
     # A compact model designation can distinguish variants on the same store.
-    if re.search(r"\b[A-Z]{2,} [A-Za-z]{2,}\d{1,3}\b", request) and not any(
-        c.isdigit() for c in query
-    ):
+    if PRODUCT_CODE.search(request) and not any(c.isdigit() for c in query):
         candidate = _catalogue_query(cfg, request)
         if (
             safe_query(request, candidate)
             and candidate.startswith(query + " ")
-            and re.fullmatch(r"[A-Z]{2,} [A-Za-z]{2,}\d{1,3}", candidate[len(query) + 1 :])
+            and PRODUCT_CODE.fullmatch(candidate[len(query) + 1 :])
         ):
             return candidate
     # Keep a continuous site name when a separate location was appended.
@@ -177,6 +180,10 @@ def choose_site(cfg, text, links):
     )
 
 
+class _IndexUnavailable(Exception):
+    """Transient server failure without a usable response."""
+
+
 def mwmbl_links(query):
     """Fetch public index results without forwarding profile state or credentials."""
     base = os.environ.get("JARVIS_MWMBL_URL", "https://api.mwmbl.org").rstrip("/")
@@ -187,6 +194,8 @@ def mwmbl_links(query):
     ):
         return []
     status, body = download_search_html(f"{base}/search/?s={quote_plus(query)}", 5)
+    if status in {408, 502, 503, 504}:
+        raise _IndexUnavailable
     if status != 200:
         return []
     rows = json.loads(body)
@@ -218,18 +227,30 @@ def find_site(cfg, query, text, stopped):
     except Exception as exc:  # noqa: BLE001 - provider failure
         debug_log(f"Browser search unavailable ({type(exc).__name__})", "tools")
         links = []
-    if not links and cfg.brave_search_api_key and not stopped():
-        links = _brave_search(query, cfg.brave_search_api_key)
-    if not links and not stopped():
+    candidates = _shortlist(links, query, text)
+    if not candidates and cfg.brave_search_api_key and not stopped():
         try:
-            links = mwmbl_links(query)
-            debug_log(f"Browser Mwmbl fallback returned {len(links)} candidates", "tools")
-        except Exception as exc:  # noqa: BLE001 - malformed or unavailable index
-            debug_log(f"Browser fallback unavailable ({type(exc).__name__})", "tools")
-            return None
+            candidates = _shortlist(_brave_search(query, cfg.brave_search_api_key), query, text)
+        except Exception as exc:  # noqa: BLE001 - the public index is still available
+            debug_log(f"Configured search unavailable ({type(exc).__name__})", "tools")
+    if not candidates:
+        for attempt in range(2):
+            if stopped():
+                return None
+            try:
+                links = mwmbl_links(query)
+                debug_log(f"Browser Mwmbl fallback returned {len(links)} candidates", "tools")
+                candidates = _shortlist(links, query, text)
+                break
+            except (Timeout, TimeoutError, _IndexUnavailable):
+                if attempt:
+                    return None
+                debug_log("Retrying transient browser index failure once", "tools")
+            except Exception as exc:  # noqa: BLE001 - malformed or unavailable index
+                debug_log(f"Browser fallback unavailable ({type(exc).__name__})", "tools")
+                return None
     if stopped():
         return None
-    candidates = _shortlist(links, query, text)
     return choose_site(cfg, text, candidates)
 
 

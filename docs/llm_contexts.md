@@ -828,12 +828,15 @@ Ordinary requests and classification failures continue through normal
 routing. A browser decision
 uses a supplied HTTPS address in preference to search. Otherwise a query of
 at most six words from the request (100 characters, secret and syntax checks)
-goes to DuckDuckGo Lite. A challenge, failed request or empty result set
-triggers configured Brave Search if available. If still empty, browser
-discovery sends the same query to the Mwmbl index. Its default public API
+goes to DuckDuckGo Lite. A challenge, failed request or lack of eligible
+results triggers configured Brave Search if available. If that also fails
+or yields no eligible results, discovery sends the same query to Mwmbl. Its default public API
 can be replaced with a loopback server or disabled via `JARVIS_MWMBL_URL`.
-The request has a five-second timeout and 512 KiB decoded body cap. Discovery
-uses at most twenty title and URL pairs and discards snippets.
+Each Mwmbl request has a five-second timeout and 512 KiB decoded body cap.
+A timeout or HTTP 408, 502, 503 or 504 permits one retry with the same
+query after checking cancellation. A model declining a shortlist ends
+discovery. Each provider's results are filtered before the local choice.
+Mwmbl contributes at most twenty title and URL pairs without snippets.
 
 The site selection decision sees the redacted request and numbered titles and
 addresses from up to five HTTPS results. For identical titles on the same
@@ -887,10 +890,11 @@ heading when present, then the original request. The action enum remains
 in the schema without repeating its labels in the context. All selections
 resolve to the original menu before approval and execution.
 
-Each snapshot waits up to three seconds for document parsing. Desktop
-sessions allow up to five seconds for linked stylesheets to settle before
-reading controls. For imports and sheets whose rules are inaccessible,
-the browser waits for document completion. The full approval checks still apply. An oversized snapshot
+Desktop snapshots share an eight-second deadline between document parsing
+and stylesheet readiness. For imports and sheets whose rules are inaccessible,
+the browser waits for document completion. Other sessions allow three
+seconds for parsing. A timeout stops the attempt without retrying any action.
+The full approval checks still apply. An oversized snapshot
 can use a unique main landmark and omit link destinations and indentation.
 On an oversized catalogue the browser can focus on one unambiguous linked
 heading named in the goal. Otherwise a large page can supply a scrubbed
@@ -924,6 +928,22 @@ descriptions of at most 180 characters each. Only labels in the current
 menu can be selected. The model can decline. Each click is a normal
 step with same-site read restrictions, risk assessment and revalidation.
 These paths do not run during evidence follow-ups.
+
+For one requested product code, a unique link containing the model and
+only requested words takes priority over category links. A category can
+match two distinctive terms in the request, allowing short suffixes.
+Both proposals use the ordinary same-site reading checks.
+
+For two dotted versions, a small page with one compact release section can
+supply two to eight link labels to CHAT with the goal. The choice asks for
+the archive and allows abstention. Each label must resolve uniquely among
+links following the heading in its parent. Repeated copies must agree on
+the destination. This view is link-only and binds approval to the entire
+snapshot. For a table with one ISO date per named version, the reply loop
+computes the interval in calendar days. CHAT receives the request and
+the labelled dates and interval. A numeric check rejects swapped dates
+and unexpected numbers before coverage review. Both calls use the action
+selector settings and share the same step limit.
 
 For two named entries under a requested parent, a structured CHAT call
 receives the two labels and goal to identify a requested comparison unit.

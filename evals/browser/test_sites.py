@@ -717,3 +717,82 @@ def test_two_catalogue_entries_require_verified_return_and_labelled_counts(monke
             if result.success:
                 assert "194 pages" in result.reply_text
                 assert page.url == "https://library.invalid/second"
+
+
+def test_desktop_can_spend_unused_style_budget_on_slow_parsing():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.evaluate("""() => {
+            document.open()
+            document.write('<nav>Still parsing</nav>')
+            setTimeout(() => {document.write('<main>Complete result</main>'); document.close()}, 3600)
+        }""")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            assert "Complete result" in session.snapshot()
+
+
+@pytest.mark.parametrize(
+    "other,allowed", [("/archive", True), ("/different", False), ("/archive?token=abcdef", False)]
+)
+def test_version_archive_requires_matching_links_and_fresh_approval(other, allowed):
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body=f"""
+        <ul><li><a href="{other}">Previous versions</a></li></ul>
+        <h2>Newest version</h2><a href="/latest">Version 4.1.2</a>
+        <a href="/archive">Previous versions</a><h2>Team</h2>""",
+            ),
+        )
+        page.goto("https://library.invalid/")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "When were 3.2.1 and 3.2.2 released?"
+            view = session.snapshot()
+            choices = [c for c in controls(view, []).values() if c.name == "Previous versions"]
+            assert bool(choices) == allowed
+            if allowed:
+                assert session.act(view, choices[0], "", None, reading=True)[0] == "denied"
+                session.approve = lambda *_: True
+                assert session.act(view, choices[0], "", None, reading=True)[0] == "continue"
+                assert page.url == "https://library.invalid/archive"
+
+
+def test_version_section_rejects_changes_elsewhere_during_approval():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body="""
+            <aside>Public</aside>
+            <h2>Latest</h2><a href="/current">Version 2.1.1</a>
+            <a href="/past">Archive</a><h2>Footer</h2>
+        """,
+            ),
+        )
+        page.goto("https://library.invalid/")
+
+        def approve(*_):
+            page.locator("aside").evaluate("e=>e.textContent='Private'")
+            return True
+
+        with browser_session(page, approve=approve) as session:
+            session.desktop = True
+            session.goal = "Compare 1.2.3 and 1.3.4"
+            tree = session.snapshot()
+            assert "Public" not in tree
+            link = next(c for c in controls(tree, []).values() if c.name == "Archive")
+            assert session.act(tree, link, "", None, reading=True)[0] == "denied"
+            assert page.url == "https://library.invalid/"

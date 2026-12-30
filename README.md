@@ -169,9 +169,10 @@ missing details or compare counts across two catalogue entries. On long
 pages it may read only an excerpt and miss facts.
 
 Site discovery sends a short query to DuckDuckGo. It can include a site
-name and a product model from your request. If blocked or
-unavailable, Jarvis tries Brave Search if configured, then
-[Mwmbl](https://github.com/mwmbl/mwmbl) without an API key. Set
+name and a product model from your request. If search fails or yields
+no matching sites, Jarvis tries Brave Search if configured, then
+[Mwmbl](https://github.com/mwmbl/mwmbl) without an API key. Jarvis can retry
+a temporary Mwmbl failure once with the same query. Set
 `JARVIS_MWMBL_URL` to a local server such as `http://127.0.0.1:8000`
 or set it to an empty string to disable that fallback. Search can still fail or
 pick the wrong page. Check the address before approving anything, especially

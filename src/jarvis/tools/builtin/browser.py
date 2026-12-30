@@ -115,9 +115,13 @@ def _reading_excerpt(tree, goal, *, limit=6000, sections=()):
     return "\n".join(line for _, line in sorted(selected))
 
 
+def named_versions(goal):
+    return list(dict.fromkeys(re.findall(r"(?<![\w.])\d+(?:\.\d+){2,}(?!\w|\.\d)", goal)))
+
+
 def _comparison_headings(scope, goal):
     """Read a bounded set of plain headings for explicitly named versions."""
-    versions = set(re.findall(r"(?<![\w.])\d+(?:\.\d+){2,}(?!\w|\.\d)", goal))
+    versions = named_versions(goal)
     if not 2 <= len(versions) <= 5:
         return ""
     lines = []
@@ -216,6 +220,7 @@ class BrowserSession:
     excluded_links: set[str] = field(default_factory=set)
     sections: list[str] = field(default_factory=list)
     cards: dict[str, str] = field(default_factory=dict)
+    version_section: object | None = None
 
     def surface(self):
         if self.focus is not None:
@@ -254,15 +259,45 @@ class BrowserSession:
             and re.fullmatch(r"/[\w-]+/?", target.path) is not None
         )
 
+    def _version_menu(self, scope, tree):
+        """Scope a compact release section without picking a duplicate by position."""
+        blocks = re.split(r"(?m)(?=^- heading )", tree)
+        matches = [
+            block
+            for block in blocks
+            if block.startswith("- heading ")
+            and re.search(r'(?m)^- link "[^"\n]*\d+\.\d+\.\d+', block)
+        ]
+        if len(matches) != 1 or len(matches[0]) > 1500:
+            return ""
+        block = matches[0].strip()
+        heading = re.match(r'^- heading "([^"]+)"', block)
+        links = list(controls(block, []).values())
+        if not heading or not 2 <= len(links) <= 8 or any(c.role != "link" for c in links):
+            return ""
+        title = scope.get_by_role("heading", name=heading[1], exact=True)
+        if title.count() != 1:
+            return ""
+        siblings = title.locator("xpath=following-sibling::a")
+        for c in links:
+            copies = scope.get_by_role("link", name=c.name, exact=True)
+            if copies.and_(siblings).count() != 1:
+                return ""
+            targets = copies.evaluate_all("els=>els.map(e=>e.hasAttribute('download')?'':e.href)")
+            if len(set(targets)) != 1 or not targets[0]:
+                return ""
+        self.version_section = siblings
+        return block
+
     def snapshot(self):
         if self.interrupted():
             raise InterruptedError
         self.screen_url = self.page.url
-        self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)
         if self.desktop:
             # Pending stylesheets can still alter the accessible controls at DOMContentLoaded.
             self.page.wait_for_function(
                 """() => {
+                    if (document.readyState === 'loading') return false
                     if (document.readyState === 'complete') return true
                     for (const link of document.querySelectorAll('link[rel~="stylesheet"]')) {
                         if (link.disabled) continue
@@ -278,8 +313,10 @@ class BrowserSession:
                     }
                     return true
                 }""",
-                timeout=5000,
+                timeout=8000,
             )
+        else:
+            self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)
         self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
         if self.page.locator("input[type=password]:visible").count():
             raise SignInRequired
@@ -295,6 +332,13 @@ class BrowserSession:
         if self.desktop:
             self.visited.add(urlsplit(self.screen_url)._replace(fragment="").geturl())
             self.excluded_links = _unhelpful_links(tree, self.screen_url, self.visited)
+        self.version_section = None
+        if self.desktop and len(tree) <= 6000 and len(named_versions(self.goal)) == 2:
+            block = self._version_menu(scope, tree)
+            if block:
+                debug_log("Browser scoped a version menu", "tools")
+                self.full_screen = hashlib.sha256(tree.encode()).digest()
+                tree = block
         self.sections.clear()
         self.cards.clear()
         sections = set()
@@ -375,6 +419,10 @@ class BrowserSession:
         url = self.screen_url
         full_screen = self.full_screen
         locator = self.surface().get_by_role(control.role, name=control.name, exact=True)
+        if self.version_section is not None:
+            if not reading or control.role != "link":
+                return "denied", None
+            locator = locator.and_(self.version_section)
         if locator.count() != 1:
             return "denied", None
         # Keep the reviewed node pinned. A locator alone can silently resolve

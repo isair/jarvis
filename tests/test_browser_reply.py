@@ -499,3 +499,33 @@ def test_catalogue_difference_needs_two_distinct_matching_measurements():
     assert not _comparison_counts(
         [pages[0], ("West Wind", pages[1][1] + "\n- paragraph: 80 pages")], "pages"
     )
+
+
+def test_catalogue_uses_category_and_exact_model_without_near_matches():
+    from jarvis.reply.browser import _product_link
+
+    goal = "Find Echo SP Max4 at the studio, I need a microphone for a podcast"
+    assert (
+        _product_link(goal, ["Microphones", "Microphones for podcasts", "/products/sp-max2"])
+        == "Microphones for podcasts"
+    )
+    assert _product_link(goal, ["Echo SP Max4", "Echo SP Max4 Mini"]) == "Echo SP Max4"
+    assert _product_link(goal, ["Echo SP Max40", "Echo SP Max4 Mini"]) is None
+
+
+def test_version_comparison_preserves_dates_and_rejects_conflicting_rows():
+    from jarvis.reply.browser import _version_dates
+
+    rows = '- row "2024-03-01 1.2.4":\n- row "2024-02-28 1.2.3":\n- row "2025-01-01 1.2.30":'
+    goal = "When were 1.2.3 and 1.2.4 released?"
+    assert _version_dates(rows, goal) == {"1.2.3": "2024-02-28", "1.2.4": "2024-03-01", "days": 2}
+    assert not _version_dates(rows + '\n- row "2024-03-03 1.2.3":', goal)
+
+
+def test_dated_comparison_rejects_swaps_and_invented_intervals():
+    from jarvis.reply.browser import _dates_match
+
+    facts = {"1.2.3": "2024-02-28", "1.2.4": "2024-03-01", "days": 2}
+    assert _dates_match("1.2.3 on 2024-02-28, 1.2.4 on 2024-03-01, 2 days apart.", facts)
+    assert not _dates_match("1.2.3 on 2024-03-01, 1.2.4 on 2024-02-28, 2 days apart.", facts)
+    assert not _dates_match("1.2.3 on 2024-02-28, 1.2.4 on 2024-03-01, 3 days apart.", facts)

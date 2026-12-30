@@ -438,6 +438,7 @@ def test_weak_substring_cannot_impersonate_site(monkeypatch):
         discovery, "search_links", lambda *_: ([("Art", "https://cart.example/")], False)
     )
     monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    monkeypatch.setattr(discovery, "mwmbl_links", lambda *_: [("Art", "https://cart.example/")])
     assert discovery.find_site(load_settings(), "Car", "Open Car", lambda: False) is None
 
 
@@ -693,3 +694,79 @@ def test_location_separated_from_the_organisation_stays_out_of_search(monkeypatc
         discovery, "_decision", lambda *_: {"route": "browser", "query": "City Museum York"}
     )
     assert discovery.site_request(None, "When does City Museum in York open?") == "City Museum"
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), 503, "brave", "irrelevant"])
+def test_transient_discovery_failure_recovers_with_same_public_query(monkeypatch, failure):
+    from jarvis.reply import browser_discovery as discovery
+
+    def fetch(url, timeout):
+        assert url == "https://api.mwmbl.org/search/?s=Town+Museum"
+        if attempts:
+            first = attempts.pop()
+            if isinstance(first, Exception):
+                raise first
+            if first == 503:
+                return first, b""
+        return 200, b'[{"url":"https://museum.example/","title":[{"value":"Town Museum"}]}]'
+
+    attempts = [failure]
+
+    def unavailable(*_):
+        raise TimeoutError
+
+    monkeypatch.delenv("JARVIS_MWMBL_URL", raising=False)
+    monkeypatch.setattr(discovery, "download_search_html", fetch)
+    monkeypatch.setattr(discovery, "_brave_search", unavailable)
+    monkeypatch.setattr(
+        discovery,
+        "search_links",
+        lambda _: (
+            ([("Park", "https://park.example/")], False) if failure == "irrelevant" else ([], True)
+        ),
+    )
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    cfg = replace(load_settings(), brave_search_api_key="dummy" if failure == "brave" else "")
+    assert (
+        discovery.find_site(cfg, "Town Museum", "Read Town Museum", lambda: False)
+        == "https://museum.example/"
+    )
+
+
+def test_cancelled_fallback_never_retries(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    cancelled = threading.Event()
+
+    def fetch(*_):
+        if cancelled.is_set():
+            pytest.fail("A cancelled request cannot send a second query")
+        cancelled.set()
+        raise TimeoutError
+
+    monkeypatch.delenv("JARVIS_MWMBL_URL", raising=False)
+    monkeypatch.setattr(discovery, "search_links", lambda _: ([], True))
+    monkeypatch.setattr(discovery, "download_search_html", fetch)
+    assert (
+        discovery.find_site(load_settings(), "Library", "Visit Library", cancelled.is_set) is None
+    )
+
+
+@pytest.mark.parametrize("responses", [[429], [403], [503, 504], [200]])
+def test_index_refusals_malformed_results_and_exhausted_retries_stop(monkeypatch, responses):
+    from jarvis.reply import browser_discovery as discovery
+
+    available = iter(responses)
+
+    def fetch(*_):
+        status = next(available, None)
+        if status is None:
+            pytest.fail("Index query exceeded the retry limit")
+        return status, b"invalid result"
+
+    monkeypatch.delenv("JARVIS_MWMBL_URL", raising=False)
+    monkeypatch.setattr(discovery, "search_links", lambda _: ([], True))
+    monkeypatch.setattr(discovery, "download_search_html", fetch)
+    monkeypatch.setattr(discovery, "_decision", lambda *_: pytest.fail("No verified destinations"))
+    cfg = replace(load_settings(), brave_search_api_key="")
+    assert discovery.find_site(cfg, "Library", "Visit Library", lambda: False) is None
