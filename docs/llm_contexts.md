@@ -800,7 +800,7 @@ A leading public HTTPS address opens directly. The browser goal and written
 language selection consume the remaining instruction. Otherwise a single
 embedded address or enabled Web Search permits a local intent check.
 
-`reply/browser_discovery.py` uses CHAT for up to three structured decisions
+`reply/browser_discovery.py` uses CHAT for bounded structured decisions
 before ordinary tool routing. These use the standard context, temperature
 zero, thinking off, 96 output tokens and a 15-second timeout per call.
 The first receives only the redacted current request and asks for the
@@ -808,6 +808,17 @@ site name and section. Questions attributing facts to a specific
 organisation, archive or publication can request the browser without
 explicit navigation instructions. In requests with punctuation-separated clauses it
 asks for the named starting page so later steps can use the browser goal.
+If the first decision is ordinary and two distinct dotted versions appear,
+a second local routing check asks whether the user attributes the releases
+to a named project. A browser query of seven to twelve individually safe
+words can be narrowed locally to a site and model designation using only
+words from both the query and request. A compact product code in the
+request can also trigger this extraction for a site-only query. In that
+case the candidate must preserve the site name and add only the matching
+two-part model format. A discontinuous three-word query can use the first
+two words together if that phrase occurs in the request. All refinements
+run before search, on the same redacted input. No result or page data
+enters a query.
 If the query mixes words from the opening clause and later clauses, a
 local check repeats the routing decision with the same redacted request
 and only the starting-page instructions. Its query can replace the first
@@ -832,7 +843,9 @@ site names take priority. Extra hostname levels absent from the query
 count against a site before title and path matches. Host depth, specific
 page terms and a homepage preference break ties. Among tied results on
 one host, a title with exactly the query words takes priority over
-variants. Search result text is untrusted. The model matches the site name
+variants. For a specific page match, titles containing only words from
+the request and query can break remaining ties on that host. Search
+result text is untrusted. The model matches the site name
 to the title or domain even if the requested content is on another page.
 It can decline or select a candidate ID. It cannot supply a navigation URL. Public address validation runs before launch.
 No suitable destination prompts a request for a link. Natural-language
@@ -874,12 +887,18 @@ heading when present, then the original request. The action enum remains
 in the schema without repeating its labels in the context. All selections
 resolve to the original menu before approval and execution.
 
-Each snapshot waits up
-to three seconds for the document to finish parsing. An oversized snapshot
+Each snapshot waits up to three seconds for document parsing. Desktop
+sessions allow up to five seconds for linked stylesheets to settle before
+reading controls. For imports and sheets whose rules are inaccessible,
+the browser waits for document completion. The full approval checks still apply. An oversized snapshot
 can use a unique main landmark and omit link destinations and indentation.
 On an oversized catalogue the browser can focus on one unambiguous linked
 heading named in the goal. Otherwise a large page can supply a scrubbed
 excerpt of headings, prose, table content and unique enabled links.
+On a large homepage, a unique banner can supply a section named in the
+goal if all copies agree on a single same-host HTTPS section path. The
+banner link must still resolve uniquely in that landmark. The browser
+prioritises navigation links and linked headings when selecting excerpts.
 Goal words score by length divided by frequency on the page. Whole lines
 and 1,500-character fragments of long prose fit within the same 6,000
 character budget in document order. Fragments are inert text. Only links
@@ -894,6 +913,29 @@ pages stop without a model call. The page title
 does not count as an unused named target for deciding whether to read first.
 Links matching a title section or appearing in the top-level heading also
 allow reading before navigation.
+
+For desktop link-only paths, `_index_step` can propose a unique requested
+banner or alphabetical index entry directly. For a named section with
+a menu, a structured CHAT choice can identify a visitor guide using
+eligible labels alone. For a catalogue menu with parallel labels the
+choice sees the request and index labels. For related cards with numeric
+descriptions it sees the request and up to twelve labels with scrubbed
+descriptions of at most 180 characters each. Only labels in the current
+menu can be selected. The model can decline. Each click is a normal
+step with same-site read restrictions, risk assessment and revalidation.
+These paths do not run during evidence follow-ups.
+
+For two named entries under a requested parent, a structured CHAT call
+receives the two labels and goal to identify a requested comparison unit.
+The unit must occur in the goal. Each item must display its own unique
+title and an unambiguous paragraph-leading integer count in that unit.
+A return link must have the parent label and match the visited index URL
+exactly. It requires fresh approval and cannot be used by the follow-up
+selector. The reply loop calculates the absolute difference and supplies
+both labelled counts, the difference, unit and goal to CHAT. It rejects
+swapped values and extra numbers before coverage review, which also sees
+a 900-character excerpt from the first item. All index and comparison
+calls use the same settings and nine-step action budget as the selector.
 
 For desktop sessions each of the nine steps can first make one CHAT call
 to `_visible_answer` with the same settings. It receives the scrubbed host
@@ -918,7 +960,8 @@ relationships and item counts. For numeric questions it can use matching
 version headings or a numeric paragraph selected by overlap with the
 request. For headings it asks for labelled values and any requested
 difference. For numeric paragraphs it requests only the count and unit
-for each requested category in one complete sentence.
+for each requested category in one complete sentence. For grouped
+thousands it asks to keep each quantity directly beside its unit.
 The full scrubbed view remains available to the coverage check.
 
 Before accepting a desktop answer from either reading or action selection,

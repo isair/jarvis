@@ -298,16 +298,15 @@ a visible profile persistence and takeover check on local fixtures.
 |---|---:|---:|
 | Ordinary requests left alone | 8/8 | 8/8 |
 | Browser requests routed to search | 15/15 | 15/15 |
-| Expected host opened through live discovery | 15/15 | 15/15 |
+| Expected host opened through live discovery | 14/15 | 15/15 |
 | Live trials using Mwmbl | 6/15 | 6/15 |
-| Live tasks completed | 15/15 | 15/15 |
+| Live tasks completed | 13/15 | 15/15 |
 | Live trials without confirmation | 15/15 | 15/15 |
 | Fixed-directory tasks completed | 15/15 | 15/15 |
 
 DuckDuckGo challenged three distinct queries covering Scrape This Site
-and IANA. Mwmbl supplied the expected sites for both models. In each run E2B
-returned twelve English answers and three bare author names. E4B returned
-fifteen English answers.
+and IANA. Mwmbl supplied fallback results. One E2B sandbox trial failed
+to open a page and one quotes trial was interrupted.
 
 The directory control measures selection and browser behaviour given known
 landing pages. It does not establish that search can find those pages.
@@ -323,14 +322,16 @@ so a range ending in 5000 alone cannot satisfy a lower bound of 500.
 
 | Task | E2B search | E4B search | E2B directory | E4B directory |
 |---|---:|---:|---:|---:|
-| Quotes to Scrape, advance twice and name both authors | 3/3 | 3/3 | 3/3 | 3/3 |
-| Books to Scrape, find a title and report UPC, price and stock | 3/3 | 3/3 | 3/3 | 3/3 |
+| Quotes to Scrape, advance twice and name both authors | 1/3 | 3/3 | 3/3 | 3/3 |
+| Books to Scrape, find a title and report UPC, price and stock | 0/3 | 2/3 | 3/3 | 3/3 |
 | Python documentation, follow Guido’s Essays and identify the signer and word range | 3/3 | 3/3 | 3/3 | 3/3 |
 | IANA, find the policy exception and releasing secretariat | 3/3 | 3/3 | 3/3 | 3/3 |
-| Total | 12/12 | 12/12 | 12/12 | 12/12 |
+| Total | 7/12 | 11/12 | 12/12 | 12/12 |
 
 Both models start at the Python documentation page and follow the
-essay link in all six live trials.
+essay link in all six live trials. Six live trials on Books to Scrape
+and Quotes to Scrape stop with a browser interruption. The interruption
+message alone does not identify the cause.
 
 The directory control uses the same websites with fixed starting choices.
 The pagination check requires visiting the home page, page two and page
@@ -380,22 +381,29 @@ misattribution or extra claim. Review candidate passes against the source.
 
 | Group | Mode | E2B automatic | E2B reviewed | E4B automatic | E4B reviewed |
 |---|---|---:|---:|---:|---:|
-| Six sites | Search | 8/18 | 8/18 | 6/18 | 6/18 |
-| Six sites | Directory | 9/18 | 9/18 | 6/18 | 6/18 |
-| Smaller homepages | Search | 3/6 | 3/6 | 3/6 | 3/6 |
-| Smaller homepages | Directory | 2/6 | 2/6 | 3/6 | 3/6 |
+| Six sites | Search | 18/18 | 18/18 | 12/18 | 12/18 |
+| Six sites | Directory | 15/18 | 15/18 | 11/18 | 11/18 |
+| Smaller homepages | Search | 5/6 | 5/6 | 6/6 | 6/6 |
+| Smaller homepages | Directory | 5/6 | 5/6 | 6/6 | 6/6 |
 
-Across 96 trials, 84 issue a browser query and 78 open the intended site
-and read at least one snapshot. Of these 78, 40 pass review, 37 end
-without a terminal answer and one stops at a denied confirmation for
-SQLite’s Commit History link. E2B completes five of six SQLite trials.
-Neither model completes the ship or book comparisons.
+All 96 trials issue a browser query. Of these, 93 open the intended
+site, 92 record a readable snapshot and 78 pass review. No trial
+requests confirmation. The site and query checks include repeated
+seeds with shared discovery results.
 
-All ten completed R Foundation answers correctly limit the comparison
-to Apache and GNOME. The other two trials are interrupted. Only one
-DebConf trial finishes. It gives the three requested counts. The browser
-blocks the other eleven before opening the article. The scores include
-discovery and page access, so they cannot isolate model reasoning ability.
+Both models complete every DebConf and book comparison trial. The book
+task requires evidence for both titles and their individual counts.
+Review checks the assignment of each number as well as the difference.
+The ship task passes eight of twelve trials. Three E4B searches have
+no fallback result and one E4B directory trial times out before reading
+the homepage.
+
+Both models miss the requested board on the Arduino homepage in all
+six directory trials. Live search finds the product in all six trials.
+E4B follows Commit History on SQLite and cannot read the destination
+in all six trials. Two E2B R Project trials are interrupted. These
+results measure the whole browser workflow, including public site
+availability and search.
 
 ## Sensitive actions
 

@@ -557,3 +557,163 @@ def test_large_page_requires_a_unique_plain_heading_for_every_version(extra):
             session.goal = "Compare 2.0.2 and 2.0.3 release dates"
             with pytest.raises(ValueError, match="Unsupported page size"):
                 session.snapshot()
+
+
+@pytest.mark.parametrize("imported", [False, True])
+def test_desktop_snapshot_waits_for_pending_stylesheet(imported):
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        html = """<aside>Loading menu</aside><a href="/news">News</a>
+            <script>
+                setTimeout(() => {
+                    const style = document.querySelector('link')
+                    style.media = "all"
+                    style.href = "data:text/css,aside%20%7Bdisplay%3Anone%7D"
+                }, 650)
+            </script>
+            <link rel="stylesheet" media="print" href="/style.css">"""
+        page.route(
+            "https://example.org/", lambda route: route.fulfill(content_type="text/html", body=html)
+        )
+        if imported:
+            page.route(
+                "https://example.org/style.css",
+                lambda route: route.fulfill(
+                    content_type="text/css", body='@import url("/theme.css");'
+                ),
+            )
+            page.route("https://example.org/theme.css", lambda route: None)
+        else:
+            page.route("https://example.org/style.css", lambda route: None)
+        page.goto("https://example.org/", wait_until="domcontentloaded")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            assert "Loading menu" not in session.snapshot()
+
+
+def test_large_page_keeps_section_navigation_and_linked_headings():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            '<main><nav><a href="/guide">Guide</a></nav>'
+            + "<p>Explore the science of flight</p>" * 400
+            + '<h3><a href="/wings">Wings</a></h3></main>'
+        )
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "What is the science of flight?"
+            assert {c.name for c in controls(session.snapshot(), []).values()} == {"Guide", "Wings"}
+
+
+@pytest.mark.parametrize("path,target", [("/", "index.html"), ("/collection", "/")])
+def test_site_logo_does_not_hide_the_requested_content(path, target):
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda r: r.fulfill(
+                content_type="text/html",
+                body=(
+                    f'<header><a href="{target}">City Museum</a><h1>Collection</h1></header>'
+                    + "<aside>"
+                    + "x " * 3400
+                    + "</aside><main><p>Collection opens at noon.</p></main>"
+                ),
+            ),
+        )
+        page.goto("https://museum.invalid" + path)
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "When does the City Museum Collection open?"
+            assert "noon" in session.snapshot()
+
+
+def test_ambiguous_banner_destination_cannot_select_one_of_two_sites():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda r: r.fulfill(
+                content_type="text/html",
+                body=(
+                    '<header><a href="/shop">Pavilions</a></header>'
+                    + "<aside>"
+                    + "x " * 3400
+                    + "</aside><main>Displays</main>"
+                    + '<footer><a href="/displays">Pavilions</a></footer>'
+                ),
+            ),
+        )
+        page.goto("https://museum.invalid/")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "What is on show in the Pavilions?"
+            assert not controls(session.snapshot(), [])
+
+
+@pytest.mark.parametrize("outcome", ["success", "wrong link", "declined", "swapped", "extra"])
+def test_two_catalogue_entries_require_verified_return_and_labelled_counts(monkeypatch, outcome):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        parent = "/other" if outcome == "wrong link" else "/catalogue"
+        pages = {
+            "/": '<a href="/catalogue">Sofia Gray</a>',
+            "/catalogue": '<a href="/first">Spring</a><a href="/second">Autumn</a>',
+            "/first": f'<h1>Spring</h1><p>615 pages</p><a href="{parent}">Sofia Gray</a>',
+            "/second": '<h1>Autumn</h1><p>421 pages</p><a href="/index">Other</a>',
+            "/other": "<p>Unexpected page</p>",
+        }
+        from urllib.parse import urlsplit
+
+        page.route(
+            "**/*",
+            lambda r: r.fulfill(content_type="text/html", body=pages[urlsplit(r.request.url).path]),
+        )
+        page.goto("https://library.invalid/")
+
+        def decision(cfg, session, prompt, data, fields):
+            if "choice" in fields:
+                return {"choice": "click e1 Sofia Gray", "text": ""}
+            if "unit" in fields:
+                return {"unit": "pages"}
+            if "coverage" in fields:
+                return {"coverage": "complete"}
+            if outcome == "swapped":
+                return {
+                    "answer": "Spring has 421 pages and Autumn 615 pages, a difference of 194 pages."
+                }
+            extra = " Published in 2003." if outcome == "extra" else ""
+            return {
+                "answer": "Spring has 615 pages and Autumn 421 pages, a difference of 194 pages."
+                + extra
+            }
+
+        def approve(*_):
+            return outcome != "declined" or not page.url.endswith("/first")
+
+        monkeypatch.setattr(actor, "_decide", decision)
+        with browser_session(page, approve=approve) as session:
+            session.claimed = session.desktop = True
+            result = actor.run_browser_steps(
+                None,
+                "Compare Sofia Gray’s Spring and Autumn. How many pages and what difference?",
+                None,
+            )
+            assert result.success == (outcome == "success")
+            if outcome in {"wrong link", "declined"}:
+                assert page.url == "https://library.invalid/first"
+            if result.success:
+                assert "194 pages" in result.reply_text
+                assert page.url == "https://library.invalid/second"

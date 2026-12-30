@@ -636,3 +636,60 @@ def test_starting_section_cannot_expand_the_search(monkeypatch):
         )
         == "Museum collection Modern paintings"
     )
+
+
+def test_overlong_site_query_can_only_narrow_to_original_public_words(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    goal = "Compare North Wind and The Great Wave at Atlas Library"
+    for short, expected in [("Atlas Library", "Atlas Library"), ("Compare", ""), ("Private", "")]:
+        results = iter(["North Wind The Great Wave Atlas Library", short])
+        monkeypatch.setattr(
+            discovery,
+            "_decision",
+            lambda *_, results=results: {"route": "browser", "query": next(results)},
+        )
+        assert discovery.site_request(None, goal) == expected
+
+
+def test_product_search_prefers_requested_variant_over_nearby_variant(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Atlas Pro HD | Camera Store", "https://camera.store/atlas-pro-hd"),
+        ("Atlas Pro | Camera Store", "https://camera.store/atlas-pro"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(
+            load_settings(), "Camera Store", "Atlas Pro at Camera Store", lambda: False
+        )
+        == links[1][1]
+    )
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    ["Optics Shop DX Pro4", "Optics Shop secret", "Optics Shop DX Pro40000", "Optics Shop XY Pro4"],
+)
+def test_catalogue_query_preserves_the_requested_model_and_public_word_limit(
+    monkeypatch, candidate
+):
+    from jarvis.reply import browser_discovery as discovery
+
+    results = iter([{"route": "browser", "query": "Optics Shop"}, {"query": candidate}])
+    monkeypatch.setattr(discovery, "_decision", lambda *_: next(results))
+    goal = "What does the Optics Shop say about the DX Pro4?"
+    assert discovery.site_request(None, goal) == (
+        "Optics Shop DX Pro4" if candidate.endswith("DX Pro4") else "Optics Shop"
+    )
+
+
+def test_location_separated_from_the_organisation_stays_out_of_search(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(
+        discovery, "_decision", lambda *_: {"route": "browser", "query": "City Museum York"}
+    )
+    assert discovery.site_request(None, "When does City Museum in York open?") == "City Museum"

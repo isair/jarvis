@@ -479,3 +479,23 @@ def test_blank_answer_on_a_dead_end_can_try_an_unused_link(monkeypatch):
         result = browser.run_browser_steps(None, "When does the museum close?", None)
         assert result.reply_text == "17:00"
         assert session.trace[1]["choice"].endswith("Seasonal hours")
+
+
+def test_catalogue_difference_needs_two_distinct_matching_measurements():
+    from jarvis.reply.browser import _comparison_counts
+
+    pages = [
+        ("North Wind", '- heading "North Wind" [level=1]\n- paragraph: 14,567 pages (24 volumes)'),
+        ("West Wind", '- heading "West Wind" [level=1]\n- paragraph: 12,002 pages (21 volumes)'),
+    ]
+    assert _comparison_counts(pages, "pages") == {
+        "North Wind": 14567,
+        "West Wind": 12002,
+        "difference": 2565,
+    }
+    assert not _comparison_counts(pages, "copies")
+    assert not _comparison_counts([pages[0], pages[0]], "pages")
+    assert not _comparison_counts([pages[0], ("West Wind", pages[0][1])], "pages")
+    assert not _comparison_counts(
+        [pages[0], ("West Wind", pages[1][1] + "\n- paragraph: 80 pages")], "pages"
+    )

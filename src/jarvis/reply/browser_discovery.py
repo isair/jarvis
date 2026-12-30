@@ -50,6 +50,15 @@ def safe_query(request, query):
     )
 
 
+def _catalogue_query(cfg, request):
+    return _decision(
+        cfg,
+        "Extract only the website name and product model from this request. No other words.",
+        {"request": request},
+        {"query": {"type": "string"}},
+    ).get("query")
+
+
 def site_request(cfg, text):
     request = redact(text)
     # In a sequence the starting page and the eventual destination can differ.
@@ -79,9 +88,30 @@ def site_request(cfg, text):
         {"request": request},
         fields,
     )
+    if (
+        result.get("route") == "ordinary"
+        and len(set(re.findall(r"\b\d+(?:\.\d+){2,}\b", request))) >= 2
+    ):
+        result = _decision(
+            cfg,
+            routing
+            + " Choose browser for release details attributed to a named project. Use the project name only.",
+            {"request": request},
+            fields,
+        )
     if result.get("route") != "browser":
         return None
     query = result.get("query")
+    if (
+        isinstance(query, str)
+        and 6 < len(query.split()) <= 12
+        and all(safe_query(request, word) for word in query.split())
+    ):
+        debug_log("Browser narrowing a long site name locally", "planning")
+        candidate = _catalogue_query(cfg, request)
+        if safe_query(query, candidate) and safe_query(request, candidate):
+            return candidate.strip()
+        return ""
     if not safe_query(request, query):
         return ""
 
@@ -100,6 +130,22 @@ def site_request(cfg, text):
             and safe_query(query, candidate)
         ):
             return candidate.strip()
+    # A compact model designation can distinguish variants on the same store.
+    if re.search(r"\b[A-Z]{2,} [A-Za-z]{2,}\d{1,3}\b", request) and not any(
+        c.isdigit() for c in query
+    ):
+        candidate = _catalogue_query(cfg, request)
+        if (
+            safe_query(request, candidate)
+            and candidate.startswith(query + " ")
+            and re.fullmatch(r"[A-Z]{2,} [A-Za-z]{2,}\d{1,3}", candidate[len(query) + 1 :])
+        ):
+            return candidate
+    # Keep a continuous site name when a separate location was appended.
+    if query.casefold() not in request.casefold() and len(query.split()) == 3:
+        prefix = " ".join(query.split()[:2])
+        if prefix.casefold() in request.casefold() and safe_query(request, prefix):
+            return prefix
     return query.strip()
 
 
@@ -183,7 +229,8 @@ def find_site(cfg, query, text, stopped):
             return None
     if stopped():
         return None
-    return choose_site(cfg, text, _shortlist(links, query, text))
+    candidates = _shortlist(links, query, text)
+    return choose_site(cfg, text, candidates)
 
 
 def _shortlist(links, query, text):
@@ -252,4 +299,8 @@ def _shortlist(links, query, text):
         exact = [item for item in tied if set(tokens(item[0])) == words]
         if exact:
             tied = exact
+        elif best[4]:
+            precise = [item for item in tied if set(tokens(item[0])) <= words | request]
+            if precise:
+                tied = precise
     return tied[:5]

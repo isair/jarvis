@@ -81,7 +81,7 @@ def controls(snapshot, history):
     return menu
 
 
-def _reading_excerpt(tree, goal, *, limit=6000):
+def _reading_excerpt(tree, goal, *, limit=6000, sections=()):
     """Rank visible text by rare goal words and preserve document order."""
     terms = set(re.findall(r"\w+", goal.casefold()))
     links = set(controls(tree, []).values())
@@ -100,6 +100,8 @@ def _reading_excerpt(tree, goal, *, limit=6000):
             part = line[offset : offset + 1500]
             words = set(re.findall(r"\w+", part.casefold()))
             score = sum(len(w) / frequency[w] for w in sorted(terms & words) if frequency[w])
+            if line in sections:
+                score += 50
             if len(line) > 1500:
                 part = f"- text: …{part}…"
             ranked.append((-score, (index, offset), part))
@@ -161,6 +163,20 @@ def _unhelpful_links(tree, url, visited):
     return excluded
 
 
+def _card_groups(tree):
+    """Keep descriptions for neighbouring cards with the same destination directory."""
+    groups = {}
+    for label, path, description in re.findall(
+        r"(?m)^ *- heading [^\n]+:\n +(- link [^\n]+)\n +- /url: (/[^\n]+)\n +- text: ([^\n]+)",
+        tree,
+    ):
+        control = _control(label)
+        if control and path.count("/") >= 2:
+            group = groups.setdefault(path.rsplit("/", 1)[0], {})
+            group[control.name] = scrub_secrets(description[:180])
+    return max((g for g in groups.values() if 4 <= len(g) <= 12), key=len, default={})
+
+
 def action_details(target):
     """Bind the decision to the current element, including non-visible form attributes."""
     return target.evaluate("""e => {
@@ -198,6 +214,8 @@ class BrowserSession:
     full_screen: bytes | None = None
     visited: set[str] = field(default_factory=set)
     excluded_links: set[str] = field(default_factory=set)
+    sections: list[str] = field(default_factory=list)
+    cards: dict[str, str] = field(default_factory=dict)
 
     def surface(self):
         if self.focus is not None:
@@ -205,11 +223,63 @@ class BrowserSession:
         modal = self.page.locator("dialog[open]:visible, [aria-modal=true]:visible")
         return modal.last if modal.count() else self.page.locator("body")
 
+    def _named_section(self, scope, heading):
+        """Only focus a homepage section if every copy has one safe destination."""
+        if len(heading) > 6000:
+            return False
+        exact = [
+            c
+            for c in controls(heading, []).values()
+            if c.role == "link"
+            and len(c.name) >= 4
+            and c.name.casefold() in self.goal.casefold()
+            and c.name not in self.excluded_links
+        ]
+        if len(exact) != 1:
+            return False
+        links = scope.get_by_role("link", name=exact[0].name, exact=True)
+        destinations = links.evaluate_all("""nodes => nodes.map(n =>
+            n.hasAttribute('download') ? '' : n.href)""")
+        if len(set(destinations)) != 1 or not destinations[0]:
+            return False
+        target = urlsplit(destinations[0])
+        # Exclude home links and filenames such as a site's index document.
+        return (
+            target.scheme == "https"
+            and target.netloc == urlsplit(self.screen_url).netloc
+            and not target.fragment
+            and not target.query
+            and not target.username
+            and scrub_secrets(target.geturl()) == target.geturl()
+            and re.fullmatch(r"/[\w-]+/?", target.path) is not None
+        )
+
     def snapshot(self):
         if self.interrupted():
             raise InterruptedError
         self.screen_url = self.page.url
         self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)
+        if self.desktop:
+            # Pending stylesheets can still alter the accessible controls at DOMContentLoaded.
+            self.page.wait_for_function(
+                """() => {
+                    if (document.readyState === 'complete') return true
+                    for (const link of document.querySelectorAll('link[rel~="stylesheet"]')) {
+                        if (link.disabled) continue
+                        if (!link.sheet) return false
+                        // A parent sheet exists before its imports finish loading.
+                        // Opaque sheets expose no rules, so use document completion.
+                        try {
+                            for (const rule of link.sheet.cssRules) {
+                                if (rule.type === CSSRule.IMPORT_RULE) return false
+                                if (rule.type === CSSRule.STYLE_RULE) break
+                            }
+                        } catch { return false }
+                    }
+                    return true
+                }""",
+                timeout=5000,
+            )
         self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
         if self.page.locator("input[type=password]:visible").count():
             raise SignInRequired
@@ -225,14 +295,43 @@ class BrowserSession:
         if self.desktop:
             self.visited.add(urlsplit(self.screen_url)._replace(fragment="").geturl())
             self.excluded_links = _unhelpful_links(tree, self.screen_url, self.visited)
+        self.sections.clear()
+        self.cards.clear()
+        sections = set()
         if len(tree) > 6000:
             # Bind approval to omitted content as well as the visible excerpt.
             self.full_screen = hashlib.sha256(tree.encode()).digest()
-            main = self.surface().get_by_role("main")
-            if main.count() == 1:
+            if self.desktop and self.goal and not urlsplit(self.screen_url).path.strip("/"):
+                banner = scope.get_by_role("banner")
+                if banner.count() > 1:
+                    banner = banner.filter(has=self.page.get_by_role("heading", level=1))
+                if banner.count() == 1:
+                    heading = banner.aria_snapshot(timeout=1500)
+                    if self._named_section(scope, heading):
+                        self.focus = banner
+                        tree = heading
+            main = scope.get_by_role("main")
+            if self.focus is None and main.count() == 1:
                 scope = main
                 tree = main.aria_snapshot(timeout=3000)
             if len(tree) > 6000:
+                if self.desktop:
+                    # Retain section menus and cards even when their labels use synonyms.
+                    for block in re.finditer(
+                        r"(?m)^( *)- navigation[^\n]*\n((?:\1  [^\n]*\n)+)", tree
+                    ):
+                        labels = [
+                            x.strip()
+                            for x in block[2].splitlines()
+                            if x.strip().startswith("- link ")
+                        ]
+                        sections.update(labels)
+                        if not self.sections and 2 <= len(labels) <= 12:
+                            self.sections = [c.name for line in labels if (c := _control(line))]
+                    self.cards = _card_groups(tree)
+                    sections.update(
+                        re.findall(r"(?m)^ *- heading [^\n]+:\n +(- link [^\n]+)", tree)
+                    )
                 tree = "\n".join(
                     line.strip()
                     for line in tree.splitlines()
@@ -258,7 +357,7 @@ class BrowserSession:
                     self.focus = heading
                     tree = heading.aria_snapshot(timeout=3000)
             if len(tree) > 6000:
-                tree = _reading_excerpt(scrub_secrets(tree), self.goal)
+                tree = _reading_excerpt(scrub_secrets(tree), self.goal, sections=sections)
                 debug_log("Browser using a bounded page excerpt", "tools")
         if self.interrupted() or self.page.url != self.screen_url:
             raise InterruptedError
@@ -266,7 +365,7 @@ class BrowserSession:
             raise ValueError("Unsupported page size")
         return scrub_secrets(tree)
 
-    def act(self, snapshot, control, value, cancel_event, *, reading=False):
+    def act(self, snapshot, control, value, cancel_event, *, reading=False, return_url=""):
         if (
             self.interrupted()
             or self.page.url != self.screen_url
@@ -282,7 +381,11 @@ class BrowserSession:
         # to a replacement element with the same accessible name.
         target = locator.element_handle(timeout=1500)
         details = action_details(target)
-        if reading:
+        if return_url and (
+            reading or details["destination"] != return_url or return_url not in self.visited
+        ):
+            return "denied", None
+        if reading or return_url:
             destination = urlsplit(details["destination"])
             if (
                 control.role != "link"
@@ -292,7 +395,7 @@ class BrowserSession:
                 or destination.username is not None
                 or scrub_secrets(details["destination"]) != details["destination"]
                 or details["destination"] == url
-                or destination._replace(fragment="").geturl() in self.visited
+                or (not return_url and destination._replace(fragment="").geturl() in self.visited)
             ):
                 return "denied", None
         if self.interrupted() or (cancel_event and cancel_event.is_set()):
