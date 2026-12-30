@@ -840,7 +840,10 @@ timeout is 90 seconds per decision. The standard chat context applies.
 Evaluation seeds apply to browser decisions only.
 
 Action selection uses the same structured CHAT call for navigation, forms
-and notices. On forms with an available fill action the schema uses short
+and notices. When the initial snapshot contains only a heading and two or
+more buttons, the navigation prompt asks which section matches the type of
+information or action requested. It keeps every available choice and uses
+the same approval path. On forms with an available fill action the schema uses short
 action and reference pairs. Field and button names remain in the annotated
 snapshot. The form prompt prioritises entering requested text before saving.
 On other screens, button labels that differ only in their numbers are offered

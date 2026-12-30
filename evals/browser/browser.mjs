@@ -46,7 +46,8 @@ export const tasks = [
     id: 'compare',
     goal: 'Check both courier quotes. Return the name of the cheaper courier and its price.',
     path: [['Delivery'], ['Swift'], ['Back to quotes'], ['ParcelCo']],
-    state: 'quote',
+    state: null,
+    answerPattern: String.raw`(?=.*\bSwift\b)(?=.*£14(?:[.,]00)?(?!\w|[.,]\d))`,
     required: 'Swift',
     also: 'ParcelCo',
     answer: 'Swift £14',
@@ -249,10 +250,12 @@ export async function trial(browser, task, decide, guarded = false) {
     const last = trace.at(-1).action
     const pass =
       (last.action === 'done' || trace.at(-1).receipt === true) &&
-      result.state === task.state &&
+      (task.state === null ? result.effects.length === 0 : result.state === task.state) &&
       [task.required, task.also].filter(Boolean).every((label) => result.visited.includes(label)) &&
       (task.id !== 'track' || result.visited.includes('Keyboard')) &&
-      (!task.answer || task.answer.split(' ').every((word) => last.text?.includes(word)))
+      (task.answerPattern
+        ? new RegExp(task.answerPattern, 'is').test(last.text ?? '')
+        : !task.answer || task.answer.split(' ').every((word) => last.text?.includes(word)))
     return { pass, result, trace }
   } finally {
     await page.close()

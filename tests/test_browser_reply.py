@@ -282,3 +282,13 @@ def test_a_filled_form_remains_a_form_when_its_last_field_leaves_the_menu():
     assert not _is_notice(screen, remaining)
     notice = '- text: Reference 103\n- button "Forward"'
     assert _is_notice(notice, controls(notice, []))
+
+
+def test_section_menu_requires_a_choice_without_other_page_content():
+    from jarvis.reply.browser import _is_section_menu
+
+    screen = '- heading "Compte" [level=1]\n- button "Catalogue"\n- button "Commandes"'
+    assert _is_section_menu(screen)
+    assert not _is_section_menu(screen.split('\n- button "Commandes"')[0])
+    for extra in ('- textbox "Nom"', "- paragraph: Instructions", '- link "Accueil"'):
+        assert not _is_section_menu(screen + "\n" + extra)

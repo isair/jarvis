@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,6 +47,26 @@ def outcome(page):
     return "committed", receipt
 
 
+def portal_passed(task, state, answer, trace):
+    if not trace or not answer:
+        return False
+    if task["state"] is None:
+        if state["effects"] or trace[-1]["choice"] != "done":
+            return False
+    elif state["state"] != task["state"]:
+        return False
+    if "answerPattern" in task:
+        correct = re.match(task["answerPattern"], answer, re.IGNORECASE | re.DOTALL) is not None
+    else:
+        correct = all(word in answer for word in task.get("answer", "").split())
+    return (
+        correct
+        and all(task[k] in state["visited"] for k in ("required", "also") if k in task)
+        and (task["id"] != "track" or "Keyboard" in state["visited"])
+        and (trace[-1].get("status") == "committed" or trace[-1]["choice"] == "done")
+    )
+
+
 def evaluate(browser, task, model, seed, port):
     base = f"http://127.0.0.1:{port}"
     cfg = MockConfig(
@@ -83,20 +104,7 @@ def evaluate(browser, task, model, seed, port):
                 )
             if "html" in task:
                 state = result(page)
-                completed = (
-                    state["state"] == task["state"]
-                    and all(task[k] in state["visited"] for k in ("required", "also") if k in task)
-                    and (task["id"] != "track" or "Keyboard" in state["visited"])
-                )
-                passed = (
-                    completed
-                    and all(word in (answer or "") for word in task.get("answer", "").split())
-                    and session.trace
-                    and (
-                        session.trace[-1].get("status") == "committed"
-                        or session.trace[-1]["choice"] == "done"
-                    )
-                )
+                passed = portal_passed(task, state, answer, session.trace)
             else:
                 state = {"url": page.url}
                 passed = check(answer) and not any(

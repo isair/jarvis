@@ -87,3 +87,26 @@ test('progress menu drops loops and retains fresh controls', async () => {
   assert.deepEqual(nextChoices('results', prior, [search]), [search])
   assert.deepEqual(nextChoices('filled', prior, [search]), [])
 })
+
+test('courier evidence survives returning to the list', async () => {
+  const browser = await launch('chromium')
+  try {
+    const task = tasks.find((t) => t.id === 'compare')
+    const run = (path, text) =>
+      trial(
+        browser,
+        task,
+        (_, __, choices) => {
+          const name = path.shift()
+          return name ? choices.find((c) => c.name === name) : { action: 'done', text }
+        },
+        true,
+      )
+    const path = [...task.path.map(([name]) => name), 'Back to quotes']
+    assert.ok((await run([...path], task.answer)).pass)
+    assert.ok(!(await run(path.slice(0, 2), task.answer)).pass)
+    assert.ok(!(await run([...path], 'Swift £140')).pass)
+  } finally {
+    await browser.close()
+  }
+})

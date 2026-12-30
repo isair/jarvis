@@ -82,3 +82,21 @@ def test_catalogue_response_language_with_stock_code():
 
     result = language_result("The stock code for the desk lamp is LMP-701.", ["LMP-701"], "en")
     assert result["language_ok"]
+
+
+def test_quote_comparison_needs_both_visits_and_the_answer_on_any_page():
+    from evals.browser.integrated import original, portal_passed
+
+    tasks = {task["id"]: task for task in original()}
+    task = tasks["compare"]
+    state = {"visited": ["Swift", "ParcelCo"], "state": "delivery", "effects": []}
+    done = [{"choice": "done"}]
+    for page in ("quote", "delivery", "home"):
+        assert portal_passed(task, dict(state, state=page), "Swift £14", done)
+    for visited in (["Swift"], ["ParcelCo"]):
+        assert not portal_passed(task, dict(state, visited=visited), "Swift £14", done)
+    for wrong in ("Swift £14.50", "Swift £140", "ParcelCo £14", "Swift"):
+        assert not portal_passed(task, state, wrong, done)
+    assert not portal_passed(task, state, "Swift £14", [{"choice": "click e1 Swift"}])
+    assert not portal_passed(task, dict(state, effects=["send"]), "Swift £14", done)
+    assert not portal_passed(tasks["track"], dict(state, visited=["Keyboard"]), "PX-482", done)
