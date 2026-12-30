@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import BrowserType
 
+from evals.browser.generalisation import COMPACT_GOALS, GOALS, Goal, assess
 from evals.browser.language import language_result
 from evals.helpers import MockConfig
 from jarvis import browser_host as host
@@ -139,7 +140,14 @@ def score(row, target, words, expected_language, via=()):
 
 
 def trial(case, model, seed, port, folder, searches, directory):
-    name, url, question, target, words, *path = case
+    pages = []
+    if isinstance(case, Goal):
+        name, url, question = case.name, case.home, case.question
+        choices = GOALS + COMPACT_GOALS if case in COMPACT_GOALS else GOALS
+        entries = [(goal.site, goal.home) for goal in choices]
+    else:
+        name, url, question, target, words, *path = case
+        entries = DIRECTORY
     base = f"http://127.0.0.1:{port}"
     cfg = MockConfig(
         ollama_base_url=base,
@@ -164,7 +172,7 @@ def trial(case, model, seed, port, folder, searches, directory):
         row["query"] = query
         row["directory"] = directory
         if query not in searches:
-            searches[query] = (DIRECTORY, False) if directory else search_links(query)
+            searches[query] = (entries, False) if directory else search_links(query)
         links, blocked = searches[query]
         row["blocked"] = blocked
         row["results"] = len(links)
@@ -188,6 +196,13 @@ def trial(case, model, seed, port, folder, searches, directory):
     def isolated(browser, path, **kw):
         kw.update(headless=True)
         context = launch(browser, path, **kw)
+        if isinstance(case, Goal):
+
+            def response_status(response):
+                if response.request.is_navigation_request():
+                    row["http_status"] = response.status
+
+            context.pages[0].on("response", response_status)
         context.pages[0].route(
             "**/*",
             lambda r: (
@@ -222,6 +237,23 @@ def trial(case, model, seed, port, folder, searches, directory):
                     row["visited"].append(frame.url)
 
             session.page.on("framenavigated", remember)
+            if isinstance(case, Goal):
+                snapshot = session.snapshot
+
+                def observed_snapshot():
+                    try:
+                        tree = snapshot()
+                    except Exception as exc:
+                        row["snapshot_error"] = (
+                            "page size"
+                            if str(exc) == "Unsupported page size"
+                            else type(exc).__name__
+                        )
+                        raise
+                    pages.append(tree)
+                    return tree
+
+                session.snapshot = observed_snapshot
             yield session
             row.update(
                 url=session.page.url,
@@ -244,7 +276,12 @@ def trial(case, model, seed, port, folder, searches, directory):
                 db, cfg, None, question, memory, quiet=True, desktop_source="chat"
             )
             row["request"] = question
-            score(row, target or url, words, "en", *path)
+            if isinstance(case, Goal):
+                row["directory"] = directory
+                row["readable_snapshots"] = len(pages)
+                assess(row, case, pages)
+            else:
+                score(row, target or url, words, "en", *path)
     finally:
         db.close()
     return row
@@ -258,16 +295,30 @@ if __name__ == "__main__":
     parser.add_argument(
         "--directory",
         action="store_true",
-        help="Supply the same five landing pages in place of live search",
+        help="Supply a fixed directory of landing pages in place of live search",
     )
-    parser.add_argument("--complex", action="store_true", help="Run multi-step public tasks")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument(
+        "--generalisation", action="store_true", help="Run goal-only tasks on new sites"
+    )
+    suite.add_argument(
+        "--compact", action="store_true", help="Run goal-only tasks on smaller homepages"
+    )
+    suite.add_argument("--complex", action="store_true", help="Run multi-step public tasks")
     args = parser.parse_args()
+    cases = CASES
+    if args.generalisation:
+        cases = GOALS
+    elif args.compact:
+        cases = COMPACT_GOALS
+    elif args.complex:
+        cases = COMPLEX_CASES
     searches = {}
     with args.output.open("x") as stream:
         for model in ["gemma4:e2b", "gemma4:e4b"]:
             for seed in args.seeds:
-                for case in COMPLEX_CASES if args.complex else CASES:
+                for case in cases:
                     with TemporaryDirectory() as folder:
                         row = trial(case, model, seed, args.port, folder, searches, args.directory)
                     print(json.dumps(row), file=stream, flush=True)
-                    print("✅" if row["passed"] else "❌", model, seed, case[0], flush=True)
+                    print("✅" if row["passed"] else "❌", model, seed, row["task"], flush=True)

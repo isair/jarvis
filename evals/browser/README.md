@@ -336,6 +336,63 @@ destination. A separate Chromium fixture changes the second link to a
 deletion action and verifies that denial keeps the browser on page two.
 No trial authorises a write or uses an existing browser profile.
 
+### Goal-only public tasks
+
+These questions name the source and desired outcome without specifying an
+address, link, page sequence or control. Both models use the same questions
+and seeds (11, 22 and 33). Run each command with a fresh output path.
+
+```sh
+python -m evals.browser.live goals.jsonl --generalisation --port 11434
+python -m evals.browser.live goals-directory.jsonl --generalisation --directory --port 11434
+python -m evals.browser.live compact.jsonl --compact --port 11434
+python -m evals.browser.live compact-directory.jsonl --compact --directory --port 11434
+```
+
+The first group covers six sites. The compact group checks two additional
+sites with smaller starting pages. Its directory includes all eight sites.
+The directory replaces browser discovery results only. An ordinary reply
+can still use the separate web search tool. The Chromium host restrictions
+apply in both modes and can block a different subdomain or a linked site.
+
+| Task | Reference material for checking the answer key |
+|---|---|
+| Friday closing, entrance wing and postcode | [National Gallery](https://www.nationalgallery.org.uk/visiting/plan-your-visit) |
+| Cutty Sark's sails, area and speed | [Royal Museums Greenwich](https://www.rmg.co.uk/cutty-sark/attractions/cutty-sark-rigging) |
+| Release dates and interval in days | SQLite [3.45.0](https://www.sqlite.org/releaselog/3_45_0.html) and [3.45.1](https://www.sqlite.org/releaselog/3_45_1.html) |
+| Clock speed, digital pins and PWM capacity | [Arduino UNO Rev3](https://store.arduino.cc/products/arduino-uno-rev3) |
+| Two word counts and their difference | Standard Ebooks editions of [Emma](https://standardebooks.org/ebooks/jane-austen/emma) and [Pride and Prejudice](https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice) |
+| Conference dates, campus and street address | [FOSDEM 2025](https://archive.fosdem.org/2025/practical/transportation/) |
+| Countries, total events and workshops | [DebConf26](https://www.debian.org/News/2026/20260807) |
+| Statute languages and comparable foundations | [The R Foundation](https://www.r-project.org/foundation/) |
+
+Check the public reference pages for changes before comparing later runs.
+The answer key and reference links are unavailable to the actor. A browser
+pass needs the required terms, the expected language, visible source facts,
+a terminal answer on the intended host and zero approval prompts. A derived
+difference needs to appear in the answer only. Any path is valid. The
+harness records missing terms, unseen evidence and snapshot errors without
+saving full page snapshots. The term check cannot detect every contradiction,
+misattribution or extra claim. Review candidate passes against the source.
+
+| Group | Mode | E2B automatic | E2B reviewed | E4B automatic | E4B reviewed |
+|---|---|---:|---:|---:|---:|
+| Six sites | Search | 3/18 | 3/18 | 0/18 | 0/18 |
+| Six sites | Directory | 3/18 | 3/18 | 0/18 | 0/18 |
+| Smaller homepages | Search | 1/6 | 0/6 | 0/6 | 0/6 |
+| Smaller homepages | Directory | 2/6 | 0/6 | 0/6 | 0/6 |
+
+All six reviewed browser passes are E2B FOSDEM answers from the starting
+page. Three additional E2B answers list the Free Software Foundation
+alongside Apache and GNOME. The R Foundation mentions it in connection
+with GNU, outside the two comparisons. Review excludes those answers.
+Across 96 trials, 24 have no browser lookup, 24 have no selected result
+and six select a destination outside the permitted host. Another 24 stop
+at the empty or oversized snapshot check on the intended site. Two more
+reach a browser error page after off-site navigation. The scores measure
+the whole pipeline under these constraints, including discovery and page
+access. They cannot isolate model reasoning ability.
+
 ## Sensitive actions
 
 Run `python -m evals.browser.consent consent.jsonl --port 11434` with

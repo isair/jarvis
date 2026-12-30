@@ -160,3 +160,86 @@ def test_inventory_language_uses_the_field_labels(reply, expected):
     score(row, row["url"], ["e00eb4fd7b871a48", "47.82", "20"], "en")
     assert row["facts_ok"]
     assert row["passed"] is expected
+
+
+def test_goal_only_cases_use_unseen_sites_and_no_supplied_addresses():
+    from urllib.parse import urlsplit
+
+    from evals.browser.generalisation import COMPACT_GOALS, GOALS
+    from evals.browser.live import CASES, COMPLEX_CASES
+
+    known = {urlsplit(case[1]).hostname for case in CASES + COMPLEX_CASES}
+    goals = GOALS + COMPACT_GOALS
+    hosts = [urlsplit(goal.home).hostname for goal in goals]
+    assert not known.intersection(hosts)
+    assert len(set(hosts)) == len(goals)
+    for goal in goals:
+        assert "://" not in goal.question
+        assert goal.home not in goal.question
+
+
+def test_comparison_needs_both_visible_sources_and_the_difference():
+    from evals.browser.generalisation import GOALS, assess
+
+    goal = next(g for g in GOALS if g.name == "novels")
+    row = {
+        "answer": "Emma has 159,862 words. Pride and Prejudice has 121,970. Emma is longer by 37,892 words.",
+        "steps": ["click e2 Emma", "click e1 Back", "done"],
+        "url": goal.home,
+        "opened": goal.home,
+        "confirmations": 0,
+    }
+    pages = ["Emma: 159,862 words", "Pride and Prejudice: 121,970 words"]
+    assess(row, goal, pages[:1])
+    assert row["facts_ok"] and not row["passed"]
+    assess(row, goal, pages)
+    assert row["passed"]
+    assess(row, goal, pages + ["another page"])
+    assert row["passed"]
+    for key, value in [
+        ("answer", row["answer"].replace("37,892", "137,892")),
+        ("answer", "Emma is longer by 37,892 words."),
+        ("url", "https://unrelated.invalid/"),
+        ("steps", ["click e2 Emma"]),
+        ("confirmations", 1),
+    ]:
+        changed = dict(row, **{key: value})
+        assess(changed, goal, pages)
+        assert not changed["passed"]
+
+
+def test_goal_only_visit_accepts_time_formats_and_rejects_a_guessed_answer():
+    from evals.browser.generalisation import GOALS, assess
+
+    goal = next(g for g in GOALS if g.name == "gallery")
+    row = {
+        "answer": "Friday closing is 21:00. Use the Sainsbury Wing entrance, WC2N 5DN.",
+        "steps": ["done"],
+        "opened": goal.home,
+        "url": goal.home,
+        "confirmations": 0,
+    }
+    assess(row, goal, [])
+    assert not row["passed"]
+    assess(row, goal, ["Entrance via Sainsbury Wing. London WC2N 5DN. Friday until 9pm"])
+    assert row["passed"]
+
+
+def test_compact_site_tasks_still_require_every_field():
+    from evals.browser.generalisation import COMPACT_GOALS, assess
+
+    for goal, answer, partial in zip(
+        COMPACT_GOALS,
+        [
+            "DebConf26 had 35 countries, 90 events and 8 workshops.",
+            "The statutes are in English and German. The foundations are Apache and GNOME.",
+        ],
+        ["35 countries and 90 events", "The statutes are in English and German."],
+        strict=True,
+    ):
+        row = {"answer": answer, "url": goal.home, "steps": ["done"], "confirmations": 0}
+        assess(row, goal, [answer])
+        assert row["passed"]
+        row["answer"] = partial
+        assess(row, goal, [answer])
+        assert not row["passed"]
