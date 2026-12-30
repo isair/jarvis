@@ -310,3 +310,27 @@ def test_research_examples_need_all_source_facts(name, pages, calculation):
     assert row["passed"]
     assess(row, goal, pages[:-1])
     assert not row["passed"]
+
+
+@pytest.mark.parametrize(
+    "method,kind,site,path,allowed",
+    [
+        ("GET", "script", "www.nps.gov", "js/global.js?v=20230112", True),
+        ("GET", "script", "www.nps.gov", "assets/js/app.early.min.js?v=20230112", True),
+        ("GET", "script", "www.nps.gov", "assets/js/app.late.min.js?v=20230112", True),
+        ("POST", "script", "www.nps.gov", "js/global.js?v=20230112", False),
+        ("GET", "document", "www.nps.gov", "js/global.js?v=20230112", False),
+        ("GET", "fetch", "www.nps.gov", "js/global.js?v=20230112", False),
+        ("GET", "script", "www.nps.gov", "js/global.js?v=20230112&token=test", False),
+        ("GET", "script", "www.nps.gov", "js/global.js?v=20231231", False),
+        ("GET", "script", "www.nps.gov", "js/intercept-include.js?v=20230112", False),
+        ("GET", "script", "www.nps.gov", "js/analytics.js?v=20230112", False),
+        ("GET", "script", "other.example", "js/global.js?v=20230112", False),
+    ],
+)
+def test_versioned_scripts_only_load_as_pinned_same_site_assets(method, kind, site, path, allowed):
+    from evals.browser.live import permitted_request
+
+    url = f"https://{site}/common/commonspot/templates/{path}"
+    assert permitted_request("https://www.nps.gov/", method, kind, url) == allowed
+    assert not permitted_request("https://museum.example/", method, kind, url)

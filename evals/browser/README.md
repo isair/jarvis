@@ -283,7 +283,12 @@ without invoking search or opening Chromium.
 The headless harness restricts document requests to query-free GETs on
 the intended host and its bare domain when the host starts with `www.`
 (to follow canonical redirects), permits stylesheet GETs and denies all confirmations.
-The expected address is used for scoring and network confinement only.
+The only query-bearing JavaScript requests permitted are three exact
+same-origin National Park Service script URLs in `_PANEL_SCRIPTS`.
+They load as scripts via GET and pass the production public HTTPS check.
+Analytics, alternative versions, extra parameters and document or fetch
+requests to those versioned URLs remain blocked. The expected address is
+used for scoring and network confinement only.
 A wrong host can therefore surface as a launch failure. Check the selected
 URL as well as the opened page. A strict pass requires the final destination,
 a terminal answer, all required terms and the expected language. Seeds 11, 22 and 33 apply to browser
@@ -381,8 +386,8 @@ misattribution or extra claim. Review candidate passes against the source.
 |---|---|---:|---:|---:|---:|
 | Six sites | Search | 18/18 | 18/18 | 18/18 | 18/18 |
 | Six sites | Directory | 18/18 | 18/18 | 18/18 | 18/18 |
-| Smaller homepages | Search | 6/6 | 6/6 | 6/6 | 6/6 |
-| Smaller homepages | Directory | 6/6 | 6/6 | 6/6 | 6/6 |
+| Smaller homepages | Search | 5/6 | 5/6 | 6/6 | 6/6 |
+| Smaller homepages | Directory | 6/6 | 6/6 | 5/6 | 5/6 |
 
 The smaller homepage results come from the control runs accompanying
 the multi-step research suite. The six-site figures are from a separate
@@ -390,7 +395,8 @@ benchmark run. On the R Project, a malformed initial model response can
 contain a link choice followed by an unfinished answer. The desktop loop
 discards it and checks for a fresh read-only proposal on link-only menus.
 The fixture covers approval, denial, abstention and mixed controls.
-All twelve R Project and all twelve Debian trials pass across both modes.
+All twelve R Project trials pass. Ten Debian trials pass. The two
+homepage snapshot timeouts affect E2B search and E4B directory at seed 33.
 Desktop pages allow fifteen seconds for parsing and stylesheets, and
 link clicks allow twenty seconds for navigation. Slow loads can still
 interrupt a trial. Jarvis does not repeat an ambiguous click.
@@ -431,28 +437,25 @@ ordering and any additional claims manually before counting a pass.
 
 | Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
 |---|---|---:|---:|---:|---:|
-| E2B | Search | 18/18 | 15/18 | 13/18 | 11/18 |
-| E2B | Directory | 18/18 | 15/18 | 15/18 | 12/18 |
-| E4B | Search | 18/18 | 12/18 | 12/18 | 12/18 |
-| E4B | Directory | 18/18 | 15/18 | 15/18 | 12/18 |
+| E2B | Search | 18/18 | 15/18 | 15/18 | 14/18 |
+| E2B | Directory | 18/18 | 15/18 | 15/18 | 14/18 |
+| E4B | Search | 18/18 | 15/18 | 15/18 | 15/18 |
+| E4B | Directory | 18/18 | 15/18 | 15/18 | 15/18 |
 
 Multiple paths require at least two distinct HTTPS paths and two
 snapshots. An initial HTTP 403 stops before the recorded session opens.
-The figures combine the full benchmark with a separate run of all twelve
-Yellowstone trials using caption selection on compressed pages. Both
-runs use the same questions, seeds, scoring and network restrictions.
 Repeated seeds share discovery results within a batch.
 
-Both models complete all NASA, Gutenberg and PostgreSQL trials. Review
-checks measurement and date assignments, intervals and earlier project
-names. One E2B curl trial tries web search during the attached browser
-request and stops without reading the site. No trial requests approval.
+Both models complete all NASA, Gutenberg, PostgreSQL and curl trials.
+Review checks measurement and date assignments, intervals and earlier
+project names. No trial requests approval.
 
-Eight Yellowstone trials reach Park Facts, including all six directory
-trials. E2B selects Geography and E4B selects Geology. None verifies an
-open panel. The harness blocks scripts with query parameters, including
-the site's versioned JavaScript. Three E4B searches select a different
-host and one E2B action is blocked. No hidden content counts as evidence.
+All twelve Yellowstone trials select the National Park Service. Both
+models use the search fallback in live mode. E4B completes six trials and
+E2B completes four. The two E2B snapshot timeouts at seed 11 occur on the
+park homepage and FAQ. Successful answers require visible evidence from
+the expanded section. The versioned script exception is part of the
+evaluation environment and affects comparisons with script-blocked runs.
 
 All twelve Eiffel Tower requests receive HTTP 403. A diagnostic Chromium
 request to the English homepage returns a Cloudflare access denial.

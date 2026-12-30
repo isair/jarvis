@@ -804,7 +804,10 @@ embedded address or enabled Web Search permits a local intent check.
 before ordinary tool routing. These use the standard context, temperature
 zero, thinking off, 96 output tokens and a 15-second timeout per call.
 The first receives only the redacted current request and asks for the
-site name and section. Questions attributing facts to a specific
+site name and section. Requests of at least sixteen words without
+address syntax or long digit strings also ask for the attraction's
+public name ahead of its managing organisation. All query validation
+still applies. Questions attributing facts to a specific
 organisation, archive or publication can request the browser without
 explicit navigation instructions. In requests with punctuation-separated clauses it
 asks for the named starting page so later steps can use the browser goal.
@@ -874,6 +877,10 @@ An explicit per-request browser session adds a fixed website instruction to
 the FAST router and CHAT planner. The cache key includes this routing query.
 Page text never enters routing or planning. The registered browser tool
 admits the original redacted request once, ignoring any planning summary.
+If the router selects the attached desktop browser, the execution plan
+contains one browser step even when the planner returns no steps. Small
+models dispatch that step with empty arguments without a parameter
+resolution call. The registry and normal browser checks still apply.
 
 `reply/browser.py` uses CHAT via the configured backend for up to nine
 structured decisions. Each receives the goal, prior headings, selected
@@ -972,7 +979,10 @@ the request alone. Names and unit must occur in the request. If no pair
 qualifies, CHAT can copy a place name from the same request. For up to
 three initial link steps a unique place link or a structured choice of
 fact sheet or common questions index can guide navigation. The latter
-receives the place name and eligible untrusted labels. When one to twelve
+receives the place name and eligible untrusted labels. On a page titled
+for the place, at least two eligible links in the current directory
+restrict this choice to the local section. A hyphenated number counts
+as one quantity when identifying numeric passages. When one to twelve
 short visible captions each match a unique link suffix, CHAT can use
 the request and captions to choose a fact sheet before interpreting
 numeric passages. Up to 48 image captions from the scrubbed accessibility
@@ -987,6 +997,8 @@ On a multi-part reading plan without a comparison pair, a desktop
 link-only path can try one collapsed section before evidence follow-ups.
 A unique predicted section name takes priority. Otherwise CHAT receives
 the request and visible eligible button labels, with an abstention option.
+For natural features the prompt favours the relevant specialist subject
+over a general location overview.
 Only an enabled, non-form button with an explicit button type and one
 hidden target named by aria-controls qualifies. The ordinary action risk
 and approval checks apply. The browser rechecks the pinned button and

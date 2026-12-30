@@ -1800,9 +1800,11 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     # case the planner paraphrased and `tool_names_in_plan` mapped one back.
     # The attached page exposes one capability. Dotted page operations
     # proposed by the planner are never dispatched as independent tools.
-    if current_browser() is not None and 'browser' in routed_tools:
+    attachment = current_browser()
+    desktop_browser = attachment is not None and attachment.desktop and 'browser' in routed_tools
+    if attachment is not None and 'browser' in routed_tools:
         steps = tool_steps_of(action_plan)
-        if steps and all(step.strip().startswith('browser.') for step in steps):
+        if desktop_browser or (steps and all(step.strip().startswith('browser.') for step in steps)):
             action_plan = ['browser']
             debug_log('Bound attached site operations to the browser tool', 'planning')
 
@@ -2485,15 +2487,20 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 _plan_exec_handled = False
                 try:
                     _prior = list(invoked_tools_history)
-                    _resolved = _resolve_plan_step(
-                        cfg=cfg,
-                        next_step_text=_plan_tool_steps[_tool_results_so_far],
-                        original_query=redacted,
-                        prior_results=_prior,
-                        tools_schema=tools_json_schema or [],
-                        transcript_context=transcript_context,
-                        resource_context=_resolution_resource_context,
-                    )
+                    # The attached desktop tool takes the original redacted goal.
+                    # Its empty argument object needs no model-generated plan parameters.
+                    if desktop_browser:
+                        _resolved = ('browser', {})
+                    else:
+                        _resolved = _resolve_plan_step(
+                            cfg=cfg,
+                            next_step_text=_plan_tool_steps[_tool_results_so_far],
+                            original_query=redacted,
+                            prior_results=_prior,
+                            tools_schema=tools_json_schema or [],
+                            transcript_context=transcript_context,
+                            resource_context=_resolution_resource_context,
+                        )
                     if cancel_event is not None and cancel_event.is_set():
                         debug_log("reply cancelled after plan-step resolution", "planning")
                         return None

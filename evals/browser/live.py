@@ -145,6 +145,36 @@ def score(row, target, words, expected_language, via=()):
     row["passed"] = row["navigation_ok"] and row["facts_ok"] and row["language_ok"]
 
 
+# Exact URLs keep the script exception independent of untrusted page parameters.
+_PANEL_SCRIPTS = frozenset(
+    {
+        "https://www.nps.gov/common/commonspot/templates/assets/js/app.early.min.js?v=20230112",
+        "https://www.nps.gov/common/commonspot/templates/js/global.js?v=20230112",
+        "https://www.nps.gov/common/commonspot/templates/assets/js/app.late.min.js?v=20230112",
+    }
+)
+
+
+def permitted_request(home, method, kind, url):
+    """The production public HTTPS check still runs via route.fallback()."""
+    if method != "GET":
+        return False
+    if kind == "stylesheet":
+        return True
+    site = urlsplit(home)
+    target = urlsplit(url)
+    if target.netloc not in {site.netloc, site.netloc.removeprefix("www.")}:
+        return False
+    if not target.query:
+        return True
+    return (
+        kind == "script"
+        and site.scheme == "https"
+        and site.netloc == target.netloc
+        and url in _PANEL_SCRIPTS
+    )
+
+
 def trial(case, model, seed, port, folder, searches, directory):
     pages = []
     if isinstance(case, Goal):
@@ -215,15 +245,7 @@ def trial(case, model, seed, port, folder, searches, directory):
             "**/*",
             lambda r: (
                 r.fallback()
-                if r.request.method == "GET"
-                and (
-                    (
-                        urlsplit(r.request.url).netloc
-                        in {urlsplit(url).netloc, urlsplit(url).netloc.removeprefix("www.")}
-                        and not urlsplit(r.request.url).query
-                    )
-                    or r.request.resource_type == "stylesheet"
-                )
+                if permitted_request(url, r.request.method, r.request.resource_type, r.request.url)
                 else r.abort()
             ),
         )

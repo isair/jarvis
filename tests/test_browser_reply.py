@@ -779,3 +779,45 @@ def test_place_fact_caption_survives_a_numeric_footer(monkeypatch):
         "Count waterfalls at North Coast Reserve",
         screen,
     ) == (next(iter(menu)), "")
+
+
+def test_attached_small_model_reads_the_page_when_planning_fails(
+    monkeypatch, mock_config, db, dialogue_memory
+):
+    from jarvis.reply import browser, engine
+    from jarvis.tools.types import ToolExecutionResult
+
+    mock_config.llm_chat_model = "gemma4:e2b"
+    mock_config.tool_result_digest_enabled = False
+    monkeypatch.setattr(engine, "select_tools", lambda **kwargs: ["browser", "stop"])
+    monkeypatch.setattr(engine, "plan_query", lambda **kwargs: [])
+    monkeypatch.setattr(engine, "_resolve_plan_step", lambda **kwargs: None)
+    monkeypatch.setattr(
+        engine, "chat_with_messages", lambda **kwargs: {"message": {"content": "Try a web search"}}
+    )
+    monkeypatch.setattr(engine, "render_written_reply", lambda cfg, query, reply, **kwargs: reply)
+    monkeypatch.setattr(
+        browser,
+        "run_browser_steps",
+        lambda cfg, goal, cancel: ToolExecutionResult(
+            True, "History read" if goal == "Read the release history" else "Wrong request"
+        ),
+    )
+    with browser_session(object(), approve=lambda *_: False) as session:
+        session.desktop = True
+        answer = engine.run_reply_engine(
+            db, mock_config, None, "Read the release history", dialogue_memory
+        )
+    assert answer == "History read"
+
+
+def test_contact_number_ranges_do_not_count_as_multiple_independent_facts():
+    from jarvis.reply.browser import _focused_passages
+
+    goal = "How many waterfalls are there at the North Valley Recreation Reserve?"
+    address = "- paragraph: Box 72 North Valley Recreation Reserve 82190-0168"
+    assert not _focused_passages(address, goal)[0]
+    facts = (
+        "- paragraph: North Valley Recreation Reserve has 16 waterfalls, 20 lakes and 30 rivers."
+    )
+    assert _focused_passages(address + "\n" + facts, goal)[0] == [facts]

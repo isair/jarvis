@@ -110,11 +110,19 @@ def site_request(cfg, text):
         "route": {"type": "string", "enum": ["ordinary", "browser"]},
         "query": {"type": "string"},
     }
+    public_lookup = len(request.split()) >= 16 and not re.search(r"[@:/=\\]|\d{5}", request)
+    source_prompt = (
+        " Use browser to read any named source (including archives and publications), look up facts "
+        "according to a specific organisation or compare items on a site."
+    )
+    if public_lookup:
+        source_prompt += (
+            " For facts about a public attraction, use browser with only the full name of the attraction. "
+            "Omit the managing organisation and the specific question."
+        )
     result = _decision(
         cfg,
-        routing
-        + " Use browser to read any named source (including archives and publications), look up facts "
-        "according to a specific organisation or compare items on a site.",
+        routing + source_prompt,
         {"request": request},
         fields,
     )
@@ -129,12 +137,7 @@ def site_request(cfg, text):
             {"request": request},
             fields,
         )
-    if (
-        result.get("route") == "ordinary"
-        and not result.get("query")
-        and len(request.split()) >= 16
-        and not re.search(r"[@:/=\\]|\d{5}", request)
-    ):
+    if result.get("route") == "ordinary" and not result.get("query") and public_lookup:
         debug_log("Checking for an explicitly attributed public source", "planning")
         return _public_source(cfg, request) or None
     if result.get("route") != "browser":

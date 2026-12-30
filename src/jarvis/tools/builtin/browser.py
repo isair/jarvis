@@ -141,10 +141,12 @@ def _comparison_headings(scope, goal):
     return "\n".join(lines)
 
 
-def _unhelpful_links(tree, url, visited):
+def _link_hints(tree, url, visited):
     """Filter hints only. The actual node and destination still require approval."""
     excluded = set()
+    local = set()
     previous = urlsplit(url)
+    branch = previous.path.rpartition("/")[0] + "/"
     lines = tree.splitlines()
     for line, following in itertools.pairwise(lines):
         path = following.strip()
@@ -162,9 +164,11 @@ def _unhelpful_links(tree, url, visited):
                 or target._replace(fragment="").geturl() in visited
             ):
                 excluded.add(control.name)
+            elif branch != "/" and target.path.startswith(branch):
+                local.add(control.name)
         except ValueError:
             excluded.add(control.name)
-    return excluded
+    return excluded, local - excluded
 
 
 def _card_groups(tree):
@@ -231,6 +235,7 @@ class BrowserSession:
     full_screen: bytes | None = None
     visited: set[str] = field(default_factory=set)
     excluded_links: set[str] = field(default_factory=set)
+    branch_links: set[str] = field(default_factory=set)
     sections: list[str] = field(default_factory=list)
     cards: dict[str, str] = field(default_factory=dict)
     captions: list[str] = field(default_factory=list)
@@ -345,7 +350,9 @@ class BrowserSession:
             debug_log("Browser reading named version headings only", "tools")
         if self.desktop:
             self.visited.add(urlsplit(self.screen_url)._replace(fragment="").geturl())
-            self.excluded_links = _unhelpful_links(tree, self.screen_url, self.visited)
+            self.excluded_links, self.branch_links = _link_hints(
+                tree, self.screen_url, self.visited
+            )
         self.version_section = None
         if self.desktop and len(tree) <= 6000 and len(named_versions(self.goal)) == 2:
             block = self._version_menu(scope, tree)

@@ -1112,3 +1112,32 @@ def test_place_captions_survive_large_page_compression(monkeypatch):
                 None, session, menu, [], "North Coast", session.goal, screen
             )
             assert selection and menu[selection[0]].name == "Mountain image Facts"
+
+
+def test_place_index_prefers_links_within_the_current_branch(monkeypatch):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        body = '<a href="/organisation/faq">Company FAQ</a><a href="faq">FAQ</a><a href="/reserve/about">About</a>'
+        page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=body))
+        page.goto("https://district.invalid/reserve/index.htm")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "Find the number of trees in Sunset Reserve"
+            screen = session.snapshot()
+            menu = controls(screen, [])
+            monkeypatch.setattr(
+                actor,
+                "_decide",
+                lambda cfg, s, prompt, data, fields: {
+                    "section": next(label for label in data["links"] if label.endswith("FAQ"))
+                },
+            )
+            plan = actor._Research(place="Sunset Reserve")
+            selected = plan.place_step(
+                None, session, menu, [], "Sunset Reserve", session.goal, screen
+            )
+            assert selected and menu[selected[0]].name == "FAQ"
