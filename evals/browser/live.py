@@ -25,7 +25,7 @@ from jarvis import browser_host as host
 from jarvis.memory.conversation import DialogueMemory
 from jarvis.memory.db import Database
 from jarvis.reply import browser_discovery, engine
-from jarvis.tools.builtin.browser import browser_session
+from jarvis.tools.builtin.browser import SnapshotTimeout, browser_session
 from jarvis.tools.builtin.web_search import search_links
 
 CASES = [
@@ -273,6 +273,10 @@ def trial(case, model, seed, port, folder, searches, directory):
                 def observed_snapshot():
                     try:
                         tree = snapshot()
+                    except SnapshotTimeout as exc:
+                        row["snapshot_stage"] = exc.stage
+                        row["snapshot_error"] = "TimeoutError"
+                        raise
                     except Exception as exc:
                         row["snapshot_error"] = (
                             "page size"

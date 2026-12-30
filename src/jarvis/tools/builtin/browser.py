@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import re
+import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -15,6 +16,34 @@ from ...debug import debug_log
 from ...utils.redact import scrub_secrets
 from ..base import Tool
 from ..types import ToolExecutionResult
+
+DESKTOP_SNAPSHOT_SECONDS = 30
+
+
+class SnapshotTimeout(TimeoutError):
+    def __init__(self, stage):
+        self.stage = stage
+        debug_log(f"Browser snapshot timed out during {stage}", "tools")
+        super().__init__(stage)
+
+
+def _remaining_ms(deadline, stage):
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining < 1:
+        # Playwright treats zero as an unlimited wait.
+        raise SnapshotTimeout(stage)
+    return remaining
+
+
+def _read_tree(locator, deadline, stage, timeout=3000):
+    if deadline is None:
+        return locator.aria_snapshot(timeout=timeout)
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        return locator.aria_snapshot(timeout=_remaining_ms(deadline, stage))
+    except PlaywrightTimeout as exc:
+        raise SnapshotTimeout(stage) from exc
 
 
 class SignInRequired(Exception):
@@ -119,7 +148,7 @@ def named_versions(goal):
     return list(dict.fromkeys(re.findall(r"(?<![\w.])\d+(?:\.\d+){2,}(?!\w|\.\d)", goal)))
 
 
-def _comparison_headings(scope, goal):
+def _comparison_headings(scope, goal, deadline):
     """Read a bounded set of plain headings for explicitly named versions."""
     versions = named_versions(goal)
     if not 2 <= len(versions) <= 5:
@@ -130,7 +159,7 @@ def _comparison_headings(scope, goal):
         headings = scope.get_by_role("heading", name=pattern)
         if headings.count() != 1:
             return ""
-        line = headings.aria_snapshot(timeout=1500)
+        line = _read_tree(headings, deadline, "headings", 1500)
         if (
             len(line) > 300
             or not re.fullmatch(r'- heading "[^"\n]+" \[level=\d+\]', line)
@@ -308,43 +337,62 @@ class BrowserSession:
         self.version_section = siblings
         return block
 
+    def _wait_for_ready_page(self, deadline):
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+        # Slice only read-only waits so takeover can interrupt a stalled page.
+        busy = self.page.locator("[aria-busy=true]:visible").first
+        while True:
+            if self.interrupted() or self.page.url != self.screen_url:
+                raise InterruptedError
+            stage = "document and styles"
+            try:
+                self.page.wait_for_function(
+                    """() => {
+                        if (document.readyState === 'loading') return false
+                        if (document.readyState === 'complete') return true
+                        for (const link of document.querySelectorAll('link[rel~="stylesheet"]')) {
+                            if (link.disabled) continue
+                            if (!link.sheet) return false
+                            // A parent sheet exists before its imports finish loading.
+                            // Opaque sheets expose no rules, so use document completion.
+                            try {
+                                for (const rule of link.sheet.cssRules) {
+                                    if (rule.type === CSSRule.IMPORT_RULE) return false
+                                    if (rule.type === CSSRule.STYLE_RULE) break
+                                }
+                            } catch { return false }
+                        }
+                        return true
+                    }""",
+                    polling=100,
+                    timeout=min(500, _remaining_ms(deadline, stage)),
+                ).dispose()
+                stage = "busy regions"
+                busy.wait_for(state="hidden", timeout=min(500, _remaining_ms(deadline, stage)))
+                return
+            except PlaywrightTimeout:
+                _remaining_ms(deadline, stage)
+
     def snapshot(self):
         if self.interrupted():
             raise InterruptedError
         self.screen_url = self.page.url
         if self.desktop:
-            # Pending stylesheets can still alter the accessible controls at DOMContentLoaded.
-            self.page.wait_for_function(
-                """() => {
-                    if (document.readyState === 'loading') return false
-                    if (document.readyState === 'complete') return true
-                    for (const link of document.querySelectorAll('link[rel~="stylesheet"]')) {
-                        if (link.disabled) continue
-                        if (!link.sheet) return false
-                        // A parent sheet exists before its imports finish loading.
-                        // Opaque sheets expose no rules, so use document completion.
-                        try {
-                            for (const rule of link.sheet.cssRules) {
-                                if (rule.type === CSSRule.IMPORT_RULE) return false
-                                if (rule.type === CSSRule.STYLE_RULE) break
-                            }
-                        } catch { return false }
-                    }
-                    return true
-                }""",
-                timeout=15000,
-            )
+            deadline = time.monotonic() + DESKTOP_SNAPSHOT_SECONDS
+            self._wait_for_ready_page(deadline)
         else:
+            deadline = None
             self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)
-        self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
+            self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
         if self.page.locator("input[type=password]:visible").count():
             raise SignInRequired
         self.focus = None
         scope = self.surface()
-        tree = scope.aria_snapshot(timeout=3000)
+        tree = _read_tree(scope, deadline, "scope")
         self.full_screen = None
         if len(tree) > 500_000:
-            tree = _comparison_headings(scope, self.goal)
+            tree = _comparison_headings(scope, self.goal, deadline)
             if not tree:
                 raise ValueError("Unsupported page size")
             debug_log("Browser reading named version headings only", "tools")
@@ -372,14 +420,14 @@ class BrowserSession:
                 if banner.count() > 1:
                     banner = banner.filter(has=self.page.get_by_role("heading", level=1))
                 if banner.count() == 1:
-                    heading = banner.aria_snapshot(timeout=1500)
+                    heading = _read_tree(banner, deadline, "banner", 1500)
                     if self._named_section(scope, heading):
                         self.focus = banner
                         tree = heading
             main = scope.get_by_role("main")
             if self.focus is None and main.count() == 1:
                 scope = main
-                content = main.aria_snapshot(timeout=3000)
+                content = _read_tree(main, deadline, "main")
                 if self.desktop and self.goal:
                     # Preserve short navigation labels only if unique across the whole page.
                     unique = set(controls(tree, []).values())
@@ -452,7 +500,7 @@ class BrowserSession:
                 heading = scope.get_by_role("heading", name=names[0], exact=True)
                 if heading.count() == 1 and heading.get_by_role("link").count() == 1:
                     self.focus = heading
-                    tree = heading.aria_snapshot(timeout=3000)
+                    tree = _read_tree(heading, deadline, "heading")
             if len(tree) > 6000:
                 tree = _reading_excerpt(scrub_secrets(tree), self.goal, sections=sections)
                 debug_log("Browser using a bounded page excerpt", "tools")

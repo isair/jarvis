@@ -914,8 +914,10 @@ heading when present, then the original request. The action enum remains
 in the schema without repeating its labels in the context. All selections
 resolve to the original menu before approval and execution.
 
-Desktop snapshots share a fifteen-second deadline between document parsing
-and stylesheet readiness. For imports and sheets whose rules are inaccessible,
+Desktop snapshots share a 30-second wait budget across document parsing,
+stylesheet readiness, all visible busy regions and accessibility tree reads.
+Readiness waits check for takeover and navigation at half-second intervals.
+For imports and sheets whose rules are inaccessible,
 the browser waits for document completion. Other sessions allow three
 seconds for parsing. A timeout stops the attempt without retrying any action.
 The full approval checks still apply. An oversized snapshot

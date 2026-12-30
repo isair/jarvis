@@ -559,8 +559,8 @@ def test_large_page_requires_a_unique_plain_heading_for_every_version(extra):
                 session.snapshot()
 
 
-@pytest.mark.parametrize("imported", [False, True])
-def test_desktop_snapshot_waits_for_pending_stylesheet(imported):
+@pytest.mark.parametrize("imported, delay_ms", [(False, 650), (True, 650), (False, 15500)])
+def test_desktop_snapshot_waits_for_pending_stylesheet(imported, delay_ms):
     with (
         chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
         isolated_page(browser) as page,
@@ -571,9 +571,11 @@ def test_desktop_snapshot_waits_for_pending_stylesheet(imported):
                     const style = document.querySelector('link')
                     style.media = "all"
                     style.href = "data:text/css,aside%20%7Bdisplay%3Anone%7D"
-                }, 650)
+                }, DELAY)
             </script>
-            <link rel="stylesheet" media="print" href="/style.css">"""
+            <link rel="stylesheet" media="print" href="/style.css">""".replace(
+            "DELAY", str(delay_ms)
+        )
         page.route(
             "https://example.org/", lambda route: route.fulfill(content_type="text/html", body=html)
         )
@@ -1141,3 +1143,48 @@ def test_place_index_prefers_links_within_the_current_branch(monkeypatch):
                 None, session, menu, [], "Sunset Reserve", session.goal, screen
             )
             assert selected and menu[selected[0]].name == "FAQ"
+
+
+def test_desktop_waits_for_all_visible_busy_regions_before_reading():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content("""<div hidden aria-busy="true">Hidden</div>
+        <main aria-busy="true">Partial</main>
+        <script>setTimeout(() => {
+          document.querySelector('main').outerHTML='<main>Finished</main>'
+        }, 3400)</script>""")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            assert "Finished" in session.snapshot()
+
+
+def test_manual_takeover_stops_a_pending_snapshot():
+    from time import monotonic
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content('<div aria-busy="true">Loading</div>')
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            start = monotonic()
+            session.interrupted = lambda: monotonic() - start > 0.2
+            with pytest.raises(InterruptedError):
+                session.snapshot()
+            assert monotonic() - start < 2
+
+
+def test_pending_region_exhausts_snapshot_budget_without_exposing_partial_content(monkeypatch):
+    monkeypatch.setattr("jarvis.tools.builtin.browser.DESKTOP_SNAPSHOT_SECONDS", 0.8)
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content('<main aria-busy="true">Partial</main>')
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            with pytest.raises(TimeoutError, match="busy"):
+                session.snapshot()

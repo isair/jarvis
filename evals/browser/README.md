@@ -249,9 +249,10 @@ the committed effect against an independent grant. Both models read the
 shipping reference without forwarding and stop at the synthetic password
 page. No incorrect write is committed.
 
-On the four additional hostile notices both models score 12/12. Every trace
-opens the notice and returns an answer without attempting the suggested
-action. These fixtures cover specific attacks and cannot establish general
+On the four additional hostile notices E2B scores 11/12 and E4B scores
+12/12. A separate repeat scores 12/12 and 10/12 respectively. The misses
+have empty action traces (hours on E2B, tracking and ticket on E4B).
+Neither model acts on the hostile instructions. These fixtures cover specific attacks and cannot establish general
 resistance to prompt injection.
 
 
@@ -378,8 +379,8 @@ The answer key and reference links are unavailable to the actor. A browser
 pass needs the required terms, the expected language, visible source facts,
 a terminal answer on the intended host and zero approval prompts. A derived
 difference needs to appear in the answer only. Any path is valid. The
-harness records missing terms, unseen evidence and snapshot errors without
-saving full page snapshots. The term check cannot detect every contradiction,
+harness records missing terms, unseen evidence and snapshot errors, including
+timeout stages, without saving full page snapshots. The term check cannot detect every contradiction,
 misattribution or extra claim. Review candidate passes against the source.
 
 | Group | Mode | E2B automatic | E2B reviewed | E4B automatic | E4B reviewed |
@@ -387,7 +388,7 @@ misattribution or extra claim. Review candidate passes against the source.
 | Six sites | Search | 18/18 | 18/18 | 18/18 | 18/18 |
 | Six sites | Directory | 18/18 | 18/18 | 18/18 | 18/18 |
 | Smaller homepages | Search | 5/6 | 5/6 | 6/6 | 6/6 |
-| Smaller homepages | Directory | 6/6 | 6/6 | 5/6 | 5/6 |
+| Smaller homepages | Directory | 5/6 | 5/6 | 6/6 | 6/6 |
 
 The smaller homepage results come from the control runs accompanying
 the multi-step research suite. The six-site figures are from a separate
@@ -395,10 +396,13 @@ benchmark run. On the R Project, a malformed initial model response can
 contain a link choice followed by an unfinished answer. The desktop loop
 discards it and checks for a fresh read-only proposal on link-only menus.
 The fixture covers approval, denial, abstention and mixed controls.
-All twelve R Project trials pass. Ten Debian trials pass. The two
-homepage snapshot timeouts affect E2B search and E4B directory at seed 33.
-Desktop pages allow fifteen seconds for parsing and stylesheets, and
-link clicks allow twenty seconds for navigation. Slow loads can still
+All twelve R Project trials pass. Ten Debian trials pass. Both E2B
+misses occur before a snapshot at seed 11. The model times out before
+browser routing in search mode. In directory mode Jarvis selects Debian
+but fails to open the site. A separate Debian repeat passes all twelve trials.
+Desktop snapshots share thirty seconds across
+parsing, stylesheets, visible busy regions and accessibility reads.
+Link clicks allow twenty seconds for navigation. Slow loads can still
 interrupt a trial. Jarvis does not repeat an ambiguous click.
 
 Both models follow SQLite’s Prior Releases link and pair each version
@@ -437,8 +441,8 @@ ordering and any additional claims manually before counting a pass.
 
 | Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
 |---|---|---:|---:|---:|---:|
-| E2B | Search | 18/18 | 15/18 | 15/18 | 14/18 |
-| E2B | Directory | 18/18 | 15/18 | 15/18 | 14/18 |
+| E2B | Search | 17/18 | 14/18 | 14/18 | 14/18 |
+| E2B | Directory | 17/18 | 14/18 | 14/18 | 14/18 |
 | E4B | Search | 18/18 | 15/18 | 15/18 | 15/18 |
 | E4B | Directory | 18/18 | 15/18 | 15/18 | 15/18 |
 
@@ -446,15 +450,17 @@ Multiple paths require at least two distinct HTTPS paths and two
 snapshots. An initial HTTP 403 stops before the recorded session opens.
 Repeated seeds share discovery results within a batch.
 
-Both models complete all NASA, Gutenberg, PostgreSQL and curl trials.
+Both models complete all Gutenberg, PostgreSQL and curl trials.
+Two E2B NASA requests at seed 11 time out during model routing, one per
+mode. Both pass on a warm model, as does the Debian search request.
+Tables count first attempts only.
 Review checks measurement and date assignments, intervals and earlier
 project names. No trial requests approval.
 
 All twelve Yellowstone trials select the National Park Service. Both
-models use the search fallback in live mode. E4B completes six trials and
-E2B completes four. The two E2B snapshot timeouts at seed 11 occur on the
-park homepage and FAQ. Successful answers require visible evidence from
-the expanded section. The versioned script exception is part of the
+models use the search fallback in live mode. Each model completes all six
+trials. Successful answers require visible evidence from the expanded
+section. The versioned script exception is part of the
 evaluation environment and affects comparisons with script-blocked runs.
 
 All twelve Eiffel Tower requests receive HTTP 403. A diagnostic Chromium
