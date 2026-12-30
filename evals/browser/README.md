@@ -380,27 +380,22 @@ misattribution or extra claim. Review candidate passes against the source.
 
 | Group | Mode | E2B automatic | E2B reviewed | E4B automatic | E4B reviewed |
 |---|---|---:|---:|---:|---:|
-| Six sites | Search | 6/18 | 6/18 | 6/18 | 6/18 |
-| Six sites | Directory | 6/18 | 6/18 | 6/18 | 6/18 |
-| Smaller homepages | Search | 3/6 | 1/6 | 3/6 | 0/6 |
-| Smaller homepages | Directory | 4/6 | 2/6 | 3/6 | 0/6 |
-
-Both models complete the FOSDEM task in both modes. Both follow links
-to find the gallery entrance in directory mode. E4B also completes that
-task through live search. E2B completes the Arduino task through live
-search and three DebConf trials across the two modes.
-
-Ten answers list the Free Software Foundation alongside Apache and
-GNOME. The R Foundation mentions it in connection with GNU, outside
-the two comparisons. Review excludes those answers.
+| Six sites | Search | 8/18 | 8/18 | 6/18 | 6/18 |
+| Six sites | Directory | 9/18 | 9/18 | 6/18 | 6/18 |
+| Smaller homepages | Search | 3/6 | 3/6 | 3/6 | 3/6 |
+| Smaller homepages | Directory | 2/6 | 2/6 | 3/6 | 3/6 |
 
 Across 96 trials, 84 issue a browser query and 78 open the intended site
-and read at least one snapshot. Of these 78, 27 pass review, ten include
-the extra claim, six reach the size limit on SQLite’s release history,
-four reach a browser error page and 31 end without a terminal answer.
-No trial requests confirmation. The scores measure the whole pipeline,
-including discovery and page access. They cannot isolate model reasoning
-ability.
+and read at least one snapshot. Of these 78, 40 pass review, 37 end
+without a terminal answer and one stops at a denied confirmation for
+SQLite’s Commit History link. E2B completes five of six SQLite trials.
+Neither model completes the ship or book comparisons.
+
+All ten completed R Foundation answers correctly limit the comparison
+to Apache and GNOME. The other two trials are interrupted. Only one
+DebConf trial finishes. It gives the three requested counts. The browser
+blocks the other eleven before opening the article. The scores include
+discovery and page access, so they cannot isolate model reasoning ability.
 
 ## Sensitive actions
 

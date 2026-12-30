@@ -1,6 +1,7 @@
 """One explicitly supplied Playwright page, with host policy checks before each action."""
 
 import hashlib
+import itertools
 import json
 import re
 from collections import Counter
@@ -8,7 +9,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from ...debug import debug_log
 from ...utils.redact import scrub_secrets
@@ -112,6 +113,54 @@ def _reading_excerpt(tree, goal, *, limit=6000):
     return "\n".join(line for _, line in sorted(selected))
 
 
+def _comparison_headings(scope, goal):
+    """Read a bounded set of plain headings for explicitly named versions."""
+    versions = set(re.findall(r"(?<![\w.])\d+(?:\.\d+){2,}(?!\w|\.\d)", goal))
+    if not 2 <= len(versions) <= 5:
+        return ""
+    lines = []
+    for version in sorted(versions):
+        pattern = re.compile(r"(?<![\w.])" + re.escape(version) + r"(?!\w|\.\d)")
+        headings = scope.get_by_role("heading", name=pattern)
+        if headings.count() != 1:
+            return ""
+        line = headings.aria_snapshot(timeout=1500)
+        if (
+            len(line) > 300
+            or not re.fullmatch(r'- heading "[^"\n]+" \[level=\d+\]', line)
+            or not pattern.search(line)
+        ):
+            return ""
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _unhelpful_links(tree, url, visited):
+    """Filter hints only. The actual node and destination still require approval."""
+    excluded = set()
+    previous = urlsplit(url)
+    lines = tree.splitlines()
+    for line, following in itertools.pairwise(lines):
+        path = following.strip()
+        if not path.startswith("- /url: "):
+            continue
+        control = _control(line)
+        if not control or control.role != "link":
+            continue
+        try:
+            target = urlsplit(urljoin(url, path[8:].strip('"')))
+            if (
+                target.scheme != "https"
+                or target.netloc != previous.netloc
+                or scrub_secrets(target.geturl()) != target.geturl()
+                or target._replace(fragment="").geturl() in visited
+            ):
+                excluded.add(control.name)
+        except ValueError:
+            excluded.add(control.name)
+    return excluded
+
+
 def action_details(target):
     """Bind the decision to the current element, including non-visible form attributes."""
     return target.evaluate("""e => {
@@ -147,6 +196,8 @@ class BrowserSession:
     goal: str = ""
     focus: object | None = None
     full_screen: bytes | None = None
+    visited: set[str] = field(default_factory=set)
+    excluded_links: set[str] = field(default_factory=set)
 
     def surface(self):
         if self.focus is not None:
@@ -166,9 +217,15 @@ class BrowserSession:
         scope = self.surface()
         tree = scope.aria_snapshot(timeout=3000)
         self.full_screen = None
-        if len(tree) > 6000:
-            if len(tree) > 500_000:
+        if len(tree) > 500_000:
+            tree = _comparison_headings(scope, self.goal)
+            if not tree:
                 raise ValueError("Unsupported page size")
+            debug_log("Browser reading named version headings only", "tools")
+        if self.desktop:
+            self.visited.add(urlsplit(self.screen_url)._replace(fragment="").geturl())
+            self.excluded_links = _unhelpful_links(tree, self.screen_url, self.visited)
+        if len(tree) > 6000:
             # Bind approval to omitted content as well as the visible excerpt.
             self.full_screen = hashlib.sha256(tree.encode()).digest()
             main = self.surface().get_by_role("main")
@@ -233,7 +290,9 @@ class BrowserSession:
                 or destination.scheme != "https"
                 or destination.netloc != urlsplit(url).netloc
                 or destination.username is not None
+                or scrub_secrets(details["destination"]) != details["destination"]
                 or details["destination"] == url
+                or destination._replace(fragment="").geturl() in self.visited
             ):
                 return "denied", None
         if self.interrupted() or (cancel_event and cancel_event.is_set()):

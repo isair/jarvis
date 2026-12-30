@@ -409,3 +409,73 @@ def test_repeated_incomplete_read_stops_without_delivering_unverified_text(monke
         result = browser.run_browser_steps(None, "Which room and what closing time?", None)
         assert not result.success and not result.reply_text
         assert visited == ["Articles", "Exhibits"]
+
+
+def test_answer_preserves_relationships_between_inline_links(monkeypatch):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Gallery"
+
+    screens = iter(
+        [
+            '- link "Programme"',
+            (
+                '- paragraph:\n  - text: Sponsored by\n  - link "Trust":\n    - /url: /sponsor\n'
+                '  - text: and curated by\n  - link "Ali":\n    - /url: /ali\n'
+                '  - text: and\n  - link "Jo":\n    - /url: /jo'
+            ),
+        ]
+    )
+
+    def decide(cfg, session, prompt, data, properties):
+        if "coverage" in properties:
+            return {"coverage": "complete"}
+        if "answer" in properties:
+            prose = " ".join(data.get("passages", []))
+            return {
+                "answer": "Ali and Jo" if "curated by Ali and Jo" in prose else "Trust, Ali and Jo"
+            }
+        return {"choice": "click e1 Programme", "text": ""}
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: True) as session:
+        session.claimed = session.desktop = True
+        monkeypatch.setattr(session, "snapshot", lambda: next(screens))
+        monkeypatch.setattr(session, "act", lambda *_, **kwargs: ("continue", None))
+        result = browser.run_browser_steps(None, "Open Programme. Who curated it?", None)
+        assert result.reply_text == "Ali and Jo"
+
+
+def test_blank_answer_on_a_dead_end_can_try_an_unused_link(monkeypatch):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Guide"
+
+    def decide(cfg, session, prompt, data, properties):
+        if "coverage" in properties:
+            return {"coverage": "complete" if "17:00" in data["draft"] else "incomplete"}
+        if "link" in properties:
+            return {"link": data["links"][0]}
+        if "answer" in properties:
+            return {"answer": ["Unknown", "", "17:00"][len(session.trace)]}
+        return {"choice": "done", "text": ""}
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: True) as session:
+        session.claimed = session.desktop = True
+        screens = iter(
+            [
+                '- link "Guidebook"',
+                '- link "Guidebook"\n- link "Seasonal hours"',
+                "- paragraph: 17:00",
+            ]
+        )
+        monkeypatch.setattr(session, "snapshot", lambda: next(screens))
+        monkeypatch.setattr(session, "act", lambda *_, **kwargs: ("continue", None))
+        result = browser.run_browser_steps(None, "When does the museum close?", None)
+        assert result.reply_text == "17:00"
+        assert session.trace[1]["choice"].endswith("Seasonal hours")

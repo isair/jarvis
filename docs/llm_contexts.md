@@ -885,8 +885,12 @@ and 1,500-character fragments of long prose fit within the same 6,000
 character budget in document order. Fragments are inert text. Only links
 are actionable in this fallback. Approval rechecks a digest of the full
 accessibility snapshot, including omitted content, alongside the visible
-view and the target element. Empty views and initial snapshots over
-500,000 characters stop automation. The page title
+view and the target element. Empty views stop automation. Snapshots over
+500,000 characters are discarded. For two to five explicitly requested
+dotted versions, a separate read-only view can use one unique plain
+accessible heading per version, each at most 300 characters. Missing,
+ambiguous or interactive headings stop automation. Other oversized
+pages stop without a model call. The page title
 does not count as an unused named target for deciding whether to read first.
 Links matching a title section or appearing in the top-level heading also
 allow reading before navigation.
@@ -905,7 +909,17 @@ nine decisions and requires the same live control and approval checks.
 For a linked heading repeated above a descriptive paragraph the read step
 joins the heading and paragraph and asks for exact phrases from the page.
 Action selection and approval retain the original snapshot.
-When the goal names an unused control the step goes directly to selection.
+An unused named control normally takes priority over reading. After
+link-only navigation, a focused reading can take priority instead. It
+uses the same CHAT settings and receives the goal and scrubbed passages.
+For linked lists with different roles in one paragraph, the reader joins
+inline text and link names in order and asks for only the requested
+relationships and item counts. For numeric questions it can use matching
+version headings or a numeric paragraph selected by overlap with the
+request. For headings it asks for labelled values and any requested
+difference. For numeric paragraphs it requests only the count and unit
+for each requested category in one complete sentence.
+The full scrubbed view remains available to the coverage check.
 
 Before accepting a desktop answer from either reading or action selection,
 `_review_answer` checks coverage when unused links remain or an earlier
@@ -917,9 +931,16 @@ visible link names, it also sees completed choices and
 the scrubbed host and path so terse answers can be judged in context.
 
 An incomplete verdict can trigger a second CHAT call with only the goal
-and unused link labels. Both calls use the same settings as action
-selection. The model can decline. An exact label can propose a same-host
-HTTPS link, excluding downloads, credentials and the current URL. Each
+and unused link labels. During an evidence follow-up, an empty answer
+also goes to this restricted selector without another coverage call.
+The ordinary action menu stays unavailable on that path. Destination
+hints from the accessibility tree exclude off-site, secret-bearing and
+visited destinations, ignoring fragments for visit comparisons. Only labels go to
+the model. Both calls use the same settings as action selection. The
+model can decline. An exact
+label can propose a same-host HTTPS link. Live checks reject downloads,
+credentials, secret-bearing URLs, the current page and visited destinations before
+the usual approval and revalidation checks. Each
 follow-up counts towards the nine-step limit. At most two such proposals
 can lead to navigation. Each carries up to 900 characters of untrusted
 page excerpts into subsequent observations and coverage checks. Rejected

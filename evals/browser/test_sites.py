@@ -481,3 +481,79 @@ def test_evidence_follow_up_cannot_expand_authority():
             for control in menu.values():
                 assert session.act(tree, control, "", None, reading=True)[0] == "denied"
             assert page.url == "https://museum.invalid/"
+
+
+def test_follow_up_recovers_from_dead_end_without_revisiting_or_leaving_site(monkeypatch):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        pages = {
+            "https://museum.invalid/": '<a href="/guide">Guide</a>',
+            "https://museum.invalid/guide": (
+                '<a href="/">Home</a><a href="/guide">Current</a>'
+                '<a href="https://external.invalid/">External</a>'
+                '<a href="/file?token=abcdef">Handout</a><a href="/details">Details</a>'
+            ),
+            "https://museum.invalid/details": "<p>Closing time 18:00</p>",
+            "https://museum.invalid/file?token=abcdef": "<p>Wrong destination</p>",
+        }
+        page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=pages[r.request.url]))
+        page.goto("https://museum.invalid/")
+
+        def decide(cfg, session, prompt, data, properties):
+            if "coverage" in properties:
+                return {"coverage": "complete" if "18:00" in data["draft"] else "incomplete"}
+            if "link" in properties:
+                return {"link": data["links"][0]}
+            if "answer" in properties:
+                return {"answer": "18:00" if page.url.endswith("/details") else "Missing"}
+            return {"choice": "done", "text": ""}
+
+        monkeypatch.setattr(actor, "_decide", decide)
+        with browser_session(page, approve=lambda *_: True) as session:
+            session.claimed = session.desktop = True
+            result = actor.run_browser_steps(None, "When does the museum close?", None)
+            assert result.reply_text == "18:00"
+            assert page.url.endswith("/details")
+
+
+def test_version_comparison_can_read_matching_headings_without_exposing_actions():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "<h2>2023-04-02 (2.0.3)</h2><button>Delete</button>"
+            + "<p>"
+            + "filler " * 80000
+            + "</p>"
+            + "<h2>2023-04-01 (2.0.2)</h2><h2>Different (2.0.20)</h2>"
+        )
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.goal = "Compare 2.0.2 and 2.0.3 release dates"
+            tree = session.snapshot()
+            assert "2023-04-01" in tree and "2023-04-02" in tree
+            assert "Different" not in tree and not controls(tree, [])
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "<h2>2.0.3</h2><h2>2.0.3</h2>",
+        '<h2><a href="/edit">2.0.3</a></h2>',
+    ],
+)
+def test_large_page_requires_a_unique_plain_heading_for_every_version(extra):
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content("<h2>2.0.2</h2>" + extra + "<p>" + "filler " * 80000 + "</p>")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.goal = "Compare 2.0.2 and 2.0.3 release dates"
+            with pytest.raises(ValueError, match="Unsupported page size"):
+                session.snapshot()
