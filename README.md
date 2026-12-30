@@ -160,13 +160,16 @@ The guide covers local model servers, speech recognition, Low Power Mode, voices
 ### Chromium browser
 
 Enable **Settings → Features → Chromium Browser**, save and restart Jarvis.
-Use a model on this computer. Start your desktop voice or chat request with a
-single public HTTPS address, for example
-`https://www.python.org/doc/ Which resources are listed under Moderate?`.
-Jarvis asks before downloading Chromium if needed.
+Use a model on this computer. With **Web Search** enabled, ask in voice or
+chat, for example “Go to Quotes to Scrape and tell me who wrote the first
+quote on the second page.” Jarvis can look up the site and open it in
+Chromium. You can also give a public HTTPS link directly.
 
-The address opens automatically, including any signed-in session for that
-site. Only use addresses you trust. Websites receive normal browser requests.
+Site discovery sends a short query based on your request to DuckDuckGo
+and may use your configured Brave Search fallback. Search can be blocked or
+pick the wrong page. Check the address before approving anything, especially
+when signed in. Jarvis asks before downloading Chromium if needed.
+Websites receive normal browser requests.
 Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text
 to your configured local model. Your usual browser profile stays separate.
 

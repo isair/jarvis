@@ -247,6 +247,63 @@ def _cascade_fetch(candidates: List[Tuple[str, str]],
     return None
 
 
+def search_links(search_query: str, timeout: float = 10.0) -> tuple[list[tuple[str,str]], bool]:
+    """Return ranked DuckDuckGo destinations and whether search was challenged."""
+    result_urls = []
+    ddg_rate_limited = False
+    import urllib.parse
+    from bs4 import BeautifulSoup
+    encoded_query = urllib.parse.quote_plus(search_query)
+    ddg_lite_url = f"https://lite.duckduckgo.com/lite/?q={encoded_query}"
+    status, body_bytes = download_search_html(
+        ddg_lite_url, timeout, _MAX_FETCH_BYTES,
+    )
+    # Challenge detection: HTTP 202/400/429 is the strongest signal,
+    # but DDG has also been observed serving 200 with the anomaly
+    # modal embedded. Check the body for the stable structural
+    # markers (CSS class / form action) rather than human-readable
+    # copy — those are English-only and CLAUDE.md asks us to avoid
+    # hardcoded language patterns.
+    if (status in (202, 400, 429)
+            or b"anomaly-modal" in body_bytes
+            or b"anomaly.js" in body_bytes):
+        ddg_rate_limited = True
+        debug_log(
+            f"DuckDuckGo bot-challenge detected (status "
+            f"{status}); skipping result parse",
+            "web",
+        )
+    elif status == 200:
+        soup = BeautifulSoup(body_bytes, 'html.parser')
+        links = soup.select('a.result-link[href], a.result__a[href]')
+        result_count = 0
+        for link in links:
+            if result_count >= 5:
+                break
+            title = link.get_text().strip()
+            if not title:
+                continue
+            actual_url = link['href']
+            try:
+                parsed = urllib.parse.urlparse(actual_url)
+                if parsed.hostname == 'duckduckgo.com' and parsed.path == '/l/':
+                    # parse_qs decodes the redirect parameter once;
+                    # encoded characters inside the destination stay intact.
+                    actual_url = urllib.parse.parse_qs(parsed.query).get('uddg', [''])[0]
+                    parsed = urllib.parse.urlparse(actual_url)
+                if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                    continue
+            except ValueError:
+                debug_log("Skipping malformed DuckDuckGo result URL", "web")
+                continue
+            result_count += 1
+            result_urls.append((title, actual_url))
+        debug_log(f"DuckDuckGo found {result_count} results", "web")
+    else:
+        debug_log(f"DuckDuckGo returned status {status}", "web")
+    return result_urls, ddg_rate_limited
+
+
 def _brave_search(query: str, api_key: str, count: int = 5
                   ) -> List[Tuple[str, str]]:
     """Query Brave Search's JSON API and return (title, url) pairs.
@@ -708,59 +765,9 @@ class WebSearchTool(Tool):
             # page that contains no results at all.
             ddg_rate_limited = False
             try:
-                import urllib.parse
-                from bs4 import BeautifulSoup
-                encoded_query = urllib.parse.quote_plus(search_query)
-                ddg_lite_url = f"https://lite.duckduckgo.com/lite/?q={encoded_query}"
-                status, body_bytes = download_search_html(
-                    ddg_lite_url, min(10.0, _budget_left()), _MAX_FETCH_BYTES,
-                )
-                # Challenge detection: HTTP 202/400/429 is the strongest signal,
-                # but DDG has also been observed serving 200 with the anomaly
-                # modal embedded. Check the body for the stable structural
-                # markers (CSS class / form action) rather than human-readable
-                # copy — those are English-only and CLAUDE.md asks us to avoid
-                # hardcoded language patterns.
-                if (status in (202, 400, 429)
-                        or b"anomaly-modal" in body_bytes
-                        or b"anomaly.js" in body_bytes):
-                    ddg_rate_limited = True
-                    debug_log(
-                        f"DuckDuckGo bot-challenge detected (status "
-                        f"{status}); skipping result parse",
-                        "web",
-                    )
-                elif status == 200:
-                    soup = BeautifulSoup(body_bytes, 'html.parser')
-                    links = soup.select('a.result-link[href], a.result__a[href]')
-                    result_count = 0
-                    for link in links:
-                        if result_count >= 5:
-                            break
-                        title = link.get_text().strip()
-                        if not title:
-                            continue
-                        actual_url = link['href']
-                        try:
-                            parsed = urllib.parse.urlparse(actual_url)
-                            if parsed.hostname == 'duckduckgo.com' and parsed.path == '/l/':
-                                # parse_qs decodes the redirect parameter once;
-                                # encoded characters inside the destination stay intact.
-                                actual_url = urllib.parse.parse_qs(parsed.query).get('uddg', [''])[0]
-                                parsed = urllib.parse.urlparse(actual_url)
-                            if parsed.scheme not in ('http', 'https') or not parsed.hostname:
-                                continue
-                        except ValueError:
-                            debug_log("Skipping malformed DuckDuckGo result URL", "web")
-                            continue
-                        result_count += 1
-                        search_results.append(f"{result_count}. **{title}**")
-                        search_results.append(f"   Link: {actual_url}")
-                        search_results.append("")
-                        result_urls.append((title, actual_url))
-                    debug_log(f"DuckDuckGo found {result_count} results", "web")
-                else:
-                    debug_log(f"DuckDuckGo returned status {status}", "web")
+                result_urls, ddg_rate_limited = search_links(search_query, min(10.0, _budget_left()))
+                for index, (title, actual_url) in enumerate(result_urls, 1):
+                    search_results.extend([f"{index}. **{title}**", f"   Link: {actual_url}", ""])
             except ImportError:
                 debug_log("BeautifulSoup not available", "web")
             except Exception as ddg_error:

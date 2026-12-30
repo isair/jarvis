@@ -210,3 +210,24 @@ def test_review_binds_form_destination_even_if_the_button_stays_visible():
                 == "denied"
             )
             assert page.locator("body").inner_text() == "Search"
+
+
+def test_named_heading_can_open_listing_on_large_page():
+    from jarvis.tools.builtin.browser import Control
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "<nav>" + ("More " * 1600) + "</nav><a href='#detail'>Red scarf</a>"
+            "<h2><a href='#detail'>Red scarf</a></h2>"
+        )
+        with browser_session(page, approve=lambda *_: True) as session:
+            session.desktop = True
+            session.goal = "Check the price of Red scarf"
+            tree = session.snapshot()
+            link = Control("link", "Red scarf")
+            assert link in controls(tree, []).values()
+            assert session.act(tree, link, "", None)[0] == "continue"
+            assert page.url.endswith("#detail")

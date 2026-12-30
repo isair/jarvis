@@ -349,7 +349,7 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Restart Jarvis to apply changes to background execution.",
       "features", "bool")
     f("browser_enabled", "Chromium Browser",
-      "Automatically open requests starting with https:// in a visible, persistent Jarvis profile. "
+      "Open sites in a visible, persistent Jarvis profile. Web Search can find sites by name. "
       "Page text goes to your local model. Review sensitive or uncertain actions in Jarvis.",
       "features", "bool")
     f("web_search_enabled", "Web Search",

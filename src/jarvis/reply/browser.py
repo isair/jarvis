@@ -110,9 +110,9 @@ def _visible_answer(cfg, goal, observations, screen, session):
     return _decide(cfg, session, prompt, data, {"answer": {"type": "string"}})["answer"].strip()
 
 
-def _named_target(goal, menu, observations):
+def _named_target(goal, menu, observations, title):
     """Offer explicitly named controls to the action selector before trying to answer."""
-    used = {item["selected"] for item in observations}
+    used = {item["selected"] for item in observations} | {title}
     return any(c.name not in used and c.name.casefold() in goal.casefold() for c in menu.values())
 
 
@@ -120,6 +120,7 @@ def run_browser_steps(cfg, goal, cancel_event):
     session = current_browser()
     if session is None or not session.claimed or session.trace:
         return _failure("Browser unavailable.")
+    session.goal = goal
     history = []
     observations = []
     try:
@@ -130,7 +131,9 @@ def run_browser_steps(cfg, goal, cancel_event):
                 return _failure("Browser cancelled.")
             screen = session.snapshot()
             menu = controls(screen, history)
-            if session.desktop and not _named_target(goal, menu, observations):
+            if session.desktop and not _named_target(
+                goal, menu, observations, session.page.title()
+            ):
                 evidence = _visible_answer(cfg, goal, observations, screen, session)
                 if session.interrupted() or (cancel_event and cancel_event.is_set()):
                     return _failure("Browser automation stopped.")

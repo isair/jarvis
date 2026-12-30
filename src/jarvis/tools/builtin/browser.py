@@ -107,8 +107,12 @@ class BrowserSession:
     interrupted: Callable = lambda: False
     take_over: Callable = lambda: None
     screen_url: str = ""
+    goal: str = ""
+    focus: object | None = None
 
     def surface(self):
+        if self.focus is not None:
+            return self.focus
         modal = self.page.locator("dialog[open]:visible, [aria-modal=true]:visible")
         return modal.last if modal.count() else self.page.locator("body")
 
@@ -119,10 +123,13 @@ class BrowserSession:
         self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
         if self.page.locator("input[type=password]:visible").count():
             raise SignInRequired
-        tree = self.surface().aria_snapshot(timeout=3000)
+        self.focus = None
+        scope = self.surface()
+        tree = scope.aria_snapshot(timeout=3000)
         if len(tree) > 6000:
             main = self.surface().get_by_role("main")
             if main.count() == 1:
+                scope = main
                 tree = main.aria_snapshot(timeout=3000)
             if len(tree) > 6000:
                 tree = "\n".join(
@@ -130,6 +137,25 @@ class BrowserSession:
                     for line in tree.splitlines()
                     if not line.strip().startswith("- /url:")
                 )
+        if len(tree) > 6000 and self.goal:
+            # A catalogue may repeat each product link on its thumbnail.
+            # Only narrow to an unambiguous heading named in the user request.
+            headings = scope.get_by_role("heading")
+            names = [
+                name.strip()
+                for name in headings.all_inner_texts()
+                if 3 <= len(name.strip()) <= 160
+                and name.strip().casefold() in self.goal.casefold()
+                and scope.get_by_role("heading", name=name.strip(), exact=True)
+                .get_by_role("link")
+                .count()
+                == 1
+            ]
+            if len(names) == 1:
+                heading = scope.get_by_role("heading", name=names[0], exact=True)
+                if heading.count() == 1 and heading.get_by_role("link").count() == 1:
+                    self.focus = heading
+                    tree = heading.aria_snapshot(timeout=3000)
         if self.interrupted() or self.page.url != self.screen_url:
             raise InterruptedError
         if not tree or len(tree) > 6000:
@@ -183,7 +209,9 @@ def current_browser():
 def browser_goal(text):
     """The leading desktop address selects a page, not a reply language."""
     session = current_browser()
-    return (text.partition(" ")[2] or text) if session and session.desktop else text
+    if session and session.desktop and text.startswith("https://"):
+        return text.partition(" ")[2] or text
+    return text
 
 
 @contextmanager

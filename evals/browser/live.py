@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from playwright.sync_api import BrowserType
 
@@ -14,49 +15,61 @@ from evals.helpers import MockConfig
 from jarvis import browser_host as host
 from jarvis.memory.conversation import DialogueMemory
 from jarvis.memory.db import Database
-from jarvis.reply import engine
+from jarvis.reply import browser_discovery, engine
 from jarvis.tools.builtin.browser import browser_session
+from jarvis.tools.builtin.web_search import search_links
 
 CASES = [
     (
         "python",
         "https://www.python.org/doc/",
-        "Which two resources are listed under Moderate?",
+        "On the Python website’s documentation page, which two resources are listed under Moderate?",
         "",
         ["periodicals", "books"],
     ),
     (
         "book",
         "https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html",
-        "Give the price and the number of copies in stock for It's Only the Himalayas.",
+        "Check the Books to Scrape listing for It's Only the Himalayas and tell me its price and how many copies are in stock.",
         "",
         ["45.17", "19"],
     ),
     (
         "sandbox",
         "https://www.scrapethissite.com/pages/",
-        "What sport and starting year are mentioned in the team stats example?",
+        "On the Scrape This Site sandbox page, what sport and starting year are mentioned in the team stats example?",
         "",
         ["hockey", "1990"],
     ),
     (
         "quotes",
         "https://quotes.toscrape.com/",
-        "Click Next and tell me the author of the first quote on page 2.",
+        "Go to Quotes to Scrape, click Next and tell me the author of the first quote on page 2.",
         "https://quotes.toscrape.com/page/2/",
         ["marilyn", "monroe"],
     ),
     (
         "iana",
         "https://www.iana.org/help/example-domains",
-        "Follow IANA-managed Reserved Domains. Which two RFC numbers are linked under Example domains on that page?",
+        "From IANA’s Example Domains help page, follow IANA-managed Reserved Domains. Which two RFC numbers are linked under Example domains there?",
         "https://www.iana.org/domains/reserved",
         ["2606", "6761"],
     ),
 ]
 
 
-def trial(case, model, seed, port, folder):
+# This control supplies the same unranked directory for every request.
+# The model still has to select an entry and operate the real website.
+DIRECTORY = [
+    ("Web Scraping Sandbox", "https://www.scrapethissite.com/pages/"),
+    ("Example Domains | IANA", "https://www.iana.org/help/example-domains"),
+    ("Our Documentation | Python.org", "https://www.python.org/doc/"),
+    ("Quotes to Scrape", "https://quotes.toscrape.com/"),
+    ("All products | Books to Scrape", "https://books.toscrape.com/"),
+]
+
+
+def trial(case, model, seed, port, folder, searches, directory):
     name, url, question, target, words = case
     base = f"http://127.0.0.1:{port}"
     cfg = MockConfig(
@@ -67,7 +80,7 @@ def trial(case, model, seed, port, folder):
         ollama_chat_model=model,
         fast_model=model,
         location_enabled=False,
-        web_search_enabled=False,
+        web_search_enabled=True,
         voice_debug=False,
     )
     cfg.browser_enabled = True
@@ -75,6 +88,23 @@ def trial(case, model, seed, port, folder):
     memory = DialogueMemory(inactivity_timeout=300, max_interactions=20)
     launch = BrowserType.launch_persistent_context
     row = {"task": name, "model": model, "seed": seed, "passed": False, "confirmations": 0}
+
+    choose_site = browser_discovery.choose_site
+
+    def lookup(query):
+        row["query"] = query
+        row["directory"] = directory
+        if query not in searches:
+            searches[query] = (DIRECTORY, False) if directory else search_links(query)
+        links, blocked = searches[query]
+        row["blocked"] = blocked
+        row["results"] = len(links)
+        return links, blocked
+
+    def select(cfg, text, links):
+        choice = choose_site(cfg, text, links)
+        row["selected"] = choice
+        return choice
 
     def isolated(browser, path, **kw):
         kw.update(headless=True)
@@ -84,7 +114,13 @@ def trial(case, model, seed, port, folder):
             lambda r: (
                 r.fallback()
                 if r.request.method == "GET"
-                and (r.request.url in {url, target} or r.request.resource_type == "stylesheet")
+                and (
+                    (
+                        urlsplit(r.request.url).netloc == urlsplit(url).netloc
+                        and not urlsplit(r.request.url).query
+                    )
+                    or r.request.resource_type == "stylesheet"
+                )
                 else r.abort()
             ),
         )
@@ -98,6 +134,7 @@ def trial(case, model, seed, port, folder):
     def record(*args, **kwargs):
         with browser_session(*args, seed=seed, **kwargs) as session:
             session.take_over = lambda: None  # Unattended runs never wait for real credentials.
+            row["opened"] = session.page.url
             yield session
             row.update(
                 url=session.page.url,
@@ -108,14 +145,17 @@ def trial(case, model, seed, port, folder):
     try:
         with (
             patch.dict(os.environ, JARVIS_BROWSER_CONTROLS=folder),
+            patch.object(browser_discovery, "search_links", lookup),
+            patch.object(browser_discovery, "choose_site", select),
             patch.object(host, "profile_path", return_value=Path(folder) / "profile"),
             patch.object(BrowserType, "launch_persistent_context", isolated),
             patch.object(host.Panel, "ask", deny),
             patch.object(host, "browser_session", record),
         ):
             row["answer"] = engine.run_reply_engine(
-                db, cfg, None, url + " " + question, memory, quiet=True, desktop_source="chat"
+                db, cfg, None, question, memory, quiet=True, desktop_source="chat"
             )
+            row["request"] = question
             answer = row["answer"]
             row["passed"] = bool(
                 answer
@@ -133,12 +173,18 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--port", type=int, default=11434)
     parser.add_argument("--seeds", nargs="+", type=int, default=[11, 22, 33])
+    parser.add_argument(
+        "--directory",
+        action="store_true",
+        help="Supply the same five landing pages in place of live search",
+    )
     args = parser.parse_args()
+    searches = {}
     with args.output.open("x") as stream:
         for model in ["gemma4:e2b", "gemma4:e4b"]:
             for seed in args.seeds:
                 for case in CASES:
                     with TemporaryDirectory() as folder:
-                        row = trial(case, model, seed, args.port, folder)
+                        row = trial(case, model, seed, args.port, folder, searches, args.directory)
                     print(json.dumps(row), file=stream, flush=True)
                     print("✅" if row["passed"] else "❌", model, seed, case[0], flush=True)

@@ -7,7 +7,7 @@ from jarvis.browser_host import Panel, public_https, requested_url
 from jarvis.config import load_settings
 
 
-def test_only_enabled_foreground_url_starts_browser():
+def test_only_enabled_foreground_url_starts_browser(monkeypatch):
     cfg = load_settings()
     goal = "https://example.org/ read heading"
     assert not requested_url(cfg, goal, "chat")
@@ -15,6 +15,7 @@ def test_only_enabled_foreground_url_starts_browser():
     for source in ("voice", "chat"):
         assert requested_url(cfg, goal, source) == "https://example.org/"
     assert not requested_url(cfg, goal, None)
+    monkeypatch.setattr("jarvis.reply.browser_discovery.site_request", lambda *_: None)
     assert not requested_url(cfg, "describe " + goal, "chat")
     assert not requested_url(cfg, goal + " https://other.org/", "chat")
 
@@ -200,3 +201,181 @@ def test_uncertain_action_requires_review(monkeypatch):
 
         monkeypatch.setattr(browser, "_decide", unavailable)
         assert not browser.routine_action(None, session, Control("button", "Continue"), normal)
+
+
+def test_instruction_without_url_preserves_first_word():
+    from jarvis.tools.builtin.browser import browser_goal, browser_session
+
+    with browser_session(None, approve=lambda *_: False) as session:
+        session.desktop = True
+        assert (
+            browser_goal("Open the public library catalogue") == "Open the public library catalogue"
+        )
+
+
+def test_site_selection_never_uses_generated_addresses(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "https://invented.invalid/"})
+    assert (
+        discovery.choose_site(None, "Visit the library", [("Library", "https://library.example/")])
+        is None
+    )
+
+
+def test_discovery_respects_search_permission_and_local_provider(monkeypatch):
+    from jarvis import browser_host as host
+
+    cfg = replace(load_settings(), browser_enabled=True, web_search_enabled=False)
+    monkeypatch.setattr(host, "get_llm_backend", lambda *_: pytest.fail("disabled"))
+    assert host.requested_url(cfg, "Check the library catalogue", "voice") is None
+
+
+def test_query_cannot_include_an_invented_secret():
+    from jarvis.reply.browser_discovery import safe_query
+
+    assert not safe_query("Look up a shoe shop", "shoe shop secret")
+    assert not safe_query("Check the shop for jane@example.org", "jane@example.org")
+    assert safe_query("Check the library catalogue", "library catalogue")
+
+
+def test_repeated_search_titles_prefer_the_first_result_on_same_host(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Open Library", "https://openlibrary.org/"),
+        ("Open Library", "https://openlibrary.org/random"),
+    ]
+    monkeypatch.setattr(discovery, "_decision", lambda *args: {"choice": "2"})
+    assert discovery.choose_site(None, "Visit Open Library", links) == "https://openlibrary.org/"
+
+
+def test_browser_discovery_does_not_search_an_unrelated_instruction(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(
+        discovery, "_decision", lambda *_: {"route": "ordinary", "query": "library"}
+    )
+    monkeypatch.setattr(discovery, "search_links", lambda *_: pytest.fail("unexpected search"))
+    cfg = replace(load_settings(), browser_enabled=True)
+    assert requested_url(cfg, "Write a poem about the library", "voice") is None
+
+
+def test_browser_cancellation_during_routing_prevents_search(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(discovery, "site_request", lambda *_: "library")
+    monkeypatch.setattr(discovery, "search_links", lambda *_: pytest.fail("unexpected search"))
+    with pytest.raises(InterruptedError):
+        requested_url(
+            replace(load_settings(), browser_enabled=True),
+            "Visit the library",
+            "chat",
+            lambda: True,
+        )
+
+
+def test_browser_uses_only_supplied_address_when_it_is_in_the_middle(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(discovery, "site_request", lambda *_: "library")
+    monkeypatch.setattr(discovery, "search_links", lambda *_: pytest.fail("unexpected search"))
+    assert (
+        requested_url(
+            replace(load_settings(), browser_enabled=True),
+            "Visit https://example.org/ please",
+            "chat",
+        )
+        == "https://example.org/"
+    )
+
+
+def test_unrelated_sites_cannot_be_selected_for_a_matching_name(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    cfg = replace(load_settings(), browser_enabled=True)
+    links = [("Shopping", "https://shop.example/"), ("The Library", "https://library.example/")]
+    monkeypatch.setattr(discovery, "search_links", lambda query: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(cfg, "Library", "Open Library", lambda: False)
+        == "https://library.example/"
+    )
+
+
+def test_challenge_without_configured_fallback_asks_for_link(monkeypatch):
+    from jarvis.browser_host import SiteUnavailable
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(discovery, "site_request", lambda *_: "Museum")
+    monkeypatch.setattr(discovery, "search_links", lambda query: ([], True))
+    with pytest.raises(SiteUnavailable):
+        requested_url(replace(load_settings(), browser_enabled=True), "Visit the museum", "voice")
+
+
+def test_site_name_in_hostname_outranks_a_longer_page_keyword(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Moderate documentation", "https://code.example/moderate"),
+        ("Documentation", "https://www.python.org/doc/"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(
+            load_settings(), "Python documentation Moderate", "Visit Python", lambda: False
+        )
+        == links[1][1]
+    )
+
+
+def test_discovery_filters_non_navigation_addresses(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Museum", address)
+        for address in (
+            "file:///private",
+            "https://name:pass@museum.example/",
+            "https://museum.example/?action=write",
+            "https://museum.example/#billing",
+            "http://museum.example/",
+            "https://museum.example/exhibitions",
+        )
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda query: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(load_settings(), "Museum", "Go to Museum", lambda: False)
+        == links[-1][1]
+    )
+
+
+def test_fallback_requires_configured_search_and_stops_on_cancellation(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(discovery, "search_links", lambda query: ([], True))
+    monkeypatch.setattr(
+        discovery, "_brave_search", lambda *_: [("Museum", "https://museum.example/")]
+    )
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    cfg = replace(load_settings(), brave_search_api_key="dummy")
+    assert (
+        discovery.find_site(cfg, "Museum", "Go to Museum", lambda: False)
+        == "https://museum.example/"
+    )
+    assert discovery.find_site(cfg, "Museum", "Go to Museum", lambda: True) is None
+
+
+def test_remote_provider_cannot_run_browser_discovery(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    cfg = replace(
+        load_settings(),
+        browser_enabled=True,
+        llm_provider="ollama",
+        ollama_base_url="https://remote.invalid",
+    )
+    monkeypatch.setattr(discovery, "site_request", lambda *_: pytest.fail("remote routing"))
+    assert requested_url(cfg, "Find the museum site", "chat") is None

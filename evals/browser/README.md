@@ -193,7 +193,7 @@ owns a disposable context with HTTP requests aborted unless a host route
 fulfils them. The host supplies the page and uses
 `with browser_session(page, approve=approve, outcome=outcome):` around
 one ordinary `run_reply_engine` call on the same thread. The browser tool
-is absent from ordinary sessions. Desktop requests can attach a page through the opt-in foreground URL path.
+is absent from ordinary sessions. Opted-in desktop requests can attach a page by discovery or a supplied link.
 
 The approval callback receives the selected control, proposed fill
 value and pinned element details. It must determine authority independently of page claims. The
@@ -230,34 +230,52 @@ No incorrect write is committed.
 
 ## Public website runs
 
-Run `python -m evals.browser.live public.jsonl --port 11434` from the repository
-root after installing Chromium. This explicitly contacts five public sites.
-Each trial calls the shared desktop chat reply engine with a temporary
-persistent profile, an empty conversation and a memory-only database.
-The browser runs headlessly. The harness permits GETs for the specified
-pages and stylesheets. The desktop action policy runs on both models.
-The harness counts and denies every confirmation request. No sign-ins,
-form submission or personal profile are required. The sites can change.
+After installing Chromium, run these commands from the repository root
+with local Ollama and both Gemma models installed.
 
-The strict score requires a terminal answer with all expected terms and
-the intended URL. Review the evidence and delivered reply in the JSONL.
-Seeds 11, 22 and 33 control browser decisions only.
+```sh
+python -m evals.browser.live live.jsonl --port 11434
+python -m evals.browser.live directory.jsonl --directory --port 11434
+python -m evals.browser.routing ordinary.jsonl --port 11434
+```
 
-| Public task | E2B | E4B |
+The first two runs contact real websites. Each of five spoken-style requests
+names a site without supplying a URL. The desktop chat engine gets a fresh
+conversation and a temporary profile for every trial. The live run uses
+DuckDuckGo Lite. Identical queries share the same results or challenge
+within one run, so seed repetitions are not independent search samples.
+The directory control replaces search with the same five landing pages
+for every question. Selection and subsequent browsing use the application
+path in both runs. The routing command checks ordinary requests locally
+without invoking search or opening Chromium.
+
+The headless harness restricts document requests to query-free GETs on
+the intended host, permits stylesheet GETs and denies all confirmations.
+The expected address is used for scoring and network confinement only.
+A wrong host can therefore surface as a launch failure. Check the selected
+URL as well as the opened page. A strict pass requires the final destination,
+a terminal answer and all required terms. Seeds 11, 22 and 33 apply to browser
+decisions. Intent and result selection use temperature zero.
+
+Use `EVAL_VISIBLE=1 python -m pytest -q evals/browser/test_sites.py` to include
+a visible profile persistence and takeover check on local fixtures.
+
+### Natural-language results
+
+| Measure | E2B | E4B |
 |---|---:|---:|
-| Python.org, identify two resources | 3/3 | 3/3 |
-| Books to Scrape, read price and stock | 3/3 | 3/3 |
-| Scrape This Site, name the sport and first year | 0/3 | 0/3 |
-| Quotes to Scrape, advance and identify the first author | 3/3 | 2/3 |
-| IANA, follow the reserved domains link and identify two RFCs | 3/3 | 3/3 |
+| Ordinary requests left alone | 8/8 | 8/8 |
+| Browser requests routed to search | 15/15 | 15/15 |
+| Expected host opened through live discovery | 6/15 | 6/15 |
+| Live tasks completed | 3/15 | 6/15 |
+| Fixed-directory tasks completed | 9/15 | 9/15 |
 
-Both models returned NHL and 1990 without explicitly naming hockey.
-Neither model requested confirmation in the 30 trials. One E4B run clicked
-Next twice. The network restriction blocked loading the third page.
-These small read-only trials do not measure real account changes or
-unrestricted sites. Use `EVAL_VISIBLE=1 python -m pytest -q evals/browser/test_sites.py`
-to include a visible profile persistence and takeover check on local fixtures.
-
+Search challenges affected Scrape This Site and IANA for both models.
+E2B selected the Python documentation subdomain outside the allowed host.
+E4B declined to select a Python page. E2B requested approval for the book
+link. Both models completed the Quotes to Scrape navigation in all trials.
+The directory control measures selection and browser behaviour given known
+landing pages. It does not establish that search can find those pages.
 
 ## Sensitive actions
 

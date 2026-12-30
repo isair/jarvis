@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -19,13 +20,43 @@ from .tools.public_http import _is_public_url
 from .utils.redact import scrub_secrets
 
 
-def requested_url(cfg, text, source):
+class SiteUnavailable(Exception):
+    """The user requested a website but no suitable public result was available."""
+
+
+def requested_url(cfg, text, source, stopped=lambda: False):
     if source not in ("chat", "voice") or getattr(cfg, "browser_enabled", False) is not True:
         return None
-    words = text.split()
-    if words and words[0].startswith("https://") and text.lower().count("https://") == 1:
-        return words[0]
-    return None
+    addresses = re.findall(r'https://[^\s<>"\u201d]+', text)
+    if len(addresses) > 1:
+        return None
+    if addresses and text.lstrip().startswith(addresses[0]):
+        return addresses[0]
+    if not addresses and not cfg.web_search_enabled:
+        return None
+    if urlsplit(get_llm_backend(cfg).base_url).hostname not in {"127.0.0.1", "::1", "localhost"}:
+        return None
+    from .reply.browser_discovery import find_site, site_request
+
+    try:
+        query = site_request(cfg, text)
+    except Exception as exc:  # noqa: BLE001 - leave ordinary routing available
+        debug_log(f"Browser routing unavailable ({type(exc).__name__})", "planning")
+        return None
+    if stopped():
+        raise InterruptedError
+    if query is None:
+        return None
+    if addresses:
+        return addresses[0].rstrip(".,!?")
+    if query:
+        try:
+            url = find_site(cfg, query, text, stopped)
+            if url:
+                return url
+        except Exception as exc:  # noqa: BLE001 - never navigate to a guessed address
+            debug_log(f"Browser search unavailable ({type(exc).__name__})", "tools")
+    raise SiteUnavailable
 
 
 def public_https(url):
@@ -228,16 +259,36 @@ def desktop_session(cfg, url, cancel, active):
 def with_desktop_browser(run):
     @wraps(run)
     def foreground(db, cfg, tts, text, dialogue_memory, *args, **kwargs):
-        url = requested_url(cfg, text, kwargs.get("desktop_source"))
+        if (
+            current_browser() is not None
+            or getattr(cfg, "browser_enabled", False) is not True
+            or kwargs.get("desktop_source") not in ("chat", "voice")
+        ):
+            return run(db, cfg, tts, text, dialogue_memory, *args, **kwargs)
         cancel = kwargs.get("cancel_event")
-        if cancel and cancel.is_set():
+        active = kwargs.get("desktop_active")
+
+        def stopped():
+            return (cancel and cancel.is_set()) or (active and not active())
+
+        if stopped():
+            return None
+        try:
+            url = requested_url(cfg, text, kwargs.get("desktop_source"), stopped)
+        except InterruptedError:
+            return None
+        except SiteUnavailable:
+            return (
+                None
+                if stopped()
+                else "I couldn't verify the right website. Could you share the link?"
+            )
+        if stopped():
             return None
         with ExitStack() as stack:
-            if url and current_browser() is None:
+            if url:
                 try:
-                    stack.enter_context(
-                        desktop_session(cfg, url, cancel, kwargs.get("desktop_active"))
-                    )
+                    stack.enter_context(desktop_session(cfg, url, cancel, active))
                 except InterruptedError:
                     return None if cancel and cancel.is_set() else "Browser request cancelled."
                 except Exception as exc:  # noqa: BLE001 - never fall back to another tool on launch failure

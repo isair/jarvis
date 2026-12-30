@@ -795,10 +795,27 @@ comparison has no runtime caller, tool routing, user history or model judge.
 ## Attached Chromium page
 
 Desktop voice and chat can attach a visible page when `browser_enabled` is
-true and the request starts with one public HTTPS address. Background jobs
-cannot attach it. The desktop host requires a loopback chat endpoint. The
-leading address remains in the routing and planning request. The browser
-goal and written language selection use the remaining instruction when present.
+true and the chat endpoint is on loopback. Background jobs cannot attach it.
+A leading public HTTPS address opens directly. The browser goal and written
+language selection consume the remaining instruction. Otherwise a single
+embedded address or enabled Web Search permits a local intent check.
+
+`reply/browser_discovery.py` uses CHAT for up to two structured decisions
+before ordinary tool routing. Both use the standard context, temperature
+zero, thinking off, 96 output tokens and a 15-second timeout per call.
+The first receives only the redacted current request. Ordinary requests and
+classification failures continue through normal routing. A browser decision
+uses a supplied HTTPS address in preference to search. Otherwise a query of
+at most six words from the request (100 characters, secret and syntax checks)
+goes to DuckDuckGo Lite, with the configured Brave fallback on empty results.
+
+The second decision sees the redacted request and numbered titles and
+addresses from the best matching HTTPS results. Search result text is
+untrusted. The model can decline or select a candidate ID. It cannot
+supply a navigation URL. Public address validation runs before launch.
+No suitable destination prompts a request for a link. Natural-language
+goals retain the full instruction for browser decisions and language selection.
+
 Desktop Chromium uses a dedicated persistent profile. Authentication and
 manual handover stop automated observation and action for the turn.
 
@@ -815,7 +832,9 @@ module. Thinking is off, temperature is 0.2, the cap is 128 tokens and the
 timeout is 90 seconds per decision. The standard chat context applies.
 Evaluation seeds apply to browser decisions only. An oversized snapshot
 can use a unique main landmark and omit link destinations and indentation.
-An unsupported size stops the loop.
+On an oversized catalogue the browser can focus on one unambiguous linked
+heading named in the goal. An unsupported size stops the loop. The page title
+does not count as an unused named target for deciding whether to read first.
 
 For desktop sessions each of the nine steps can first make one CHAT call
 to `_visible_answer` with the same settings. It receives the scrubbed host
