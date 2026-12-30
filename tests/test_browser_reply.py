@@ -104,6 +104,10 @@ def test_browser_snapshot_excludes_sensitive_fields_and_supports_cancellation():
 
     class Page:
         url = "about:blank"
+
+        def wait_for_function(self, expression, timeout):
+            pass
+
         def locator(self, selector):
             return self
 
@@ -180,3 +184,40 @@ def test_attached_browser_plan_cannot_turn_page_steps_into_new_tools(
     with browser_session(object(), approve=lambda *_: False):
         answer = engine.run_reply_engine(db, mock_config, None, "Check the ticket", dialogue_memory)
     assert answer == "Escalated"
+
+
+def test_current_section_link_allows_reading_before_navigation():
+    from jarvis.reply.browser import _named_target
+
+    menu = controls('- link "Central Library"\n- link "Exhibits"', [])
+    goal = "On Central Library exhibits, which paintings are shown?"
+    assert not _named_target(goal, menu, [], "Exhibits | Central Library", "")
+    assert _named_target(goal, menu, [], "Central Library", "")
+    assert _named_target(
+        goal, controls('- button "Exhibits"', []), [], "Exhibits | Central Library", ""
+    )
+
+
+def test_slogan_does_not_identify_the_current_section():
+    from jarvis.reply.browser import _named_target
+
+    menu = controls('- link "Exhibits"', [])
+    assert _named_target("Visit Exhibits", menu, [], "Museum | Come explore our exhibits", "")
+    assert not _named_target(
+        "Visit Exhibits", menu, [], "Museum", '- heading "Featured Exhibits" [level=1]'
+    )
+
+
+def test_reading_keeps_linked_headings_with_their_descriptions():
+    from jarvis.reply.browser import _reading_view
+
+    screen = (
+        '- heading "Exhibits" [level=2]:\n'
+        '  - link "Exhibits":\n'
+        "    - /url: /events\n"
+        "- paragraph: Open on Tuesday.\n"
+        '- button "Reserve"'
+    )
+    assert _reading_view(screen) == '- Exhibits. Open on Tuesday.\n- button "Reserve"'
+    different = screen.replace('link "Exhibits"', 'link "New exhibits"')
+    assert _reading_view(different) == different

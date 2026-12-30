@@ -807,10 +807,17 @@ The first receives only the redacted current request. Ordinary requests and
 classification failures continue through normal routing. A browser decision
 uses a supplied HTTPS address in preference to search. Otherwise a query of
 at most six words from the request (100 characters, secret and syntax checks)
-goes to DuckDuckGo Lite, with the configured Brave fallback on empty results.
+goes to DuckDuckGo Lite. A challenge, failed request or empty result set
+triggers configured Brave Search if available. If still empty, browser
+discovery sends the same query to the Mwmbl index. Its default public API
+can be replaced with a loopback server or disabled via `JARVIS_MWMBL_URL`.
+The request has a five-second timeout and 512 KiB decoded body cap. Discovery
+uses at most twenty title and URL pairs and discards snippets.
 
 The second decision sees the redacted request and numbered titles and
-addresses from the best matching HTTPS results. Search result text is
+addresses from up to five HTTPS results. Whole hostname labels and compact
+site names take priority, with title and path matches, host depth and a
+homepage preference to break ties. Search result text is
 untrusted. The model can decline or select a candidate ID. It cannot
 supply a navigation URL. Public address validation runs before launch.
 No suitable destination prompts a request for a link. Natural-language
@@ -830,16 +837,22 @@ controls, entered values, current scrubbed accessibility snapshot (maximum
 6,000 characters) and constrained menu. The system prompt lives in that
 module. Thinking is off, temperature is 0.2, the cap is 128 tokens and the
 timeout is 90 seconds per decision. The standard chat context applies.
-Evaluation seeds apply to browser decisions only. An oversized snapshot
+Evaluation seeds apply to browser decisions only. Each snapshot waits up
+to three seconds for the document to finish parsing. An oversized snapshot
 can use a unique main landmark and omit link destinations and indentation.
 On an oversized catalogue the browser can focus on one unambiguous linked
 heading named in the goal. An unsupported size stops the loop. The page title
 does not count as an unused named target for deciding whether to read first.
+Links matching a title section or appearing in the top-level heading also
+allow reading before navigation.
 
 For desktop sessions each of the nine steps can first make one CHAT call
 to `_visible_answer` with the same settings. It receives the scrubbed host
 and path, page, completed actions and goal without the action menu. It
 returns the visible answer or an empty string to request action selection.
+For a linked heading repeated above a descriptive paragraph the read step
+joins the heading and paragraph and asks for exact phrases from the page.
+Action selection and approval retain the original snapshot.
 When the goal names an unused control the step goes directly to selection.
 This ordering grants no authority. For each proposed desktop action,
 `routine_action` in `reply/browser.py` uses an independent structured CHAT

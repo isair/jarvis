@@ -101,6 +101,16 @@ def trial(case, model, seed, port, folder, searches, directory):
         row["results"] = len(links)
         return links, blocked
 
+    def fallback(query):
+        row["fallback"] = "Mwmbl"
+        key = ("mwmbl", query)
+        if key not in searches:
+            searches[key] = mwmbl_links(query)
+        row["fallback_results"] = len(searches[key])
+        return searches[key]
+
+    mwmbl_links = browser_discovery.mwmbl_links
+
     def select(cfg, text, links):
         choice = choose_site(cfg, text, links)
         row["selected"] = choice
@@ -116,7 +126,8 @@ def trial(case, model, seed, port, folder, searches, directory):
                 if r.request.method == "GET"
                 and (
                     (
-                        urlsplit(r.request.url).netloc == urlsplit(url).netloc
+                        urlsplit(r.request.url).netloc
+                        in {urlsplit(url).netloc, urlsplit(url).netloc.removeprefix("www.")}
                         and not urlsplit(r.request.url).query
                     )
                     or r.request.resource_type == "stylesheet"
@@ -146,6 +157,7 @@ def trial(case, model, seed, port, folder, searches, directory):
         with (
             patch.dict(os.environ, JARVIS_BROWSER_CONTROLS=folder),
             patch.object(browser_discovery, "search_links", lookup),
+            patch.object(browser_discovery, "mwmbl_links", fallback),
             patch.object(browser_discovery, "choose_site", select),
             patch.object(host, "profile_path", return_value=Path(folder) / "profile"),
             patch.object(BrowserType, "launch_persistent_context", isolated),

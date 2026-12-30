@@ -304,6 +304,9 @@ def test_unrelated_sites_cannot_be_selected_for_a_matching_name(monkeypatch):
 
 
 def test_challenge_without_configured_fallback_asks_for_link(monkeypatch):
+    monkeypatch.setattr(
+        "jarvis.reply.browser_discovery.download_search_html", lambda *_: (503, b"")
+    )
     from jarvis.browser_host import SiteUnavailable
     from jarvis.reply import browser_discovery as discovery
 
@@ -379,3 +382,137 @@ def test_remote_provider_cannot_run_browser_discovery(monkeypatch):
     )
     monkeypatch.setattr(discovery, "site_request", lambda *_: pytest.fail("remote routing"))
     assert requested_url(cfg, "Find the museum site", "chat") is None
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_secondary_index_uses_only_site_query_and_filters_results(monkeypatch, blocked):
+    import json
+
+    from jarvis.reply import browser_discovery as discovery
+
+    def fetch(url, timeout):
+        assert url == "https://api.mwmbl.org/search/?s=Mus%C3%A9e+Central"
+        assert 0 < timeout <= 5
+        rows = [
+            None,
+            {"url": "https://wrong.example/", "title": [None]},
+            {"url": "https://central.example/?token=secret", "title": [{"value": "Musée Central"}]},
+            {
+                "url": "https://central.example/",
+                "title": [{"value": "Musée "}, {"value": "Central"}],
+            },
+        ]
+        return 200, json.dumps(rows).encode()
+
+    monkeypatch.delenv("JARVIS_MWMBL_URL", raising=False)
+    monkeypatch.setattr(discovery, "download_search_html", fetch)
+    monkeypatch.setattr(discovery, "search_links", lambda *_: ([], blocked))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(
+            load_settings(), "Musée Central", "Visit Musée Central for my booking", lambda: False
+        )
+        == "https://central.example/"
+    )
+
+
+def test_prefer_named_site_page_over_equally_titled_subdomain(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Museum Exhibits", "https://shop.museum.example/"),
+        ("Exhibits | Museum", "https://www.museum.example/exhibits/"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(load_settings(), "Museum", "Visit the Museum exhibits", lambda: False)
+        == links[1][1]
+    )
+
+
+def test_weak_substring_cannot_impersonate_site(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(
+        discovery, "search_links", lambda *_: ([("Art", "https://cart.example/")], False)
+    )
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert discovery.find_site(load_settings(), "Car", "Open Car", lambda: False) is None
+
+
+def test_site_home_outranks_unrelated_sections_and_generic_title_words(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("The Museum Store", "https://store.museum.example/"),
+        ("Museum News", "https://museum.example/news"),
+        ("Museum", "https://museum.example/"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(load_settings(), "Museum", "Open the Museum exhibitions", lambda: False)
+        == links[2][1]
+    )
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["", "http://localhost.evil.example", "https://127.0.0.1@evil.example"]
+)
+def test_fallback_can_be_disabled_and_rejects_unknown_endpoints(monkeypatch, endpoint):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setenv("JARVIS_MWMBL_URL", endpoint)
+    monkeypatch.setattr(
+        discovery, "download_search_html", lambda *_: pytest.fail("unexpected egress")
+    )
+    assert discovery.mwmbl_links("Museum") == []
+
+
+def test_page_terms_cannot_promote_a_lookalike_subdomain(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Museum tickets", "https://museum.offers.example/tickets"),
+        ("Museum", "https://museum.example/"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(load_settings(), "Museum", "Visit Museum tickets", lambda: False)
+        == links[1][1]
+    )
+
+
+def test_primary_failure_and_empty_brave_recover_from_local_index(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    def unavailable(query):
+        raise TimeoutError
+
+    def local(url, timeout):
+        assert url == "http://127.0.0.1:8000/search/?s=Library"
+        return 200, b'[{"url":"https://library.example/","title":[{"value":"Library"}]}]'
+
+    monkeypatch.setenv("JARVIS_MWMBL_URL", "http://127.0.0.1:8000/")
+    monkeypatch.setattr(discovery, "search_links", unavailable)
+    monkeypatch.setattr(discovery, "_brave_search", lambda *_: [])
+    monkeypatch.setattr(discovery, "download_search_html", local)
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    cfg = replace(load_settings(), brave_search_api_key="dummy")
+    assert (
+        discovery.find_site(cfg, "Library", "Visit Library", lambda: False)
+        == "https://library.example/"
+    )
+
+
+def test_challenge_markup_and_invalid_index_cannot_supply_a_destination(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    monkeypatch.setattr(
+        discovery, "search_links", lambda *_: ([("Shop", "https://shop.example/")], True)
+    )
+    monkeypatch.setattr(discovery, "download_search_html", lambda *_: (200, b"<html>"))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: pytest.fail("no verified choices"))
+    assert discovery.find_site(load_settings(), "Shop", "Visit Shop", lambda: False) is None

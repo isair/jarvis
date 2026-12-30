@@ -231,3 +231,20 @@ def test_named_heading_can_open_listing_on_large_page():
             assert link in controls(tree, []).values()
             assert session.act(tree, link, "", None)[0] == "continue"
             assert page.url.endswith("#detail")
+
+
+def test_snapshot_waits_for_the_document_after_navigation():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.evaluate("""() => {
+            document.open()
+            document.write('<nav>Menu</nav>')
+            setTimeout(() => {
+                document.write('<main>Exhibitions</main>')
+                document.close()
+            }, 350)
+        }""")
+        with browser_session(page, approve=lambda *_: False) as session:
+            assert "Exhibitions" in session.snapshot()

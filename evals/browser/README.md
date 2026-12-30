@@ -242,7 +242,9 @@ python -m evals.browser.routing ordinary.jsonl --port 11434
 The first two runs contact real websites. Each of five spoken-style requests
 names a site without supplying a URL. The desktop chat engine gets a fresh
 conversation and a temporary profile for every trial. The live run uses
-DuckDuckGo Lite. Identical queries share the same results or challenge
+DuckDuckGo Lite with keyless Mwmbl fallback. The trial records the primary
+challenge and fallback results separately. Identical queries share each
+provider response
 within one run, so seed repetitions are not independent search samples.
 The directory control replaces search with the same five landing pages
 for every question. Selection and subsequent browsing use the application
@@ -250,7 +252,8 @@ path in both runs. The routing command checks ordinary requests locally
 without invoking search or opening Chromium.
 
 The headless harness restricts document requests to query-free GETs on
-the intended host, permits stylesheet GETs and denies all confirmations.
+the intended host and its bare domain when the host starts with `www.`
+(to follow canonical redirects), permits stylesheet GETs and denies all confirmations.
 The expected address is used for scoring and network confinement only.
 A wrong host can therefore surface as a launch failure. Check the selected
 URL as well as the opened page. A strict pass requires the final destination,
@@ -266,14 +269,17 @@ a visible profile persistence and takeover check on local fixtures.
 |---|---:|---:|
 | Ordinary requests left alone | 8/8 | 8/8 |
 | Browser requests routed to search | 15/15 | 15/15 |
-| Expected host opened through live discovery | 6/15 | 6/15 |
-| Live tasks completed | 3/15 | 6/15 |
-| Fixed-directory tasks completed | 9/15 | 9/15 |
+| Expected host opened through live discovery | 15/15 | 15/15 |
+| Live trials using Mwmbl | 6/15 | 6/15 |
+| Live tasks completed | 12/15 | 15/15 |
+| Fixed-directory tasks completed | 12/15 | 15/15 |
 
-Search challenges affected Scrape This Site and IANA for both models.
-E2B selected the Python documentation subdomain outside the allowed host.
-E4B declined to select a Python page. E2B requested approval for the book
-link. Both models completed the Quotes to Scrape navigation in all trials.
+DuckDuckGo challenged three distinct queries covering Scrape This Site
+and IANA. Mwmbl supplied the expected sites for both models. E2B requested
+approval for the book link on all three seeds. Its three Scrape This Site
+answers contained the required facts in Spanish despite English requests.
+The score checks facts and navigation only, so those count as passes.
+
 The directory control measures selection and browser behaviour given known
 landing pages. It does not establish that search can find those pages.
 

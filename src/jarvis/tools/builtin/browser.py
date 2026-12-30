@@ -120,6 +120,7 @@ class BrowserSession:
         if self.interrupted():
             raise InterruptedError
         self.screen_url = self.page.url
+        self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)
         self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
         if self.page.locator("input[type=password]:visible").count():
             raise SignInRequired
