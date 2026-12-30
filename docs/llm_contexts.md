@@ -821,7 +821,7 @@ run before search, on the same redacted input. No result or page data
 enters a query.
 For an ordinary decision without a query on a request of at least
 sixteen words, a second local check can identify a factual lookup
-attributed to a public source. This check excludes requests containing
+attributed to a public source, including counts, statistics and catalogue details. This check excludes requests containing
 address syntax or long digit strings. An invalid four-to-six-word
 proposal without secret or address syntax can also trigger the check.
 CHAT receives the redacted request alone and returns a lookup or skip
@@ -852,7 +852,8 @@ The site selection decision sees the redacted request and numbered titles and
 addresses from up to five HTTPS results. For identical titles on the same
 host the first eligible result in provider order represents the group
 before path ranking. Whole hostname labels and compact
-site names take priority. Extra hostname levels absent from the query
+site names take priority. When all host labels before the suffix occur
+in the query, distinct matching labels count together in either order. Extra hostname levels absent from the query
 count against a site before title and path matches. Host depth, specific
 page terms and a homepage preference break ties. Among tied results on
 one host, a title with exactly the query words takes priority over
@@ -904,12 +905,16 @@ heading when present, then the original request. The action enum remains
 in the schema without repeating its labels in the context. All selections
 resolve to the original menu before approval and execution.
 
-Desktop snapshots share an eight-second deadline between document parsing
+Desktop snapshots share a fifteen-second deadline between document parsing
 and stylesheet readiness. For imports and sheets whose rules are inaccessible,
 the browser waits for document completion. Other sessions allow three
 seconds for parsing. A timeout stops the attempt without retrying any action.
 The full approval checks still apply. An oversized snapshot
 can use a unique main landmark and omit link destinations and indentation.
+On desktop, up to 48 short links from outside the landmark can accompany
+it. When the landmark fits the budget, those labels must share a term of
+at least four characters with the goal. Controls must be unique across
+the full snapshot.
 On an oversized catalogue the browser can focus on one unambiguous linked
 heading named in the goal. Otherwise a large page can supply a scrubbed
 excerpt of headings, prose, table content and unique enabled links.
@@ -958,6 +963,37 @@ computes the interval in calendar days. CHAT receives the request and
 the labelled dates and interval. A numeric check rejects swapped dates
 and unexpected numbers before coverage review. Both calls use the action
 selector settings and share the same step limit.
+
+On a multi-part desktop reading plan without digits in the request, CHAT
+can identify two subjects, their category, topic and comparison unit from
+the request alone. Names and unit must occur in the request. If no pair
+qualifies, CHAT can copy a place name from the same request. For up to
+three initial link steps a unique place link or a structured choice of
+fact sheet or common questions index can guide navigation. The latter
+receives the place name and eligible untrusted labels only. A place
+already in the page title suppresses prefix matching. After each of the
+first three place navigations the browser allows 750 ms for menus to
+populate before observation. Approval still requires a fresh identical
+snapshot and the same live target.
+
+For a pair, CHAT can choose an initial parent section using the subject
+names, category and short labels. Shared link prefixes can identify
+sibling entries. Revisiting the index requires its exact link label and
+visited URL. A dated catalogue record requires the title in a visible row,
+one matching numeric field and a unique requested date field. A shared
+heading suffix can identify a related catalogue link. For measurements,
+CHAT selects from integers in visible sentences matching the unit using
+the goal, topic and subject. A single repeated candidate instead needs
+confirmation that a supporting sentence gives the requested quantity.
+The first record's rows or measurement sentence accompany the final
+coverage check. For measurements CHAT receives the labelled values,
+goal, unit and local absolute difference. For dated records the loop
+copies both titles, numbers and ISO dates directly. CHAT receives only
+the requested unit and must confirm it means calendar days. The loop
+formats the computed interval with that unit. The answer must retain
+the numeric associations, difference and unit. These structured calls use
+the action selector settings. Navigation shares the nine-step limit and
+the normal read-only link, approval and fresh snapshot checks.
 
 For two named entries under a requested parent, a structured CHAT call
 receives the two labels and goal to identify a requested comparison unit.
@@ -1057,7 +1093,7 @@ follow-up counts towards the nine-step limit. At most two such proposals
 can lead to navigation. Each carries up to 900 characters of untrusted
 page excerpts into subsequent observations and coverage checks. Rejected
 drafts are discarded. An unresolved incomplete verdict stops the task.
-A link click waits up to ten seconds for navigation without retrying.
+A link click waits up to twenty seconds for navigation without retrying.
 
 This ordering grants no authority. For each proposed desktop action,
 `routine_action` in `reply/browser.py` uses an independent structured CHAT

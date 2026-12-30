@@ -667,3 +667,56 @@ def test_research_drops_markup_and_irrelevant_quotes_instead_of_marking_facts_fo
         None, None, "- paragraph: Read the installation guide online\n- text: Membership is open"
     )
     assert progress.missing() == ["statute languages", "similar organisations"]
+
+
+def test_matching_catalogue_records_require_visible_title_and_requested_field():
+    from jarvis.reply.browser import _dated_record
+
+    page = """- heading "East Wind by A. Writer" [level=1]
+- row "Title East Wind":
+- row "Entry-No. 41":
+- row "Release Date Feb 29, 2024":
+- row "Last Update Mar 14, 2024":"""
+    goal = "Compare the entry numbers and release dates of East Wind and West Wind"
+    assert _dated_record(page, goal, "East Wind") == ("41", "2024-02-29")
+    assert not _dated_record(page, goal, "West Wind")
+    assert not _dated_record(page + '\n- row "Release Date Mar 1, 2024":', goal, "East Wind")
+    assert not _dated_record(page.replace("Release", "Revision"), goal, "East Wind")
+
+
+def test_paired_navigation_rejects_ambiguous_titles_and_unsupported_dates():
+    from jarvis.reply.browser import _records_match, _title_link
+
+    assert _title_link("Blue", ["Blueberry", "Blue by Smith"]) == "Blue by Smith"
+    assert not _title_link("Blue", ["Blue by Smith", "Blue by Ford"])
+    rows = {"Blue": ("17", "2024-02-29"), "Grey": ("22", "2024-03-02")}
+    answer = "Blue (17) appeared 2024-02-29 and Grey (22) appeared 2024-03-02, 2 days apart."
+    assert _records_match(answer, rows, 2)
+    assert not _records_match(answer.replace("Blue", "Grey"), rows, 2)
+    assert not _records_match(answer.replace("02-29", "03-02"), rows, 2)
+    assert not _records_match(answer.replace("2 days", "3 days"), rows, 2)
+
+
+def test_place_directory_uses_only_a_unique_unvisited_link(monkeypatch):
+    from jarvis.reply import browser
+    from jarvis.tools.builtin.browser import BrowserSession, controls
+
+    session = BrowserSession(None, None, None, 11)
+    menu = controls('- link "Riverton Reserve"\n- button "Riverton"\n- link "Maps"', [])
+    research = browser._Research()
+    research.place = "Riverton"
+    monkeypatch.setattr(browser, "_decide", lambda *args: {"section": "Riverton Reserve"})
+    assert research.place_step(None, session, menu, [], "Directory") == (next(iter(menu)), "")
+    session.excluded_links.add("Riverton Reserve")
+    assert not research.place_step(None, session, menu, [], "Directory")
+
+
+def test_date_intervals_use_only_the_calculated_days_and_verified_unit(monkeypatch):
+    from jarvis.reply import browser
+
+    def decide(cfg, session, prompt, data, fields):
+        return {"choice": "yes" if data["unit"] == "jours" else "no", "answer": "115"}
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    assert browser._day_interval(None, None, 3, "jours") == "3 jours"
+    assert not browser._day_interval(None, None, 3, "weeks")

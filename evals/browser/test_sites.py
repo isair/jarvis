@@ -866,3 +866,149 @@ def test_long_news_page_retains_short_reference_links():
             tree = session.snapshot()
             assert len(tree) <= 6000
             assert any(c.name == "Lifecycle" for c in controls(tree, []).values())
+
+
+def test_slow_desktop_document_still_needs_complete_styles_and_a_fresh_snapshot():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.evaluate("""() => {
+            document.open()
+            document.write('<div>Parsing...</div>')
+            setTimeout(() => {document.write('<main>Ready</main>'); document.close()}, 8400)
+        }""")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            assert "Ready" in session.snapshot()
+
+
+def test_large_main_retains_distinct_navigation_outside_main_without_duplicate_labels():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "<main>"
+            + "<p>irrelevant story</p>" * 500
+            + '<a href="/x">News</a></main><footer><a href="/science">Solar system</a><a href="/y">News</a></footer>'
+        )
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "Compare two planets"
+            menu = controls(session.snapshot(), [])
+            assert [c.name for c in menu.values()] == ["Solar system"]
+
+
+@pytest.mark.parametrize("case", ["supported", "changed destination", "denied", "unsupported"])
+def test_paired_reading_cannot_return_by_an_unverified_link(monkeypatch, case):
+    from urllib.parse import urlsplit
+
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        back = "/unrelated" if case == "changed destination" else "/routes"
+        pages = {
+            "/": '<a href="/routes">Routes</a>'
+            + "".join(f'<a href="/info{i}">Area {i}</a>' for i in range(5)),
+            "/routes": '<a href="/east">View East</a><a href="/west">View West</a>',
+            "/east": f'<h1>East</h1><p>East takes 15 hours. Duration is 15 hours.</p><a href="{back}">Routes</a>',
+            "/west": "<h1>West</h1><p>West takes 18 hours.</p>",
+        }
+        page.route(
+            "**/*",
+            lambda r: r.fulfill(
+                content_type="text/html", body=pages.get(urlsplit(r.request.url).path, "Unexpected")
+            ),
+        )
+        page.goto("https://travel.invalid/")
+
+        def decision(cfg, session, prompt, data, fields):
+            if "facts" in fields:
+                return {"facts": ["East", "West"], "sections": ["Routes"]}
+            if "first" in fields:
+                return {
+                    "first": "East",
+                    "second": "West",
+                    "category": "Routes",
+                    "topic": "duration",
+                    "unit": "hours",
+                }
+            if "result" in fields:
+                return {"result": "no" if case == "unsupported" else "yes"}
+            if "value" in fields:
+                return {"value": "18"}
+            if "coverage" in fields:
+                return {
+                    "coverage": "complete"
+                    if "15 hours" in str(data.get("earlierPages"))
+                    else "incomplete"
+                }
+            return {
+                "answer": "East takes 15 hours and West takes 18 hours, a difference of 3 hours."
+            }
+
+        monkeypatch.setattr(actor, "_decide", decision)
+        with browser_session(
+            page, approve=lambda *_: case != "denied" or not page.url.endswith("/east")
+        ) as session:
+            session.desktop = session.claimed = True
+            result = actor.run_browser_steps(
+                None,
+                "At this travel site compare East and West and give both durations and the difference in hours.",
+                None,
+            )
+            assert result.success == (case == "supported")
+            assert page.url.endswith("/west" if case == "supported" else "/east")
+
+
+def test_place_navigation_uses_the_current_place_page_and_waits_for_late_menu(monkeypatch):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+
+        def load(route):
+            if route.request.url.endswith("/"):
+                content = (
+                    '<title>Riverton</title><a href="/pledge">Riverton Pledge</a><a href="/index">Index</a>'
+                    + "".join(f'<a href="/map{i}">Area {i}</a>' for i in range(5))
+                )
+            elif route.request.url.endswith("/index"):
+                content = """<p>Contents</p><script>setTimeout(()=>{document.body.insertAdjacentHTML('beforeend','<a href="/facts">Facts</a>')},180)</script>"""
+            else:
+                content = "<p>Riverton has 12 lakes and 5 rivers.</p>"
+            route.fulfill(content_type="text/html", body=content)
+
+        page.route("**/*", load)
+        page.goto("https://district.invalid/")
+
+        def decide(cfg, session, prompt, data, fields):
+            if "facts" in fields:
+                return {"facts": ["lakes", "rivers"], "sections": ["Facts"]}
+            if "first" in fields:
+                return dict.fromkeys(fields, "")
+            if "place" in fields:
+                return {"place": "Riverton"}
+            if "section" in fields:
+                return {"section": "Facts" if "Facts" in data["links"] else "Index"}
+            return {
+                "choice": "done",
+                "text": "12 lakes and 5 rivers",
+                "answer": "12 lakes and 5 rivers",
+            }
+
+        monkeypatch.setattr(actor, "_decide", decide)
+        with browser_session(page, approve=lambda *_: True) as session:
+            session.desktop = session.claimed = True
+            actor.run_browser_steps(
+                None,
+                "For a geography class can you check the district site for the numbers of lakes and rivers in Riverton?",
+                None,
+            )
+            assert page.url == "https://district.invalid/facts"

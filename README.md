@@ -165,9 +165,9 @@ chat, for example “Go to Quotes to Scrape and tell me who wrote the first
 quote on the second page.” Jarvis can look up the site and open it in
 Chromium. You can also ask what a particular site says or give a public HTTPS
 link directly. Jarvis can follow additional links on the same site to check
-missing details or compare counts across two catalogue entries. On long
-pages it may read only an excerpt and miss facts. It can struggle to find
-and combine details across unfamiliar sites, even when you name the source.
+missing details or compare two entries, such as the release dates of two
+books on Project Gutenberg. It can miss facts on long pages or inside
+collapsed sections and may struggle to combine details across unfamiliar sites.
 
 Site discovery sends a short query to DuckDuckGo. It can include a site
 name and a product model from your request. If search fails or yields

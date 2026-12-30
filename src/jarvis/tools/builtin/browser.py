@@ -313,7 +313,7 @@ class BrowserSession:
                     }
                     return true
                 }""",
-                timeout=8000,
+                timeout=15000,
             )
         else:
             self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)
@@ -357,7 +357,32 @@ class BrowserSession:
             main = scope.get_by_role("main")
             if self.focus is None and main.count() == 1:
                 scope = main
-                tree = main.aria_snapshot(timeout=3000)
+                content = main.aria_snapshot(timeout=3000)
+                if self.desktop and self.goal:
+                    # Preserve short navigation labels only if unique across the whole page.
+                    unique = set(controls(tree, []).values())
+                    inside = set(map(_control, content.splitlines()))
+                    terms = set(re.findall(r"\w{4,}", self.goal.casefold()))
+                    extra = [
+                        line.strip()
+                        for line in tree.splitlines()
+                        if (item := _control(line))
+                        and item.role == "link"
+                        and item in unique
+                        and item not in inside
+                        and len(item.name) <= 36
+                        and (
+                            len(content) > 6000
+                            or terms.intersection(re.findall(r"\w+", item.name.casefold()))
+                        )
+                    ][:48]
+                    lines = [
+                        line
+                        for line in content.splitlines()
+                        if not (item := _control(line)) or item in unique
+                    ]
+                    content = "\n".join(lines + extra)
+                tree = content
             if len(tree) > 6000:
                 if self.desktop:
                     # Retain section menus and cards even when their labels use synonyms.
@@ -467,7 +492,7 @@ class BrowserSession:
                 return "denied", None
             target.fill(value, timeout=2500)
         else:
-            target.click(timeout=10000 if control.role == "link" else 2500)
+            target.click(timeout=20000 if control.role == "link" else 2500)
         return self.outcome(self.page)
 
 

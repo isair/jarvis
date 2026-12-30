@@ -68,11 +68,11 @@ def _public_source(cfg, request, proposed=None):
     """Recover only a short contiguous source name from the original request."""
     decision = _decision(
         cfg,
-        "Does the user attribute a factual lookup to a specific organisation or website? "
-        "Return lookup and copy only the source organisation name. If the user excludes browsing "
-        "or wants writing, a local task or a general explanation return skip.",
+        "Is the question asking for facts FROM a named public organisation or publication, "
+        "including a count, statistic or catalogue detail? If so return lookup and copy only "
+        "the name of the source. Use skip for writing tasks, general questions, or any request not to browse.",
         {"request": request},
-        {"intent": {"type": "string", "enum": ["skip", "lookup"]}, "source": {"type": "string"}},
+        {"intent": {"type": "string", "enum": ["lookup", "skip"]}, "source": {"type": "string"}},
     )
     if decision.get("intent") != "lookup":
         return ""
@@ -339,6 +339,8 @@ def _shortlist(links, query, text):
         parsed = urlsplit(url)
         labels = parsed.hostname.casefold().removeprefix("www.").split(".")[:-1]
         domain = max((phrases.get(label, 0) for label in labels), default=0)
+        if labels and set(labels) <= words:
+            domain = max(domain, len(set(labels)))
         # Penalise extra host levels unless the request names that section.
         depth = sum(label not in phrases for label in labels)
         page = set(tokens(title)) | set(tokens(parsed.path))

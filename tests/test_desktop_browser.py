@@ -813,3 +813,24 @@ def test_explicit_skip_cannot_be_turned_into_a_lookup(monkeypatch):
         )
         is None
     )
+
+
+def test_source_name_can_identify_a_specific_subdomain_over_an_article(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Atlas Research", "https://www.atlas.example/articles/atlas-research/"),
+        ("Atlas Research", "https://research.atlas.example/"),
+        ("Atlas Research", "https://research.atlas.unrelated.example/"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(
+            load_settings(),
+            "Atlas Research",
+            "According to Atlas Research, how big is the Sun?",
+            lambda: False,
+        )
+        == links[1][1]
+    )
