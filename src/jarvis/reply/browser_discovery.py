@@ -52,13 +52,19 @@ def safe_query(request, query):
 
 def site_request(cfg, text):
     request = redact(text)
+    # In a sequence the starting page and the eventual destination can differ.
+    scope = (
+        "Include the named starting page."
+        if re.search(r"[,;.!?，。！？；]\s+\S", request)
+        else "Include a named section."
+    )
     result = _decision(
         cfg,
         "Route the current request. Use browser for visiting or interacting with a website or "
         "reading a specific website, catalogue or product listing. Use ordinary for general questions, "
         "definitions, writing, local tasks, web research without a specific page, and talking about websites. "
         "For browser, copy just the website NAME or organisation as the query, usually 1 to 4 words. "
-        "Use the shortest exact phrase from the request. Include a named section. "
+        f"Use the shortest exact phrase from the request. {scope} "
         "Omit products, instructions and private details. "
         "Never invent an address. For ordinary return an empty query.",
         {"request": request},
@@ -156,6 +162,7 @@ def find_site(cfg, query, text, stopped):
 
 def _shortlist(links, query, text):
     eligible = []
+    seen = set()
     for title, url in links:
         try:
             parsed = urlsplit(url)
@@ -169,7 +176,12 @@ def _shortlist(links, query, text):
                 and len(url) <= 240
                 and scrub_secrets(url) == url
             ):
-                eligible.append((title, url))
+                # Apply the provider tie-break before incidental path words
+                # can displace the first identically titled result on a host.
+                key = (title, parsed.netloc)
+                if key not in seen:
+                    seen.add(key)
+                    eligible.append((title, url))
         except ValueError:
             continue
 

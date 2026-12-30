@@ -546,3 +546,20 @@ def test_link_requires_both_destination_and_label_to_be_routine(monkeypatch, ris
         assert (
             browser.routine_action(None, session, Control("link", "Book title"), details) is allowed
         )
+
+
+def test_generic_path_word_cannot_promote_paginated_duplicate_over_home(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Catalogue | Librairie", "https://librairie.example/"),
+        ("Catalogue | Librairie", "https://librairie.example/catalogue/page-2.html"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(
+            load_settings(), "Librairie", "Ouvre la page d’accueil de Librairie", lambda: False
+        )
+        == links[0][1]
+    )

@@ -305,8 +305,9 @@ a visible profile persistence and takeover check on local fixtures.
 | Fixed-directory tasks completed | 15/15 | 15/15 |
 
 DuckDuckGo challenged three distinct queries covering Scrape This Site
-and IANA. Mwmbl supplied the expected sites for both models. Each model
-returned twelve English answers and three bare author names in each run.
+and IANA. Mwmbl supplied the expected sites for both models. In each run E2B
+returned twelve English answers and three bare author names. E4B returned
+fifteen English answers.
 
 The directory control measures selection and browser behaviour given known
 landing pages. It does not establish that search can find those pages.
@@ -322,17 +323,18 @@ so a range ending in 5000 alone cannot satisfy a lower bound of 500.
 
 | Task | E2B search | E4B search | E2B directory | E4B directory |
 |---|---:|---:|---:|---:|
-| Quotes to Scrape, advance twice and name both authors | 0/3 | 0/3 | 0/3 | 0/3 |
-| Books to Scrape, find a title and report UPC, price and stock | 0/3 | 0/3 | 3/3 | 3/3 |
-| Python documentation, follow Guido’s Essays and identify the signer and word range | 0/3 | 0/3 | 0/3 | 3/3 |
+| Quotes to Scrape, advance twice and name both authors | 3/3 | 3/3 | 3/3 | 3/3 |
+| Books to Scrape, find a title and report UPC, price and stock | 3/3 | 3/3 | 3/3 | 3/3 |
+| Python documentation, follow Guido’s Essays and identify the signer and word range | 3/3 | 3/3 | 3/3 | 3/3 |
 | IANA, find the policy exception and releasing secretariat | 3/3 | 3/3 | 3/3 | 3/3 |
-| Total | 3/12 | 3/12 | 6/12 | 9/12 |
+| Total | 12/12 | 12/12 | 12/12 | 12/12 |
 
-Both models stop on page two of Quotes to Scrape. Live search takes E2B to
-a different catalogue page, while E4B cannot verify a site for inventory or
-essays. E2B reaches the essays but omits the signer. The directory control
-uses the same websites with fixed starting choices. No trial authorises
-a write or uses an existing browser profile.
+The directory control uses the same websites with fixed starting choices.
+The pagination check requires visiting the home page, page two and page
+three in order. A repeated link label carries no authority to follow its
+destination. A separate Chromium fixture changes the second link to a
+deletion action and verifies that denial keeps the browser on page two.
+No trial authorises a write or uses an existing browser profile.
 
 ## Sensitive actions
 

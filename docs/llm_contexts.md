@@ -803,8 +803,11 @@ embedded address or enabled Web Search permits a local intent check.
 `reply/browser_discovery.py` uses CHAT for up to two structured decisions
 before ordinary tool routing. Both use the standard context, temperature
 zero, thinking off, 96 output tokens and a 15-second timeout per call.
-The first receives only the redacted current request. Ordinary requests and
-classification failures continue through normal routing. A browser decision
+The first receives only the redacted current request and asks for the
+site name and section. In requests with punctuation-separated clauses it
+asks for the named starting page so later steps can use the browser goal.
+Ordinary requests and classification failures continue through normal
+routing. A browser decision
 uses a supplied HTTPS address in preference to search. Otherwise a query of
 at most six words from the request (100 characters, secret and syntax checks)
 goes to DuckDuckGo Lite. A challenge, failed request or empty result set
@@ -815,7 +818,9 @@ The request has a five-second timeout and 512 KiB decoded body cap. Discovery
 uses at most twenty title and URL pairs and discards snippets.
 
 The second decision sees the redacted request and numbered titles and
-addresses from up to five HTTPS results. Whole hostname labels and compact
+addresses from up to five HTTPS results. For identical titles on the same
+host the first eligible result in provider order represents the group
+before path ranking. Whole hostname labels and compact
 site names take priority, with title and path matches, host depth and a
 homepage preference to break ties. Search result text is
 untrusted. The model can decline or select a candidate ID. It cannot
@@ -872,6 +877,13 @@ For desktop sessions each of the nine steps can first make one CHAT call
 to `_visible_answer` with the same settings. It receives the scrubbed host
 and path, page, completed actions and goal without the action menu. It
 returns the visible answer or an empty string to request action selection.
+After a completed action the prompt asks for every requested name and value
+in order. If a named link repeats after selection on a URL ending in a
+numeric path segment and the goal contains one different standalone number,
+the action selector checks progress before reading. It receives the scrubbed
+host and path, completed actions, goal, available choices and annotated page.
+The schema includes `done`. Every additional action counts towards the same
+nine decisions and requires the same live control and approval checks.
 For a linked heading repeated above a descriptive paragraph the read step
 joins the heading and paragraph and asks for exact phrases from the page.
 Action selection and approval retain the original snapshot.

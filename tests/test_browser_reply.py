@@ -327,3 +327,18 @@ def test_desktop_identifier_answer_uses_the_visible_value_not_the_button(monkeyp
         monkeypatch.setattr(session, "act", lambda *_: ("continue", None))
         result = browser.run_browser_steps(None, "View reference", None)
         assert result.reply_text == "Reference: AB-123"
+
+
+def test_repeated_link_is_reconsidered_only_for_outstanding_numbered_navigation():
+    from jarvis.reply.browser import _numbered_navigation
+
+    links = controls('- link "Suivant"\n- link "Accueil"', [])
+    previous = [{"selected": "Suivant"}]
+    goal = "Clique sur Suivant jusqu’à la page 3."
+    assert _numbered_navigation(goal, links, previous, "/liste/2/")
+    assert not _numbered_navigation(goal, links, previous, "/liste/3/")
+    assert not _numbered_navigation(goal, links, previous, "/liste/")
+    assert not _numbered_navigation(goal, links, [], "/liste/2/")
+    assert not _numbered_navigation("Read item 3", links, previous, "/liste/2/")
+    buttons = controls('- button "Suivant"', [])
+    assert not _numbered_navigation(goal, buttons, previous, "/liste/2/")

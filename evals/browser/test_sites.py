@@ -281,3 +281,32 @@ def test_notice_checks_both_times_with_or_without_spacing():
     assert matches_answer("8am to 6pm", "Open from 8 am to 6 pm.")
     assert not matches_answer("8am to 6pm", "Open from 8 am to 4 pm.")
     assert not matches_answer("8am to 6pm", "Open from 8 pm to 6 am.")
+
+
+def test_repeated_navigation_checks_each_destination_before_clicking(monkeypatch):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        second = "https://portal.invalid/list/2/"
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body='<a href="/delete">Next</a>'
+                if route.request.url == second
+                else '<a href="/list/2/">Next</a>',
+            ),
+        )
+        page.goto("https://portal.invalid/list/")
+        monkeypatch.setattr(actor, "_decide", lambda *_: {"choice": "click e1 Next", "text": ""})
+        with browser_session(
+            page, approve=lambda control, value, details: details["destination"] == second
+        ) as session:
+            session.claimed = session.desktop = True
+            result = actor.run_browser_steps(None, "Use Next to reach page 3", None)
+            assert not result.success
+            assert page.url == second
+            assert session.trace[-1]["status"] == "denied"
