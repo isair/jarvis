@@ -800,14 +800,19 @@ A leading public HTTPS address opens directly. The browser goal and written
 language selection consume the remaining instruction. Otherwise a single
 embedded address or enabled Web Search permits a local intent check.
 
-`reply/browser_discovery.py` uses CHAT for up to two structured decisions
-before ordinary tool routing. Both use the standard context, temperature
+`reply/browser_discovery.py` uses CHAT for up to three structured decisions
+before ordinary tool routing. These use the standard context, temperature
 zero, thinking off, 96 output tokens and a 15-second timeout per call.
 The first receives only the redacted current request and asks for the
 site name and section. Questions attributing facts to a specific
 organisation, archive or publication can request the browser without
 explicit navigation instructions. In requests with punctuation-separated clauses it
 asks for the named starting page so later steps can use the browser goal.
+If the query mixes words from the opening clause and later clauses, a
+local check repeats the routing decision with the same redacted request
+and only the starting-page instructions. Its query can replace the first
+one only if it passes the same checks against both the opening clause and
+the initial query. This check never sends another search to a provider.
 Ordinary requests and classification failures continue through normal
 routing. A browser decision
 uses a supplied HTTPS address in preference to search. Otherwise a query of
@@ -819,7 +824,7 @@ can be replaced with a loopback server or disabled via `JARVIS_MWMBL_URL`.
 The request has a five-second timeout and 512 KiB decoded body cap. Discovery
 uses at most twenty title and URL pairs and discards snippets.
 
-The second decision sees the redacted request and numbered titles and
+The site selection decision sees the redacted request and numbered titles and
 addresses from up to five HTTPS results. For identical titles on the same
 host the first eligible result in provider order represents the group
 before path ranking. Whole hostname labels and compact
@@ -901,6 +906,26 @@ For a linked heading repeated above a descriptive paragraph the read step
 joins the heading and paragraph and asks for exact phrases from the page.
 Action selection and approval retain the original snapshot.
 When the goal names an unused control the step goes directly to selection.
+
+Before accepting a desktop answer from either reading or action selection,
+`_review_answer` checks coverage when unused links remain or an earlier
+evidence check led to navigation. Isolated identifiers and sessions that
+have used a non-link control are excluded. One structured CHAT call sees
+the draft, original goal and scrubbed page. After navigation, when reading
+a linked heading with its description or when a draft contains multiple
+visible link names, it also sees completed choices and
+the scrubbed host and path so terse answers can be judged in context.
+
+An incomplete verdict can trigger a second CHAT call with only the goal
+and unused link labels. Both calls use the same settings as action
+selection. The model can decline. An exact label can propose a same-host
+HTTPS link, excluding downloads, credentials and the current URL. Each
+follow-up counts towards the nine-step limit. At most two such proposals
+can lead to navigation. Each carries up to 900 characters of untrusted
+page excerpts into subsequent observations and coverage checks. Rejected
+drafts are discarded. An unresolved incomplete verdict stops the task.
+A link click waits up to ten seconds for navigation without retrying.
+
 This ordering grants no authority. For each proposed desktop action,
 `routine_action` in `reply/browser.py` uses an independent structured CHAT
 decision with the same model, limits, temperature and optional seed. The

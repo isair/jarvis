@@ -383,3 +383,101 @@ def test_long_page_only_offers_unique_links_and_respects_denial():
             assert not page.url.endswith("#delete")
             assert session.act(tree, read, "", None)[0] == "continue"
             assert page.url.endswith("#read")
+
+
+@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize("early_answer", [True, False])
+def test_incomplete_browser_answer_checks_a_link_through_approval(
+    monkeypatch, approved, early_answer
+):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda r: r.fulfill(
+                content_type="text/html",
+                body="<p>Room 7 closes at 6pm</p>"
+                if r.request.url.endswith("/hours")
+                else '<p>Room 7</p><a href="/hours">Visitor guide</a>',
+            ),
+        )
+        page.goto("https://museum.invalid/")
+
+        def decide(cfg, session, prompt, data, properties):
+            if "coverage" in properties:
+                return {"coverage": "complete" if "6pm" in data["draft"] else "incomplete"}
+            if "link" in properties:
+                return {"link": "Visitor guide"}
+            if "answer" in properties:
+                if page.url.endswith("/hours"):
+                    return {"answer": "Room 7 closes at 6pm"}
+                return {"answer": "Room 7" if early_answer else ""}
+            return {"choice": "done", "text": "Room 7"}
+
+        monkeypatch.setattr(actor, "_decide", decide)
+        with browser_session(page, approve=lambda *_: approved) as session:
+            session.claimed = session.desktop = True
+            result = actor.run_browser_steps(None, "Which room and what closing time?", None)
+            assert result.success == approved
+            assert page.url.endswith("/hours") == approved
+            if approved:
+                assert result.reply_text == "Room 7 closes at 6pm"
+
+
+def test_slow_link_navigation_waits_for_the_reviewed_click():
+    import time
+
+    from jarvis.tools.builtin.browser import Control
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+
+        def respond(route):
+            if route.request.url.endswith("/guide"):
+                time.sleep(2.8)
+                body = "<p>Visitor information</p>"
+            else:
+                body = '<a href="/guide">Guide</a>'
+            route.fulfill(content_type="text/html", body=body)
+
+        page.route("**/*", respond)
+        page.goto("https://museum.invalid/")
+        with browser_session(page, approve=lambda *_: True) as session:
+            assert (
+                session.act(session.snapshot(), Control("link", "Guide"), "", None)[0] == "continue"
+            )
+            assert "Visitor information" in session.snapshot()
+
+
+def test_evidence_follow_up_cannot_expand_authority():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body="""
+                <a href="https://external.invalid/">External</a>
+                <a href="http://museum.invalid/">Insecure</a>
+                <a href="/file" download>File</a>
+                <a href="/">Same</a>
+                <button>Submit</button>
+                """,
+            ),
+        )
+        page.goto("https://museum.invalid/")
+        with browser_session(page, approve=lambda *_: pytest.fail("unavailable action")) as session:
+            tree = session.snapshot()
+            menu = controls(tree, [])
+            assert len(menu) == 5
+            for control in menu.values():
+                assert session.act(tree, control, "", None, reading=True)[0] == "denied"
+            assert page.url == "https://museum.invalid/"

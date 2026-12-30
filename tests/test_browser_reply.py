@@ -324,7 +324,7 @@ def test_desktop_identifier_answer_uses_the_visible_value_not_the_button(monkeyp
         session.claimed = session.desktop = True
         screens = iter(['- button "View reference"', '- heading "AB-123" [level=1]'])
         monkeypatch.setattr(session, "snapshot", lambda: next(screens))
-        monkeypatch.setattr(session, "act", lambda *_: ("continue", None))
+        monkeypatch.setattr(session, "act", lambda *_, **kwargs: ("continue", None))
         result = browser.run_browser_steps(None, "View reference", None)
         assert result.reply_text == "Reference: AB-123"
 
@@ -342,3 +342,70 @@ def test_repeated_link_is_reconsidered_only_for_outstanding_numbered_navigation(
     assert not _numbered_navigation("Read item 3", links, previous, "/liste/2/")
     buttons = controls('- button "Suivant"', [])
     assert not _numbered_navigation(goal, buttons, previous, "/liste/2/")
+
+
+def test_follow_up_read_can_combine_facts_without_reusing_a_rejected_draft(monkeypatch):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Exhibitions"
+
+    def decide(cfg, session, prompt, data, properties):
+        if "coverage" in properties:
+            return {"coverage": "complete" if "6pm" in data["draft"] else "incomplete"}
+        if "link" in properties:
+            return {"link": "Details"}
+        if "answer" in properties:
+            if not session.trace:
+                return {"answer": "Room 7, maybe 2pm"}
+            prior = str(data["completedActions"])
+            if "Room 7" in prior and "2pm" not in prior:
+                return {"answer": "Room 7 closes at 6pm"}
+            return {"answer": "6pm"}
+        raise AssertionError("Unexpected action")
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: True) as session:
+        session.claimed = session.desktop = True
+        screens = iter(
+            [
+                '- heading "Museum" [level=1]\n- paragraph: Room 7\n- link "Details"',
+                "- paragraph: Closes at 6pm",
+            ]
+        )
+        monkeypatch.setattr(session, "snapshot", lambda: next(screens))
+        monkeypatch.setattr(session, "act", lambda *_, **kwargs: ("continue", None))
+        result = browser.run_browser_steps(None, "Which room and what closing time?", None)
+        assert result.reply_text == "Room 7 closes at 6pm"
+
+
+def test_repeated_incomplete_read_stops_without_delivering_unverified_text(monkeypatch):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Museum"
+
+    def decide(cfg, session, prompt, data, properties):
+        if "coverage" in properties:
+            return {"coverage": "incomplete"}
+        if "link" in properties:
+            return {"link": data["links"][0]}
+        return {"answer": "Unverified value"}
+
+    visited = []
+
+    def follow(screen, control, *args, **kwargs):
+        visited.append(control.name)
+        return "continue", None
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: True) as session:
+        session.claimed = session.desktop = True
+        screens = iter(['- link "Articles"', '- link "Exhibits"', '- link "Library"'])
+        monkeypatch.setattr(session, "snapshot", lambda: next(screens))
+        monkeypatch.setattr(session, "act", follow)
+        result = browser.run_browser_steps(None, "Which room and what closing time?", None)
+        assert not result.success and not result.reply_text
+        assert visited == ["Articles", "Exhibits"]

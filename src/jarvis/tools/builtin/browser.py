@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from ...debug import debug_log
 from ...utils.redact import scrub_secrets
@@ -79,7 +80,7 @@ def controls(snapshot, history):
     return menu
 
 
-def _reading_excerpt(tree, goal):
+def _reading_excerpt(tree, goal, *, limit=6000):
     """Rank visible text by rare goal words and preserve document order."""
     terms = set(re.findall(r"\w+", goal.casefold()))
     links = set(controls(tree, []).values())
@@ -102,7 +103,7 @@ def _reading_excerpt(tree, goal):
                 part = f"- text: …{part}…"
             ranked.append((-score, (index, offset), part))
 
-    remaining = 6000
+    remaining = limit
     selected = []
     for _, index, line in sorted(ranked):
         if len(line) + 1 <= remaining:
@@ -208,7 +209,7 @@ class BrowserSession:
             raise ValueError("Unsupported page size")
         return scrub_secrets(tree)
 
-    def act(self, snapshot, control, value, cancel_event):
+    def act(self, snapshot, control, value, cancel_event, *, reading=False):
         if (
             self.interrupted()
             or self.page.url != self.screen_url
@@ -224,6 +225,17 @@ class BrowserSession:
         # to a replacement element with the same accessible name.
         target = locator.element_handle(timeout=1500)
         details = action_details(target)
+        if reading:
+            destination = urlsplit(details["destination"])
+            if (
+                control.role != "link"
+                or details["download"]
+                or destination.scheme != "https"
+                or destination.netloc != urlsplit(url).netloc
+                or destination.username is not None
+                or details["destination"] == url
+            ):
+                return "denied", None
         if self.interrupted() or (cancel_event and cancel_event.is_set()):
             return "denied", None
         if (
@@ -243,7 +255,7 @@ class BrowserSession:
                 return "denied", None
             target.fill(value, timeout=2500)
         else:
-            target.click(timeout=2500)
+            target.click(timeout=10000 if control.role == "link" else 2500)
         return self.outcome(self.page)
 
 

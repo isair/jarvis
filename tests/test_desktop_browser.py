@@ -600,3 +600,39 @@ def test_same_store_prefers_requested_model_over_unrequested_variant(monkeypatch
         )
         == links[1][1]
     )
+
+
+def test_discovery_keeps_starting_section_separate_from_later_link(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    decisions = iter(
+        [
+            {"route": "browser", "query": "Museum collection Modern paintings"},
+            {"route": "browser", "query": "Museum collection"},
+        ]
+    )
+    monkeypatch.setattr(discovery, "_decision", lambda *_: next(decisions))
+    assert (
+        discovery.site_request(
+            None, "From the Museum collection, follow Modern paintings. Which works are listed?"
+        )
+        == "Museum collection"
+    )
+
+
+def test_starting_section_cannot_expand_the_search(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    decisions = iter(
+        [
+            {"route": "browser", "query": "Museum collection Modern paintings"},
+            {"route": "browser", "query": "Museum collection private"},
+        ]
+    )
+    monkeypatch.setattr(discovery, "_decision", lambda *_: next(decisions))
+    assert (
+        discovery.site_request(
+            None, "From the Museum collection, follow Modern paintings. Which works are private?"
+        )
+        == "Museum collection Modern paintings"
+    )

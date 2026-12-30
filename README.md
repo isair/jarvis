@@ -164,7 +164,8 @@ Use a model on this computer. With **Web Search** enabled, ask in voice or
 chat, for example “Go to Quotes to Scrape and tell me who wrote the first
 quote on the second page.” Jarvis can look up the site and open it in
 Chromium. You can also ask what a particular site says or give a public HTTPS
-link directly. On long pages Jarvis may read only an excerpt and miss details.
+link directly. Jarvis can follow additional links on the same site to check
+missing details. On long pages it may read only an excerpt and miss facts.
 
 Site discovery sends a short search query to DuckDuckGo. If blocked or
 unavailable, Jarvis tries Brave Search if configured, then

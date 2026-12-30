@@ -58,24 +58,49 @@ def site_request(cfg, text):
         if re.search(r"[,;.!?，。！？；]\s+\S", request)
         else "Include a named section."
     )
-    result = _decision(
-        cfg,
+    routing = (
         "Route the current request. Use browser for visiting or interacting with a website or "
         "reading a specific website, catalogue or product listing. Use ordinary for general questions, "
         "definitions, writing, local tasks, web research without a specific page, and talking about websites. "
         "For browser, copy just the website NAME or organisation as the query, usually 1 to 4 words. "
         f"Use the shortest exact phrase from the request. {scope} "
         "Omit products, instructions and private details. "
-        "Never invent an address. For ordinary return an empty query. "
-        "Use browser to read any named source (including archives and publications), look up facts "
+        "Never invent an address. For ordinary return an empty query."
+    )
+    fields = {
+        "route": {"type": "string", "enum": ["ordinary", "browser"]},
+        "query": {"type": "string"},
+    }
+    result = _decision(
+        cfg,
+        routing
+        + " Use browser to read any named source (including archives and publications), look up facts "
         "according to a specific organisation or compare items on a site.",
         {"request": request},
-        {"route": {"type": "string", "enum": ["ordinary", "browser"]}, "query": {"type": "string"}},
+        fields,
     )
     if result.get("route") != "browser":
         return None
     query = result.get("query")
-    return query.strip() if safe_query(request, query) else ""
+    if not safe_query(request, query):
+        return ""
+
+    # A query spanning clauses can jump directly to a later destination.
+    # A second local decision may only narrow it to the opening clause.
+    opening = re.split(r"[,;.!?，。！？；]\s+", request, maxsplit=1)[0]
+    first = set(re.findall(r"\w+", opening.casefold()))
+    words = set(re.findall(r"\w+", query.casefold()))
+    if words & first and words - first:
+        debug_log("Browser checking starting page before navigation", "planning")
+        start = _decision(cfg, routing, {"request": request}, fields)
+        candidate = start.get("query")
+        if (
+            start.get("route") == "browser"
+            and safe_query(opening, candidate)
+            and safe_query(query, candidate)
+        ):
+            return candidate.strip()
+    return query.strip()
 
 
 def choose_site(cfg, text, links):
