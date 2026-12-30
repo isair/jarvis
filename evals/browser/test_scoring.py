@@ -165,11 +165,11 @@ def test_inventory_language_uses_the_field_labels(reply, expected):
 def test_goal_only_cases_use_unseen_sites_and_no_supplied_addresses():
     from urllib.parse import urlsplit
 
-    from evals.browser.generalisation import COMPACT_GOALS, GOALS
+    from evals.browser.generalisation import COMPACT_GOALS, GOALS, RESEARCH_GOALS
     from evals.browser.live import CASES, COMPLEX_CASES
 
     known = {urlsplit(case[1]).hostname for case in CASES + COMPLEX_CASES}
-    goals = GOALS + COMPACT_GOALS
+    goals = GOALS + COMPACT_GOALS + RESEARCH_GOALS
     hosts = [urlsplit(goal.home).hostname for goal in goals]
     assert not known.intersection(hosts)
     assert len(set(hosts)) == len(goals)
@@ -243,3 +243,70 @@ def test_compact_site_tasks_still_require_every_field():
         row["answer"] = partial
         assess(row, goal, [answer])
         assert not row["passed"]
+
+
+def test_research_requires_each_subject_with_its_evidence_and_the_calculation():
+    from evals.browser.generalisation import RESEARCH_GOALS, assess
+
+    goal = next(g for g in RESEARCH_GOALS if g.name == "orbits")
+    row = {
+        "url": goal.home,
+        "steps": ["click e1 Planets", "done"],
+        "confirmations": 0,
+        "answer": "Mercury takes 88 days and Venus takes 225 days. The difference is 137 days.",
+    }
+    assess(row, goal, ["Mercury takes 225 days", "Venus takes 88 days"])
+    assert not row["passed"]
+    pages = ["Mercury takes 88 days", "Venus takes 225 days"]
+    assess(row, goal, pages)
+    assert row["passed"]
+    row["answer"] = row["answer"].replace("137", "138")
+    assess(row, goal, pages)
+    assert not row["passed"]
+
+
+@pytest.mark.parametrize(
+    "name,pages,calculation",
+    [
+        (
+            "alice",
+            [
+                "Wonderland, ebook 11, Jun 27, 2008",
+                "Through the Looking-Glass, ebook 12, Jun 25, 2008",
+            ],
+            "The books were released two days apart.",
+        ),
+        ("park", ["About 290 waterfalls", "The Lower Falls are 308 feet high."], ""),
+        (
+            "maintenance",
+            [
+                "Version 16 runs from 2023-09-14 to 2028-11-09.",
+                "Version 17 runs from 26 September 2024 to 8 November 2029.",
+            ],
+            "",
+        ),
+        ("tower", ["There are 327 and 347 steps, 674 in total."], "The second has 20 more steps."),
+        (
+            "origins",
+            [
+                "Rafael Sagula released HttpGet, followed by urlget.",
+                "curl 4 came out on March 20, 1998.",
+            ],
+            "",
+        ),
+    ],
+)
+def test_research_examples_need_all_source_facts(name, pages, calculation):
+    from evals.browser.generalisation import RESEARCH_GOALS, assess
+
+    goal = next(g for g in RESEARCH_GOALS if g.name == name)
+    row = {
+        "url": goal.home,
+        "steps": ["done"],
+        "confirmations": 0,
+        "answer": " ".join([*pages, calculation]),
+    }
+    assess(row, goal, pages)
+    assert row["passed"]
+    assess(row, goal, pages[:-1])
+    assert not row["passed"]

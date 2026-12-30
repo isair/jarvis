@@ -12,7 +12,13 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import BrowserType
 
-from evals.browser.generalisation import COMPACT_GOALS, GOALS, Goal, assess
+from evals.browser.generalisation import (
+    COMPACT_GOALS,
+    GOALS,
+    RESEARCH_GOALS,
+    Goal,
+    assess,
+)
 from evals.browser.language import language_result
 from evals.helpers import MockConfig
 from jarvis import browser_host as host
@@ -144,6 +150,8 @@ def trial(case, model, seed, port, folder, searches, directory):
     if isinstance(case, Goal):
         name, url, question = case.name, case.home, case.question
         choices = GOALS + COMPACT_GOALS if case in COMPACT_GOALS else GOALS
+        if case in RESEARCH_GOALS:
+            choices = RESEARCH_GOALS
         entries = [(goal.site, goal.home) for goal in choices]
     else:
         name, url, question, target, words, *path = case
@@ -304,6 +312,7 @@ if __name__ == "__main__":
     suite.add_argument(
         "--compact", action="store_true", help="Run goal-only tasks on smaller homepages"
     )
+    suite.add_argument("--research", action="store_true", help="Run goal-only research tasks")
     suite.add_argument("--complex", action="store_true", help="Run multi-step public tasks")
     args = parser.parse_args()
     cases = CASES
@@ -311,6 +320,8 @@ if __name__ == "__main__":
         cases = GOALS
     elif args.compact:
         cases = COMPACT_GOALS
+    elif args.research:
+        cases = RESEARCH_GOALS
     elif args.complex:
         cases = COMPLEX_CASES
     searches = {}

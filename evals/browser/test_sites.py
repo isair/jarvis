@@ -796,3 +796,56 @@ def test_version_section_rejects_changes_elsewhere_during_approval():
             link = next(c for c in controls(tree, []).values() if c.name == "Archive")
             assert session.act(tree, link, "", None, reading=True)[0] == "denied"
             assert page.url == "https://library.invalid/"
+
+
+@pytest.mark.parametrize(
+    "approved,link,extra",
+    [
+        (True, "Visitor guide", ""),
+        (False, "Visitor guide", ""),
+        (True, "none", ""),
+        (True, "Visitor guide", "<button>Send</button>"),
+    ],
+)
+def test_unfinished_first_decision_only_uses_a_fresh_approved_link(
+    monkeypatch, approved, link, extra
+):
+    import json
+
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda r: r.fulfill(
+                content_type="text/html",
+                body="<p>Room 7 closes at 6pm</p>"
+                if r.request.url.endswith("/hours")
+                else '<a href="/wrong">Archive</a><a href="/hours">Visitor guide</a>' + extra,
+            ),
+        )
+        page.goto("https://museum.invalid/")
+
+        def decide(cfg, session, prompt, data, properties):
+            if "choice" in properties:
+                json.loads('{"choice":"click e1 Archive","text":"unfinished')
+            if "link" in properties:
+                return {"link": link}
+            if "coverage" in properties:
+                return {"coverage": "complete"}
+            return {"answer": "Room 7 closes at 6pm"}
+
+        monkeypatch.setattr(actor, "_decide", decide)
+        with browser_session(page, approve=lambda *_: approved) as session:
+            session.claimed = session.desktop = True
+            result = actor.run_browser_steps(
+                None, "What closing time is in the Visitor guide?", None
+            )
+            allowed = approved and link == "Visitor guide" and not extra
+            assert result.success == allowed
+            assert page.url == "https://museum.invalid/" + ("hours" if allowed else "")
+            if allowed:
+                assert result.reply_text == "Room 7 closes at 6pm"

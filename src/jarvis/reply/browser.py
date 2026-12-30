@@ -762,9 +762,21 @@ def run_browser_steps(cfg, goal, cancel_event):
             elif text or (following and not identifier):
                 choice = "done"
             else:
-                choice, text = _choose_action(
-                    cfg, session, goal, observations, screen, menu, paging, identifier, location
-                )
+                try:
+                    choice, text = _choose_action(
+                        cfg, session, goal, observations, screen, menu, paging, identifier, location
+                    )
+                except json.JSONDecodeError:
+                    # Discard the entire decision. Only a fresh reading proposal can proceed.
+                    if (
+                        not link_only
+                        or history
+                        or not menu
+                        or any(control.role != "link" for control in menu.values())
+                    ):
+                        raise
+                    debug_log("Invalid first browser decision, checking read-only links", "tools")
+                    choice, text, following = "done", "", True
             if session.interrupted():
                 return _failure("Browser automation stopped.")
             if cancel_event and cancel_event.is_set():

@@ -876,7 +876,11 @@ the schema. The shared action prompt asks for the requested field
 name and the exact displayed value in a sentence.
 
 Action selection uses the same structured CHAT call for navigation, forms
-and notices. When the initial snapshot contains only a heading and two or
+and notices. If the first desktop action produces malformed JSON and
+the menu consists entirely of links, the reply loop discards the response.
+It enters the missing-evidence check with an empty draft, allowing one
+fresh link proposal with full reading and approval checks. No action
+is replayed. When the initial snapshot contains only a heading and two or
 more buttons, the navigation prompt asks which section matches the type of
 information or action requested. It keeps every available choice and uses
 the same approval path. On forms with an available fill action the schema uses short

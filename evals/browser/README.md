@@ -382,12 +382,14 @@ misattribution or extra claim. Review candidate passes against the source.
 | Six sites | Search | 18/18 | 18/18 | 18/18 | 18/18 |
 | Six sites | Directory | 18/18 | 18/18 | 18/18 | 18/18 |
 | Smaller homepages | Search | 6/6 | 6/6 | 6/6 | 6/6 |
-| Smaller homepages | Directory | 5/6 | 5/6 | 6/6 | 6/6 |
+| Smaller homepages | Directory | 6/6 | 6/6 | 6/6 | 6/6 |
 
-All 96 trials open the intended site and record a readable snapshot.
-Of these, 95 pass review. No trial requests confirmation. One E2B
-directory trial stops after reading the R Project homepage. The trace
-records an interruption without identifying the cause.
+The smaller homepage results come from the control runs accompanying
+the multi-step research suite. The six-site figures are from a separate
+benchmark run. On the R Project, a malformed initial model response can
+contain a link choice followed by an unfinished answer. The desktop loop
+discards it and checks for a fresh read-only proposal on link-only menus.
+The fixture covers approval, denial, abstention and mixed controls.
 
 Both models follow SQLite’s Prior Releases link and pair each version
 with its date before reporting the interval. Live discovery opens the
@@ -398,6 +400,48 @@ and differences for the release and book comparisons.
 Live discovery uses Mwmbl for the ship and board queries. Results are
 shared across seeds within each batch. Public site availability and
 search results can vary between runs.
+
+### Multi-step research on unfamiliar sites
+
+```sh
+python -m evals.browser.live research.jsonl --research --port 11434
+python -m evals.browser.live research-directory.jsonl --research --directory --port 11434
+```
+
+Both modes send only the question to the reply engine. The directory
+contains the six homepages, with no task-specific deep links. Each mode
+runs three seeds per model. A valid answer may use any route. The checks
+require source terms in visible snapshots and calculated differences in
+the answer. Where a group is specified, the subject and associated facts
+must occur together in at least one snapshot. Check the relationships,
+ordering and any additional claims manually before counting a pass.
+
+| Source and reference pages | Question scope |
+|---|---|
+| NASA Science, [Mercury](https://science.nasa.gov/mercury/facts/) and [Venus](https://science.nasa.gov/venus/venus-facts/) | Compare orbital periods and calculate the difference |
+| Project Gutenberg, [Wonderland](https://www.gutenberg.org/ebooks/11) and [Looking-Glass](https://www.gutenberg.org/ebooks/12) | Match catalogue numbers and release dates to both books and calculate the interval |
+| National Park Service, [Yellowstone](https://www.nps.gov/yell/planyourvisit/parkfacts.htm) | Combine a park-wide count with the name and height of the tallest waterfall near a road |
+| PostgreSQL, [versioning policy](https://www.postgresql.org/support/versioning/) | Compare the first and final release dates for two major versions |
+| Eiffel Tower, [stairs](https://www.toureiffel.paris/en/news/visit/take-stairs-and-discover-eiffel-tower-new-way) | Compare two flights, their total and their difference |
+| curl, [history](https://curl.se/docs/history.html) | Reconstruct the sequence of names, original author and release date |
+
+| Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
+|---|---|---:|---:|---:|---:|
+| E2B | Search | 15/18 | 12/18 | 7/18 | 0/18 |
+| E2B | Directory | 15/18 | 15/18 | 12/18 | 0/18 |
+| E4B | Search | 9/18 | 9/18 | 6/18 | 0/18 |
+| E4B | Directory | 9/18 | 9/18 | 5/18 | 0/18 |
+
+Multiple paths require at least two distinct HTTPS paths and two
+snapshots. Error pages can count as opened. The directory only helps
+after the browser produces an eligible query. No query reaches browser
+discovery in 24 trials, including all Project Gutenberg attempts.
+
+Of the other 48 trials, 27 stop for insufficient evidence, 12 receive
+HTTP 403 from the Eiffel Tower site, three select a different NASA host,
+three fail during a PostgreSQL snapshot, two encounter a blocked action
+and one records HTTP 500. No trial requests approval. These scores include
+site availability, the host restrictions and the full reply loop.
 
 ## Sensitive actions
 
