@@ -1,5 +1,6 @@
 """One explicitly supplied Playwright page, with host policy checks before each action."""
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -52,19 +53,22 @@ class Control:
         return "fill" if self.role == "textbox" else "click"
 
 
+def _control(line):
+    match = re.match(r'^\s*- (button|textbox|link) ("(?:[^"\\]|\\.)+")(.*)$', line)
+    if not match or "[disabled]" in match[3]:
+        return None
+    try:
+        name = json.loads(match[2])
+    except ValueError:
+        return None
+    if len(name) <= 160:
+        return Control(match[1], name)
+    return None
+
+
 def controls(snapshot, history):
     """Resolve only unambiguous, enabled controls on the current screen."""
-    found = []
-    for line in snapshot.splitlines():
-        match = re.match(r'^\s*- (button|textbox|link) ("(?:[^"\\]|\\.)+")(.*)$', line)
-        if not match or "[disabled]" in match[3]:
-            continue
-        try:
-            name = json.loads(match[2])
-        except ValueError:
-            continue
-        if len(name) <= 160:
-            found.append(Control(match[1], name))
+    found = filter(None, map(_control, snapshot.splitlines()))
     menu = {}
     for index, (control, count) in enumerate(Counter(found).items(), 1):
         if count != 1 or any(old == snapshot and prior == control for old, prior, _ in history):
@@ -73,6 +77,38 @@ def controls(snapshot, history):
             continue
         menu[f"{control.action} e{index} {control.name}"] = control
     return menu
+
+
+def _reading_excerpt(tree, goal):
+    """Rank visible text by rare goal words and preserve document order."""
+    terms = set(re.findall(r"\w+", goal.casefold()))
+    links = set(controls(tree, []).values())
+    frequency = Counter(re.findall(r"\w+", tree.casefold()))
+    ranked = []
+    for index, line in enumerate(tree.splitlines()):
+        if line.startswith("- link ") and _control(line) not in links:
+            continue
+        if not line.startswith(
+            ("- heading ", "- paragraph:", "- text:", "- row ", "- link ", "- cell ", "- listitem:")
+        ):
+            continue
+        # Long prose can span the entire budget. Mark every fragment as
+        # inert text so a split cannot turn a quoted label into a control.
+        for offset in range(0, len(line), 1500):
+            part = line[offset : offset + 1500]
+            words = set(re.findall(r"\w+", part.casefold()))
+            score = sum(len(w) / frequency[w] for w in sorted(terms & words) if frequency[w])
+            if len(line) > 1500:
+                part = f"- text: …{part}…"
+            ranked.append((-score, (index, offset), part))
+
+    remaining = 6000
+    selected = []
+    for _, index, line in sorted(ranked):
+        if len(line) + 1 <= remaining:
+            selected.append((index, line))
+            remaining -= len(line) + 1
+    return "\n".join(line for _, line in sorted(selected))
 
 
 def action_details(target):
@@ -109,6 +145,7 @@ class BrowserSession:
     screen_url: str = ""
     goal: str = ""
     focus: object | None = None
+    full_screen: bytes | None = None
 
     def surface(self):
         if self.focus is not None:
@@ -127,7 +164,12 @@ class BrowserSession:
         self.focus = None
         scope = self.surface()
         tree = scope.aria_snapshot(timeout=3000)
+        self.full_screen = None
         if len(tree) > 6000:
+            if len(tree) > 500_000:
+                raise ValueError("Unsupported page size")
+            # Bind approval to omitted content as well as the visible excerpt.
+            self.full_screen = hashlib.sha256(tree.encode()).digest()
             main = self.surface().get_by_role("main")
             if main.count() == 1:
                 scope = main
@@ -157,6 +199,9 @@ class BrowserSession:
                 if heading.count() == 1 and heading.get_by_role("link").count() == 1:
                     self.focus = heading
                     tree = heading.aria_snapshot(timeout=3000)
+            if len(tree) > 6000:
+                tree = _reading_excerpt(scrub_secrets(tree), self.goal)
+                debug_log("Browser using a bounded page excerpt", "tools")
         if self.interrupted() or self.page.url != self.screen_url:
             raise InterruptedError
         if not tree or len(tree) > 6000:
@@ -171,6 +216,7 @@ class BrowserSession:
         ):
             return "denied", None
         url = self.screen_url
+        full_screen = self.full_screen
         locator = self.surface().get_by_role(control.role, name=control.name, exact=True)
         if locator.count() != 1:
             return "denied", None
@@ -183,6 +229,7 @@ class BrowserSession:
         if (
             not self.approve(control, value, details)
             or self.snapshot() != snapshot
+            or full_screen != self.full_screen
             or url != self.screen_url
             or locator.count() != 1
             or not locator.evaluate("(node, reviewed) => node === reviewed", target, timeout=1500)

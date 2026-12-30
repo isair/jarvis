@@ -163,7 +163,8 @@ Enable **Settings → Features → Chromium Browser**, save and restart Jarvis.
 Use a model on this computer. With **Web Search** enabled, ask in voice or
 chat, for example “Go to Quotes to Scrape and tell me who wrote the first
 quote on the second page.” Jarvis can look up the site and open it in
-Chromium. You can also give a public HTTPS link directly.
+Chromium. You can also ask what a particular site says or give a public HTTPS
+link directly. On long pages Jarvis may read only an excerpt and miss details.
 
 Site discovery sends a short search query to DuckDuckGo. If blocked or
 unavailable, Jarvis tries Brave Search if configured, then

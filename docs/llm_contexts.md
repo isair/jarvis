@@ -804,7 +804,9 @@ embedded address or enabled Web Search permits a local intent check.
 before ordinary tool routing. Both use the standard context, temperature
 zero, thinking off, 96 output tokens and a 15-second timeout per call.
 The first receives only the redacted current request and asks for the
-site name and section. In requests with punctuation-separated clauses it
+site name and section. Questions attributing facts to a specific
+organisation, archive or publication can request the browser without
+explicit navigation instructions. In requests with punctuation-separated clauses it
 asks for the named starting page so later steps can use the browser goal.
 Ordinary requests and classification failures continue through normal
 routing. A browser decision
@@ -821,10 +823,13 @@ The second decision sees the redacted request and numbered titles and
 addresses from up to five HTTPS results. For identical titles on the same
 host the first eligible result in provider order represents the group
 before path ranking. Whole hostname labels and compact
-site names take priority, with title and path matches, host depth and a
-homepage preference to break ties. Search result text is
-untrusted. The model can decline or select a candidate ID. It cannot
-supply a navigation URL. Public address validation runs before launch.
+site names take priority. Extra hostname levels absent from the query
+count against a site before title and path matches. Host depth, specific
+page terms and a homepage preference break ties. Among tied results on
+one host, a title with exactly the query words takes priority over
+variants. Search result text is untrusted. The model matches the site name
+to the title or domain even if the requested content is on another page.
+It can decline or select a candidate ID. It cannot supply a navigation URL. Public address validation runs before launch.
 No suitable destination prompts a request for a link. Natural-language
 goals retain the full instruction for browser decisions and language selection.
 
@@ -868,7 +873,15 @@ Each snapshot waits up
 to three seconds for the document to finish parsing. An oversized snapshot
 can use a unique main landmark and omit link destinations and indentation.
 On an oversized catalogue the browser can focus on one unambiguous linked
-heading named in the goal. An unsupported size stops the loop. The page title
+heading named in the goal. Otherwise a large page can supply a scrubbed
+excerpt of headings, prose, table content and unique enabled links.
+Goal words score by length divided by frequency on the page. Whole lines
+and 1,500-character fragments of long prose fit within the same 6,000
+character budget in document order. Fragments are inert text. Only links
+are actionable in this fallback. Approval rechecks a digest of the full
+accessibility snapshot, including omitted content, alongside the visible
+view and the target element. Empty views and initial snapshots over
+500,000 characters stop automation. The page title
 does not count as an unused named target for deciding whether to read first.
 Links matching a title section or appearing in the top-level heading also
 allow reading before navigation.

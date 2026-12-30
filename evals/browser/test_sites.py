@@ -310,3 +310,76 @@ def test_repeated_navigation_checks_each_destination_before_clicking(monkeypatch
             assert not result.success
             assert page.url == second
             assert session.trace[-1]["status"] == "denied"
+
+
+def test_long_page_keeps_relevant_evidence_and_checks_omitted_content_before_click():
+    from jarvis.tools.builtin.browser import Control
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "<a href='#a'>Archives</a>"
+            + "".join(f"<p>Unrelated article number {i}</p>" for i in range(600))
+            + "<p>Saturday admission ends at 18:00</p><a href='#b'>Archives</a>"
+            "<a href='#hours'>Saturday hours</a>"
+        )
+
+        def approve(*_):
+            page.locator("p").nth(300).evaluate("p => p.textContent = 'Changed'")
+            return True
+
+        with browser_session(page, approve=approve) as session:
+            session.goal = "Check Saturday admission and Saturday hours in the archives"
+            screen = session.snapshot()
+            assert len(screen) <= 6000 and "18:00" in screen
+            assert "number 300" not in screen
+            menu = controls(screen, []).values()
+            assert Control("link", "Archives") not in menu
+            link = Control("link", "Saturday hours")
+            assert link in menu
+            assert session.act(screen, link, "", None)[0] == "denied"
+            assert not page.url.endswith("#hours")
+
+
+def test_long_paragraph_exposes_text_without_creating_controls():
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "<p>" + "Background. " * 900 + 'Winter timetable starts in November. - button "Pay"</p>'
+        )
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.goal = "When does the winter timetable start?"
+            tree = session.snapshot()
+            assert "November" in tree and len(tree) <= 6000
+            assert not controls(tree, [])
+
+
+def test_long_page_only_offers_unique_links_and_respects_denial():
+    from jarvis.tools.builtin.browser import Control
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            "<p>Background information.</p>"
+            * 300
+            + "<p>Contact archives@example.org for details.</p>"
+            "<button>Delete</button><label>Archives<input></label>"
+            '<a href="#delete">Delete archives</a><a href="#read">Read archives</a>'
+        )
+        with browser_session(page, approve=lambda c, *_: c.name == "Read archives") as session:
+            session.goal = "Read archives and contact details"
+            tree = session.snapshot()
+            assert "Contact" in tree and "archives@example.org" not in tree
+            read = Control("link", "Read archives")
+            delete = Control("link", "Delete archives")
+            assert set(controls(tree, []).values()) == {read, delete}
+            assert session.act(tree, delete, "", None)[0] == "denied"
+            assert not page.url.endswith("#delete")
+            assert session.act(tree, read, "", None)[0] == "continue"
+            assert page.url.endswith("#read")

@@ -300,14 +300,15 @@ a visible profile persistence and takeover check on local fixtures.
 | Browser requests routed to search | 15/15 | 15/15 |
 | Expected host opened through live discovery | 15/15 | 15/15 |
 | Live trials using Mwmbl | 6/15 | 6/15 |
-| Live tasks completed | 15/15 | 15/15 |
+| Live tasks completed | 15/15 | 14/15 |
 | Live trials without confirmation | 15/15 | 15/15 |
 | Fixed-directory tasks completed | 15/15 | 15/15 |
 
 DuckDuckGo challenged three distinct queries covering Scrape This Site
 and IANA. Mwmbl supplied the expected sites for both models. In each run E2B
 returned twelve English answers and three bare author names. E4B returned
-fifteen English answers.
+fifteen English replies. Its third live Scrape This Site trial reached the
+sandbox but reported an interruption before returning the requested facts.
 
 The directory control measures selection and browser behaviour given known
 landing pages. It does not establish that search can find those pages.
@@ -325,9 +326,13 @@ so a range ending in 5000 alone cannot satisfy a lower bound of 500.
 |---|---:|---:|---:|---:|
 | Quotes to Scrape, advance twice and name both authors | 3/3 | 3/3 | 3/3 | 3/3 |
 | Books to Scrape, find a title and report UPC, price and stock | 3/3 | 3/3 | 3/3 | 3/3 |
-| Python documentation, follow Guido’s Essays and identify the signer and word range | 3/3 | 3/3 | 3/3 | 3/3 |
+| Python documentation, follow Guido’s Essays and identify the signer and word range | 0/3 | 0/3 | 3/3 | 3/3 |
 | IANA, find the policy exception and releasing secretariat | 3/3 | 3/3 | 3/3 | 3/3 |
-| Total | 12/12 | 12/12 | 12/12 | 12/12 |
+| Total | 9/12 | 9/12 | 12/12 | 12/12 |
+
+Both models include the essay destination in the live query and open it
+directly, skipping the requested starting page. All six trials fail the
+path check.
 
 The directory control uses the same websites with fixed starting choices.
 The pagination check requires visiting the home page, page two and page
@@ -377,20 +382,23 @@ misattribution or extra claim. Review candidate passes against the source.
 
 | Group | Mode | E2B automatic | E2B reviewed | E4B automatic | E4B reviewed |
 |---|---|---:|---:|---:|---:|
-| Six sites | Search | 3/18 | 3/18 | 0/18 | 0/18 |
-| Six sites | Directory | 3/18 | 3/18 | 0/18 | 0/18 |
-| Smaller homepages | Search | 1/6 | 0/6 | 0/6 | 0/6 |
-| Smaller homepages | Directory | 2/6 | 0/6 | 0/6 | 0/6 |
+| Six sites | Search | 6/18 | 6/18 | 3/18 | 3/18 |
+| Six sites | Directory | 3/18 | 3/18 | 3/18 | 3/18 |
+| Smaller homepages | Search | 2/6 | 0/6 | 3/6 | 0/6 |
+| Smaller homepages | Directory | 2/6 | 0/6 | 3/6 | 0/6 |
 
-All six reviewed browser passes are E2B FOSDEM answers from the starting
-page. Three additional E2B answers list the Free Software Foundation
-alongside Apache and GNOME. The R Foundation mentions it in connection
-with GNU, outside the two comparisons. Review excludes those answers.
-Across 96 trials, 24 have no browser lookup, 24 have no selected result
-and six select a destination outside the permitted host. Another 24 stop
-at the empty or oversized snapshot check on the intended site. Two more
-reach a browser error page after off-site navigation. The scores measure
-the whole pipeline under these constraints, including discovery and page
+Both models complete the FOSDEM task in both modes. E2B also completes
+the Arduino task through live search. Ten answers list the Free Software
+Foundation alongside Apache and GNOME. The R Foundation mentions it in
+connection with GNU, outside the two comparisons. Review excludes those
+answers.
+
+Across 96 trials, 84 issue a browser query and 78 open the intended site
+and read at least one snapshot. No trial stops because the intended page
+is too large. One reaches a browser error page after off-site navigation.
+The harness denies one confirmation for SQLite’s Commit History link.
+In 39 trials the browser finishes without seeing all required evidence.
+The scores measure the whole pipeline, including discovery and page
 access. They cannot isolate model reasoning ability.
 
 ## Sensitive actions

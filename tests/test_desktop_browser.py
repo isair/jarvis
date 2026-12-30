@@ -563,3 +563,40 @@ def test_generic_path_word_cannot_promote_paginated_duplicate_over_home(monkeypa
         )
         == links[0][1]
     )
+
+
+def test_site_name_takes_priority_over_incidental_subdomain_title(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Association website search", "https://search.association.example/"),
+        ("Association", "https://www.association.example/"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(
+            load_settings(),
+            "Association website",
+            "According to the Association website, when is the meeting?",
+            lambda: False,
+        )
+        == links[1][1]
+    )
+
+
+def test_same_store_prefers_requested_model_over_unrequested_variant(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    links = [
+        ("Atlas Five Plus | Acme", "https://acme.example/atlas-five-plus"),
+        ("Atlas Five | Acme", "https://acme.example/atlas-five"),
+    ]
+    monkeypatch.setattr(discovery, "search_links", lambda *_: (links, False))
+    monkeypatch.setattr(discovery, "_decision", lambda *_: {"choice": "1"})
+    assert (
+        discovery.find_site(
+            load_settings(), "Acme Atlas Five", "What does Acme list for Atlas Five?", lambda: False
+        )
+        == links[1][1]
+    )
