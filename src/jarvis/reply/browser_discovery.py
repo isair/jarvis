@@ -14,7 +14,7 @@ from ..tools.search_http import download_search_html
 from ..utils.redact import redact, scrub_secrets
 
 
-def _decision(cfg, prompt, data, fields):
+def _decision(cfg, prompt, data, fields, timeout_sec=15):
     response = get_llm_backend(cfg).chat(
         resolve_model(cfg, Tier.CHAT),
         [
@@ -22,7 +22,7 @@ def _decision(cfg, prompt, data, fields):
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ],
         thinking=False,
-        timeout_sec=15,
+        timeout_sec=timeout_sec,
         extra_options={
             "temperature": 0,
             "max_tokens": 96,
@@ -34,6 +34,8 @@ def _decision(cfg, prompt, data, fields):
             },
         },
     )
+    if response is None:
+        raise RuntimeError("Browser decision unavailable")
     return json.loads(extract_text_from_response(response))
 
 
@@ -120,11 +122,13 @@ def site_request(cfg, text):
             " For facts about a public attraction, use browser with only the full name of the attraction. "
             "Omit the managing organisation and the specific question."
         )
+    # The first local request can include loading the chat model into memory.
     result = _decision(
         cfg,
         routing + source_prompt,
         {"request": request},
         fields,
+        45,
     )
     if (
         result.get("route") == "ordinary"

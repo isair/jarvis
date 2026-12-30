@@ -802,7 +802,9 @@ embedded address or enabled Web Search permits a local intent check.
 
 `reply/browser_discovery.py` uses CHAT for bounded structured decisions
 before ordinary tool routing. These use the standard context, temperature
-zero, thinking off, 96 output tokens and a 15-second timeout per call.
+zero, thinking off and 96 output tokens. The initial site decision allows
+45 seconds for local model loading and inference. Subsequent discovery
+decisions each allow 15 seconds.
 The first receives only the redacted current request and asks for the
 site name and section. Requests of at least sixteen words without
 address syntax or long digit strings also ask for the attraction's
@@ -877,10 +879,12 @@ An explicit per-request browser session adds a fixed website instruction to
 the FAST router and CHAT planner. The cache key includes this routing query.
 Page text never enters routing or planning. The registered browser tool
 admits the original redacted request once, ignoring any planning summary.
-If the router selects the attached desktop browser, the execution plan
+If the router selects an attached browser, the execution plan
 contains one browser step even when the planner returns no steps. Small
 models dispatch that step with empty arguments without a parameter
 resolution call. The registry and normal browser checks still apply.
+Dotted page operations cannot run as tools and unrelated tool dispatch
+is denied for the attachment lifetime.
 
 `reply/browser.py` uses CHAT via the configured backend for up to nine
 structured decisions. Each receives the goal, prior headings, selected
@@ -1154,8 +1158,3 @@ The host approves individual actions. Terminal results, denials and errors
 end the tool loop and flow through ordinary spoken or written delivery.
 Intermediate snapshots stay in the session. The completed reply and terminal
 tool result follow the usual conversation retention rules.
-
-If the router selected the attached browser and every planned operation
-names a dotted browser method, the planner steps resolve to the single
-registered browser tool. The host still admits only the original user
-goal, and unrelated tool dispatch is denied for the attachment lifetime.

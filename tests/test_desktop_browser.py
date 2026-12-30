@@ -864,3 +864,20 @@ def test_access_denied_is_not_an_installation_error_or_an_answer(monkeypatch):
         desktop_source="chat",
     )
     assert "403" in answer and "install" not in answer
+
+
+def test_cold_local_model_can_route_without_relaxing_site_validation(monkeypatch):
+    from jarvis.reply import browser_discovery as discovery
+
+    class ColdModel:
+        def chat(self, model, messages, *, timeout_sec, **options):
+            if timeout_sec < 20:
+                return None
+            return {"message": {"content": '{"route":"browser","query":"Atlas Library"}'}}
+
+    monkeypatch.setattr(discovery, "get_llm_backend", lambda cfg: ColdModel())
+    cfg = load_settings()
+    assert (
+        discovery.site_request(cfg, "Read the opening hours from Atlas Library") == "Atlas Library"
+    )
+    assert not discovery.site_request(cfg, "Read the opening hours from North Museum")

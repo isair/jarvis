@@ -1,5 +1,7 @@
 import threading
 
+import pytest
+
 from jarvis.tools.builtin.browser import browser_session, controls
 from jarvis.tools.registry import (
     available_builtin_tools,
@@ -149,8 +151,16 @@ def test_skipping_an_attached_page_cannot_claim_success(
     assert "browser" in reply.lower()
 
 
-def test_attached_browser_plan_cannot_turn_page_steps_into_new_tools(
-    monkeypatch, mock_config, db, dialogue_memory
+@pytest.mark.parametrize(
+    "plan",
+    [
+        [],
+        ["Reply to the user."],
+        ["browser.openUrl url='attached website'", "browser.read status", "Reply to the user."],
+    ],
+)
+def test_routed_attachment_uses_original_goal_even_without_a_usable_plan(
+    monkeypatch, mock_config, db, dialogue_memory, plan
 ):
     from jarvis.reply import browser, engine
     from jarvis.tools.types import ToolExecutionResult
@@ -158,22 +168,10 @@ def test_attached_browser_plan_cannot_turn_page_steps_into_new_tools(
     mock_config.llm_chat_model = "gemma4:e4b"
     mock_config.tool_result_digest_enabled = False
     monkeypatch.setattr(engine, "select_tools", lambda **kwargs: ["browser", "stop"])
+    monkeypatch.setattr(engine, "plan_query", lambda **kwargs: plan)
+    monkeypatch.setattr(engine, "_resolve_plan_step", lambda **kwargs: None)
     monkeypatch.setattr(
-        engine,
-        "plan_query",
-        lambda **kwargs: [
-            "browser.openUrl url='attached website'",
-            "browser.read status",
-            "Reply to the user.",
-        ],
-    )
-    monkeypatch.setattr(
-        engine,
-        "_resolve_plan_step",
-        lambda next_step_text, **kwargs: ("browser", {}) if next_step_text == "browser" else None,
-    )
-    monkeypatch.setattr(
-        browser, "run_browser_steps", lambda *args: ToolExecutionResult(True, "Escalated")
+        browser, "run_browser_steps", lambda cfg, goal, cancel: ToolExecutionResult(True, goal)
     )
     monkeypatch.setattr(engine, "render_written_reply", lambda cfg, query, reply, **kwargs: reply)
     monkeypatch.setattr(
@@ -183,7 +181,7 @@ def test_attached_browser_plan_cannot_turn_page_steps_into_new_tools(
     )
     with browser_session(object(), approve=lambda *_: False):
         answer = engine.run_reply_engine(db, mock_config, None, "Check the ticket", dialogue_memory)
-    assert answer == "Escalated"
+    assert answer == "Check the ticket"
 
 
 def test_current_section_link_allows_reading_before_navigation():

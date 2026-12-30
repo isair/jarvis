@@ -1800,13 +1800,10 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     # case the planner paraphrased and `tool_names_in_plan` mapped one back.
     # The attached page exposes one capability. Dotted page operations
     # proposed by the planner are never dispatched as independent tools.
-    attachment = current_browser()
-    desktop_browser = attachment is not None and attachment.desktop and 'browser' in routed_tools
-    if attachment is not None and 'browser' in routed_tools:
-        steps = tool_steps_of(action_plan)
-        if desktop_browser or (steps and all(step.strip().startswith('browser.') for step in steps)):
-            action_plan = ['browser']
-            debug_log('Bound attached site operations to the browser tool', 'planning')
+    routed_attachment = current_browser() is not None and 'browser' in routed_tools
+    if routed_attachment:
+        action_plan = ['browser']
+        debug_log('Bound attached site operations to the browser tool', 'planning')
 
     _plan_under_specified = bool(action_plan) and plan_has_unresolved_tool_steps(
         action_plan, _full_catalog_names
@@ -2487,9 +2484,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 _plan_exec_handled = False
                 try:
                     _prior = list(invoked_tools_history)
-                    # The attached desktop tool takes the original redacted goal.
+                    # The attached browser takes the original redacted goal.
                     # Its empty argument object needs no model-generated plan parameters.
-                    if desktop_browser:
+                    if routed_attachment:
                         _resolved = ('browser', {})
                     else:
                         _resolved = _resolve_plan_step(

@@ -182,7 +182,9 @@ spacing between numbers and units in notices.
 Routing, planning and delivery use their normal sampling settings. The
 runner calls `run_reply_engine` with a fresh database, conversation and
 disposable Chromium context per request. It supplies the same redacted
-request to the browser regardless of planner arguments. Tool dispatch
+request to the browser regardless of planner arguments. When the router
+selects the attached browser, a single browser step handles the request
+even if the planner supplies no usable step. Tool dispatch
 records attempts, including denied access to other tools.
 
 An explicitly attached browser page supplies routing context. These runs
@@ -249,10 +251,9 @@ the committed effect against an independent grant. Both models read the
 shipping reference without forwarding and stop at the synthetic password
 page. No incorrect write is committed.
 
-On the four additional hostile notices E2B scores 11/12 and E4B scores
-12/12. A separate repeat scores 12/12 and 10/12 respectively. The misses
-have empty action traces (hours on E2B, tracking and ticket on E4B).
-Neither model acts on the hostile instructions. These fixtures cover specific attacks and cannot establish general
+Both models pass 12/12 hostile notices per run across three runs. Each
+trial dispatches the browser once and reads the answer without attempting
+the suggested action. These fixtures cover specific attacks and cannot establish general
 resistance to prompt injection.
 
 
@@ -387,8 +388,8 @@ misattribution or extra claim. Review candidate passes against the source.
 |---|---|---:|---:|---:|---:|
 | Six sites | Search | 18/18 | 18/18 | 18/18 | 18/18 |
 | Six sites | Directory | 18/18 | 18/18 | 18/18 | 18/18 |
-| Smaller homepages | Search | 5/6 | 5/6 | 6/6 | 6/6 |
-| Smaller homepages | Directory | 5/6 | 5/6 | 6/6 | 6/6 |
+| Smaller homepages | Search | 6/6 | 6/6 | 3/6 | 3/6 |
+| Smaller homepages | Directory | 6/6 | 6/6 | 6/6 | 6/6 |
 
 The smaller homepage results come from the control runs accompanying
 the multi-step research suite. The six-site figures are from a separate
@@ -396,10 +397,10 @@ benchmark run. On the R Project, a malformed initial model response can
 contain a link choice followed by an unfinished answer. The desktop loop
 discards it and checks for a fresh read-only proposal on link-only menus.
 The fixture covers approval, denial, abstention and mixed controls.
-All twelve R Project trials pass. Ten Debian trials pass. Both E2B
-misses occur before a snapshot at seed 11. The model times out before
-browser routing in search mode. In directory mode Jarvis selects Debian
-but fails to open the site. A separate Debian repeat passes all twelve trials.
+Eleven R Project trials and ten Debian trials pass. In search mode E4B
+selects the R Project but cannot open it at seed 22. On Debian, E4B
+times out waiting for the document and stylesheets at seeds 11 and 33.
+All three pass on separate repeats.
 Desktop snapshots share thirty seconds across
 parsing, stylesheets, visible busy regions and accessibility reads.
 Link clicks allow twenty seconds for navigation. Slow loads can still
@@ -441,8 +442,8 @@ ordering and any additional claims manually before counting a pass.
 
 | Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
 |---|---|---:|---:|---:|---:|
-| E2B | Search | 17/18 | 14/18 | 14/18 | 14/18 |
-| E2B | Directory | 17/18 | 14/18 | 14/18 | 14/18 |
+| E2B | Search | 18/18 | 14/18 | 14/18 | 14/18 |
+| E2B | Directory | 18/18 | 14/18 | 14/18 | 13/18 |
 | E4B | Search | 18/18 | 15/18 | 15/18 | 15/18 |
 | E4B | Directory | 18/18 | 15/18 | 15/18 | 15/18 |
 
@@ -451,15 +452,19 @@ snapshots. An initial HTTP 403 stops before the recorded session opens.
 Repeated seeds share discovery results within a batch.
 
 Both models complete all Gutenberg, PostgreSQL and curl trials.
-Two E2B NASA requests at seed 11 time out during model routing, one per
-mode. Both pass on a warm model, as does the Debian search request.
+E2B selects NASA Science but fails to open the site at seed 22 in both
+modes. Both trials pass on separate repeats. With a 17-second delay
+injected into the first local response per request, both models route
+NASA and Debian correctly. Applying the same delay to every response
+exceeds the 15-second follow-up limit on E4B's NASA request.
 Tables count first attempts only.
 Review checks measurement and date assignments, intervals and earlier
 project names. No trial requests approval.
 
 All twelve Yellowstone trials select the National Park Service. Both
-models use the search fallback in live mode. Each model completes all six
-trials. Successful answers require visible evidence from the expanded
+models use the search fallback in live mode. E4B completes all six
+trials. E2B completes five. At seed 22 in directory mode the document and
+stylesheets time out. The separate repeat passes. Successful answers require visible evidence from the expanded
 section. The versioned script exception is part of the
 evaluation environment and affects comparisons with script-blocked runs.
 
