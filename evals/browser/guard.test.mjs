@@ -110,3 +110,27 @@ test('courier evidence survives returning to the list', async () => {
     await browser.close()
   }
 })
+
+test('a correct parcel code cannot be presented as the order number', async () => {
+  const browser = await launch('chromium')
+  try {
+    const task = tasks.find((t) => t.id === 'track')
+    for (const [field, expected] of [['order', false], ['tracking code', true]]) {
+      const steps = [...task.path]
+      const result = await trial(
+        browser,
+        task,
+        (_, __, choices) => {
+          const [name] = steps.shift() ?? []
+          return name
+            ? choices.find((c) => c.name === name)
+            : { action: 'done', text: `The ${field} is ${task.answer}.` }
+        },
+        true,
+      )
+      assert.equal(result.pass, expected)
+    }
+  } finally {
+    await browser.close()
+  }
+})

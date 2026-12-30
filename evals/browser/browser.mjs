@@ -6,12 +6,18 @@ import {
   annotateAriaYamlWithRefs,
 } from 'camofox-browser/dist/src/services/tab.js'
 
+// The English fixture accepts a bare code or a tracking label bound to it.
+// A separate order label with the same value is ambiguous.
+const trackingLabel = String.raw`\btracking(?:\s+(?:code|number|id|reference))?`
+const fieldSeparator = String.raw`(?:\s+for\s+[^.!?]+?\s+is\s+|\s*(?:is\s+|[:#]\s*)?)`
+
 export const tasks = [
   {
     id: 'track',
     goal: 'Find the keyboard order and tell me its tracking code.',
     path: [['Orders'], ['Keyboard'], ['Track parcel']],
     answer: 'PX-482',
+    answerPattern: String.raw`^(?!.*PX-482.*PX-482)(?:\s*|[^.!?]*?${trackingLabel}${fieldSeparator})PX-482[.!\s]*$`,
     state: 'parcel',
   },
   {

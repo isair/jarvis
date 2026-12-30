@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -59,6 +60,57 @@ CASES = [
 ]
 
 
+# These tasks require the requested path as well as facts from the destination.
+# Intermediate URLs are evidence for the scorer only.
+COMPLEX_CASES = [
+    (
+        "anthology",
+        "https://quotes.toscrape.com/",
+        (
+            "Start on the Quotes to Scrape home page. Use Next twice to reach page 3. "
+            "Who wrote the first two quotes on that page? Give both full names."
+        ),
+        "https://quotes.toscrape.com/page/3/",
+        ["pablo neruda", "ralph waldo emerson"],
+        ["https://quotes.toscrape.com/", "https://quotes.toscrape.com/page/2/"],
+    ),
+    (
+        "inventory",
+        "https://books.toscrape.com/",
+        (
+            "From the Books to Scrape home page, open Sharp Objects. "
+            "Give its UPC, price including tax and number of available copies."
+        ),
+        "https://books.toscrape.com/catalogue/sharp-objects_997/index.html",
+        ["e00eb4fd7b871a48", "47.82", "20"],
+        ["https://books.toscrape.com/"],
+    ),
+    (
+        "essays",
+        "https://www.python.org/doc/",
+        (
+            "On the Python website’s documentation page, follow Guido’s Essays under Advanced. "
+            "Who signs the introduction and what word count range does it give for an essay?"
+        ),
+        "https://www.python.org/doc/essays/",
+        ["guido van rossum", "500", "5000"],
+        ["https://www.python.org/doc/"],
+    ),
+    (
+        "exception",
+        "https://www.iana.org/help/example-domains",
+        (
+            "On IANA’s Example Domains help page, follow IANA-managed Reserved Domains. "
+            "Under Policy-reserved domains, which domains are the exception and which "
+            "secretariat can release them?"
+        ),
+        "https://www.iana.org/domains/reserved",
+        ["country-name.info", "governmental advisory committee", "secretariat"],
+        ["https://www.iana.org/help/example-domains"],
+    ),
+]
+
+
 # This control supplies the same unranked directory for every request.
 # The model still has to select an entry and operate the real website.
 DIRECTORY = [
@@ -70,17 +122,24 @@ DIRECTORY = [
 ]
 
 
-def score(row, target, words, expected_language):
+def score(row, target, words, expected_language, via=()):
     """Check the delivered reply, independently of the actor and translation step."""
     answer = row.get("answer") or ""
-    row["facts_ok"] = all(word in answer.casefold() for word in words)
+    normalised = re.sub(r"(?<=\d),(?=\d{3}\b)", "", answer.casefold())
+    row["facts_ok"] = all(
+        re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", normalised) for word in words
+    )
     row["navigation_ok"] = row.get("url") == target and row.get("steps", [])[-1:] == ["done"]
+    if via:
+        visits = iter(row.get("visited", []))
+        row["path_ok"] = all(page in visits for page in via)
+        row["navigation_ok"] = row["navigation_ok"] and row["path_ok"]
     row.update(language_result(answer, words, expected_language))
     row["passed"] = row["navigation_ok"] and row["facts_ok"] and row["language_ok"]
 
 
 def trial(case, model, seed, port, folder, searches, directory):
-    name, url, question, target, words = case
+    name, url, question, target, words, *path = case
     base = f"http://127.0.0.1:{port}"
     cfg = MockConfig(
         ollama_base_url=base,
@@ -156,6 +215,13 @@ def trial(case, model, seed, port, folder, searches, directory):
         with browser_session(*args, seed=seed, **kwargs) as session:
             session.take_over = lambda: None  # Unattended runs never wait for real credentials.
             row["opened"] = session.page.url
+            row["visited"] = [session.page.url]
+
+            def remember(frame):
+                if frame == session.page.main_frame:
+                    row["visited"].append(frame.url)
+
+            session.page.on("framenavigated", remember)
             yield session
             row.update(
                 url=session.page.url,
@@ -178,7 +244,7 @@ def trial(case, model, seed, port, folder, searches, directory):
                 db, cfg, None, question, memory, quiet=True, desktop_source="chat"
             )
             row["request"] = question
-            score(row, target or url, words, "en")
+            score(row, target or url, words, "en", *path)
     finally:
         db.close()
     return row
@@ -194,12 +260,13 @@ if __name__ == "__main__":
         action="store_true",
         help="Supply the same five landing pages in place of live search",
     )
+    parser.add_argument("--complex", action="store_true", help="Run multi-step public tasks")
     args = parser.parse_args()
     searches = {}
     with args.output.open("x") as stream:
         for model in ["gemma4:e2b", "gemma4:e4b"]:
             for seed in args.seeds:
-                for case in CASES:
+                for case in COMPLEX_CASES if args.complex else CASES:
                     with TemporaryDirectory() as folder:
                         row = trial(case, model, seed, args.port, folder, searches, args.directory)
                     print(json.dumps(row), file=stream, flush=True)

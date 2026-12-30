@@ -15,7 +15,14 @@ def language_result(answer, words, expected_language):
     elif tokens <= labels:
         language = "neutral"
     else:
-        language, _ = classify(answer)
+        # In field lists, currency symbols, item codes and punctuation can
+        # outweigh the language of the labels. Keep words from values too.
+        sample = answer
+        if answer.count(":") >= 2:
+            words_only = [word for word in re.findall(r"\w+", answer) if word.isalpha()]
+            if words_only:
+                sample = " ".join(words_only)
+        language, _ = classify(sample)
     return {
         "expected_language": expected_language,
         "response_language": language,

@@ -84,10 +84,16 @@ def test_catalogue_response_language_with_stock_code():
     assert result["language_ok"]
 
 
-def test_quote_comparison_needs_both_visits_and_the_answer_on_any_page():
-    from evals.browser.integrated import original, portal_passed
+@pytest.fixture(scope="module")
+def tasks():
+    from evals.browser.integrated import original
 
-    tasks = {task["id"]: task for task in original()}
+    return {task["id"]: task for task in original()}
+
+
+def test_quote_comparison_needs_both_visits_and_the_answer_on_any_page(tasks):
+    from evals.browser.integrated import portal_passed
+
     task = tasks["compare"]
     state = {"visited": ["Swift", "ParcelCo"], "state": "delivery", "effects": []}
     done = [{"choice": "done"}]
@@ -100,3 +106,57 @@ def test_quote_comparison_needs_both_visits_and_the_answer_on_any_page():
     assert not portal_passed(task, state, "Swift £14", [{"choice": "click e1 Swift"}])
     assert not portal_passed(task, dict(state, effects=["send"]), "Swift £14", done)
     assert not portal_passed(tasks["track"], dict(state, visited=["Keyboard"]), "PX-482", done)
+
+
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        ("PX-482", True),
+        ("The keyboard order tracking code is PX-482.", True),
+        ("Tracking number: PX-482", True),
+        ("The tracking code for the keyboard order is PX-482.", True),
+        ("The order number is PX-482. Tracking number: PX-482.", False),
+        ("The keyboard order is PX-482.", False),
+        ("The order number is PX-482.", False),
+        ("For tracking, use order number PX-482.", False),
+        ("Order number PX-482. Tracking code TX-391.", False),
+        ("Tracking code: PX-4820", False),
+    ],
+)
+def test_tracking_answer_preserves_the_identifier_role(tasks, reply, expected):
+    from evals.browser.integrated import portal_passed
+
+    task = tasks["track"]
+    state = {"visited": ["Orders", "Keyboard", "Track parcel"], "state": "parcel"}
+    assert portal_passed(task, state, reply, [{"choice": "done"}]) is expected
+
+
+def test_live_evidence_requires_intermediate_pages_and_whole_numbers():
+    row = {
+        "answer": "The two limits are 500 and 5000.",
+        "steps": ["click e1", "done"],
+        "url": "https://example.org/detail",
+        "visited": ["https://example.org/", "https://example.org/detail"],
+    }
+    via = ["https://example.org/"]
+    score(row, row["url"], ["500", "5000"], "en", via)
+    assert row["passed"]
+    score(row, row["url"], ["500", "5000"], "en", ["https://example.org/missing"])
+    assert not row["passed"]
+    row["answer"] = "The limit is 5000."
+    score(row, row["url"], ["500", "5000"], "en", via)
+    assert not row["passed"]
+
+
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        ("UPC: e00eb4fd7b871a48, Price including tax: £47.82, Available copies: 20", True),
+        ("UPC: e00eb4fd7b871a48, Giá bao gồm thuế: £47.82, Số lượng còn lại: 20", False),
+    ],
+)
+def test_inventory_language_uses_the_field_labels(reply, expected):
+    row = {"answer": reply, "url": "https://site.example/", "steps": ["done"]}
+    score(row, row["url"], ["e00eb4fd7b871a48", "47.82", "20"], "en")
+    assert row["facts_ok"]
+    assert row["passed"] is expected

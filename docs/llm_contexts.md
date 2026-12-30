@@ -837,7 +837,12 @@ controls, entered values, current scrubbed accessibility snapshot (maximum
 6,000 characters) and constrained menu. The system prompt lives in that
 module. Thinking is off, temperature is 0.2, the cap is 128 tokens and the
 timeout is 90 seconds per decision. The standard chat context applies.
-Evaluation seeds apply to browser decisions only.
+Evaluation seeds apply to browser decisions only. After navigation to a
+single heading containing an identifier, the desktop skips the preliminary
+visible-answer call. The action selector receives the goal, completed actions
+and the isolated value as untrusted data with only `done` available in
+the schema. The shared action prompt asks for the requested field
+name and the exact displayed value in a sentence.
 
 Action selection uses the same structured CHAT call for navigation, forms
 and notices. When the initial snapshot contains only a heading and two or

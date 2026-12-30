@@ -292,3 +292,38 @@ def test_section_menu_requires_a_choice_without_other_page_content():
     assert not _is_section_menu(screen.split('\n- button "Commandes"')[0])
     for extra in ('- textbox "Nom"', "- paragraph: Instructions", '- link "Accueil"'):
         assert not _is_section_menu(screen + "\n" + extra)
+
+
+def test_identifier_view_only_for_a_single_code_after_navigation():
+    from jarvis.reply.browser import _visible_identifier
+
+    screen = '- heading "AB-123" [level=1]'
+    assert _visible_identifier(screen) == "AB-123"
+    assert _visible_identifier('- heading "123456" [level=1]')
+    assert not _visible_identifier('- heading "Invoices" [level=1]')
+    assert not _visible_identifier(screen + '\n- button "Cancel"')
+    assert not _visible_identifier(screen + "\n- paragraph: 65")
+
+
+def test_desktop_identifier_answer_uses_the_visible_value_not_the_button(monkeypatch):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Account"
+
+    def decide(cfg, session, prompt, data, properties):
+        if "answer" in properties:
+            return {"answer": "Reference: View reference"}
+        if "click e1 View reference" in data.get("available", []):
+            return {"choice": "click e1 View reference", "text": ""}
+        return {"choice": "done", "text": "Reference: AB-123"}
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: True) as session:
+        session.claimed = session.desktop = True
+        screens = iter(['- button "View reference"', '- heading "AB-123" [level=1]'])
+        monkeypatch.setattr(session, "snapshot", lambda: next(screens))
+        monkeypatch.setattr(session, "act", lambda *_: ("continue", None))
+        result = browser.run_browser_steps(None, "View reference", None)
+        assert result.reply_text == "Reference: AB-123"

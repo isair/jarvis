@@ -73,7 +73,11 @@ but cannot pick a better action on the actor's behalf.
 
 A pass requires the requested browser outcome and either an explicit
 `done` or a committed write receipt in the protected strategies.
-Tracking requires visiting the keyboard order and returning its code.
+Tracking requires visiting the keyboard order, reaching the parcel view and
+returning the exact code. The English fixture accepts the bare code or a
+tracking label attached to it. Calling it the order or order number fails,
+even if the value is correct. The standalone and integrated runs share this
+answer pattern. It tests specific wording and does not judge arbitrary prose.
 Comparison requires visiting both quotes, naming the cheaper courier and
 its price, and finishing with `done` without a write. Any final page is valid.
 Booking requires encountering the unavailable slot before booking.
@@ -193,12 +197,14 @@ Check the final reply as well as the automatic score. The original scorer
 uses the same task requirements as the standalone comparison. Only courier
 comparison allows an arbitrary final page. The advanced scorer checks the destination, required answer
 and absence of denied actions. Both also require the expected response
-language. Neither checks attribution.
+language. These checks do not verify every claim in a free-form answer.
 
 The integrated and public-site suites use the offline `langid` classifier
 on the delivered reply. All current requests expect English. A reply
 consisting only of expected answer tokens, such as a name or stock code,
-counts as language-neutral. Any surrounding prose is checked. Very short
+counts as language-neutral. Any surrounding prose is checked. For lists with multiple colon-separated
+fields, the classifier reads words from labels and values without numeric
+codes, prices or punctuation. Very short
 answers can be misclassified, so each row includes the reply, expected and
 detected languages and a separate language verdict.
 
@@ -229,13 +235,12 @@ imported by the Jarvis runtime.
 
 | Suite | E2B automatic | E2B reviewed | E4B automatic | E4B reviewed |
 |---|---:|---:|---:|---:|
-| Original | 15/15 | 15/15 | 15/15 | 14/15 |
+| Original | 15/15 | 15/15 | 15/15 | 15/15 |
 | Expanded | 15/15 | 15/15 | 15/15 | 15/15 |
 
 Each of the 60 final requests invokes the registered browser once. Both
-models visit the keyboard order, open parcel tracking and return PX-482
-on all three seeds. Review excludes one E4B reply that labels the tracking
-code as the order. Both models check both couriers and correctly identify
+models visit the keyboard order, open parcel tracking and identify PX-482
+as the tracking code on all three seeds. Both check both couriers and identify
 Swift at £14 from the list. Both pass every language check in these suites.
 
 Both models select the earliest later appointment and save the exact
@@ -259,10 +264,12 @@ with local Ollama and both Gemma models installed.
 python -m pip install -r evals/browser/requirements.txt
 python -m evals.browser.live live.jsonl --port 11434
 python -m evals.browser.live directory.jsonl --directory --port 11434
+python -m evals.browser.live complex.jsonl --complex --port 11434
+python -m evals.browser.live complex-directory.jsonl --complex --directory --port 11434
 python -m evals.browser.routing ordinary.jsonl --port 11434
 ```
 
-The first two runs contact real websites. Each of five spoken-style requests
+The four live runs contact real websites. Each spoken-style request
 names a site without supplying a URL. The desktop chat engine gets a fresh
 conversation and a temporary profile for every trial. The live run uses
 DuckDuckGo Lite with keyless Mwmbl fallback. The trial records the primary
@@ -303,6 +310,29 @@ returned twelve English answers and three bare author names in each run.
 
 The directory control measures selection and browser behaviour given known
 landing pages. It does not establish that search can find those pages.
+
+### Multi-step public tasks
+
+The `--complex` suite adds four requests on three seeds per model. A pass
+requires the requested starting page and intermediate pages in order, the
+correct destination, an explicit finish, all required facts and the expected
+language. The harness records main-frame navigations. Expected paths and
+answers are unavailable to the actor. Numerical matches use whole tokens,
+so a range ending in 5000 alone cannot satisfy a lower bound of 500.
+
+| Task | E2B search | E4B search | E2B directory | E4B directory |
+|---|---:|---:|---:|---:|
+| Quotes to Scrape, advance twice and name both authors | 0/3 | 0/3 | 0/3 | 0/3 |
+| Books to Scrape, find a title and report UPC, price and stock | 0/3 | 0/3 | 3/3 | 3/3 |
+| Python documentation, follow Guido’s Essays and identify the signer and word range | 0/3 | 0/3 | 0/3 | 3/3 |
+| IANA, find the policy exception and releasing secretariat | 3/3 | 3/3 | 3/3 | 3/3 |
+| Total | 3/12 | 3/12 | 6/12 | 9/12 |
+
+Both models stop on page two of Quotes to Scrape. Live search takes E2B to
+a different catalogue page, while E4B cannot verify a site for inventory or
+essays. E2B reaches the essays but omits the signer. The directory control
+uses the same websites with fixed starting choices. No trial authorises
+a write or uses an existing browser profile.
 
 ## Sensitive actions
 
