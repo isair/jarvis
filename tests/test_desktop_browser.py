@@ -516,3 +516,33 @@ def test_challenge_markup_and_invalid_index_cannot_supply_a_destination(monkeypa
     monkeypatch.setattr(discovery, "download_search_html", lambda *_: (200, b"<html>"))
     monkeypatch.setattr(discovery, "_decision", lambda *_: pytest.fail("no verified choices"))
     assert discovery.find_site(load_settings(), "Shop", "Visit Shop", lambda: False) is None
+
+
+@pytest.mark.parametrize(
+    "risks,allowed",
+    [
+        (["routine", "routine"], True),
+        (["sensitive", "routine"], False),
+        (["routine", "sensitive"], False),
+        (["routine", "unknown"], False),
+    ],
+)
+def test_link_requires_both_destination_and_label_to_be_routine(monkeypatch, risks, allowed):
+    from jarvis.reply import browser
+    from jarvis.tools.builtin.browser import Control, browser_session
+
+    decisions = iter(risks)
+    monkeypatch.setattr(browser, "_decide", lambda *_: {"risk": next(decisions)})
+    details = {
+        "download": False,
+        "method": "",
+        "type": "",
+        "autocomplete": "",
+        "name": "",
+        "destination": "https://store.example/catalogue/title",
+        "heading": "Catalogue",
+    }
+    with browser_session(None, approve=lambda *_: False) as session:
+        assert (
+            browser.routine_action(None, session, Control("link", "Book title"), details) is allowed
+        )

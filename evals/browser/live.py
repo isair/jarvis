@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import BrowserType
 
+from evals.browser.language import language_result
 from evals.helpers import MockConfig
 from jarvis import browser_host as host
 from jarvis.memory.conversation import DialogueMemory
@@ -67,6 +68,15 @@ DIRECTORY = [
     ("Quotes to Scrape", "https://quotes.toscrape.com/"),
     ("All products | Books to Scrape", "https://books.toscrape.com/"),
 ]
+
+
+def score(row, target, words, expected_language):
+    """Check the delivered reply, independently of the actor and translation step."""
+    answer = row.get("answer") or ""
+    row["facts_ok"] = all(word in answer.casefold() for word in words)
+    row["navigation_ok"] = row.get("url") == target and row.get("steps", [])[-1:] == ["done"]
+    row.update(language_result(answer, words, expected_language))
+    row["passed"] = row["navigation_ok"] and row["facts_ok"] and row["language_ok"]
 
 
 def trial(case, model, seed, port, folder, searches, directory):
@@ -168,13 +178,7 @@ def trial(case, model, seed, port, folder, searches, directory):
                 db, cfg, None, question, memory, quiet=True, desktop_source="chat"
             )
             row["request"] = question
-            answer = row["answer"]
-            row["passed"] = bool(
-                answer
-                and row.get("url") == (target or url)
-                and row.get("steps", [])[-1:] == ["done"]
-                and all(word in answer.lower() for word in words)
-            )
+            score(row, target or url, words, "en")
     finally:
         db.close()
     return row

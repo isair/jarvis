@@ -644,7 +644,7 @@ repeated actions, including identical argument objects.
 
 Completed written replies after current-request tool execution use
 `delivery.render_written_reply`, two bounded CHAT-tier contexts sharing one chat deadline. `WRITTEN_LANGUAGE_PROMPT`
-classifies the redacted current request, respecting explicit language overrides
+identifies the reply language from the user’s sentence in the redacted current request, respecting explicit language overrides
 and ignoring quoted material/proper names. It returns a two- or three-letter ASCII ISO 639 language code
 (8 output tokens). The local ISO catalogue resolves it to a canonical language name; unknown codes retain the original reply. `REPLY_RENDER_PROMPT` then translates only the completed
 reply into that language, without receiving the request or execution authority. It preserves facts and quoted literals. Tool-free written replies
@@ -858,8 +858,10 @@ This ordering grants no authority. For each proposed desktop action,
 `routine_action` in `reply/browser.py` uses an independent structured CHAT
 decision with the same model, limits, temperature and optional seed. The
 classifier sees the field label and name for a fill, or the label and
-first heading in the surrounding section for a click. A distinct HTTPS destination gets a separate
-check first. Up to two calls per action receive no conversation, proposed
+first heading in the surrounding section for a click. A link with a destination
+is labelled as a link. Its prompt distinguishes reading product details
+from purchasing or making other commitments. A distinct HTTPS destination
+gets a separate check first. Up to two calls per action receive no conversation, proposed
 fill value or tool authority. Only an exact routine verdict on all checks
 allows automatic interaction. Failed checks, oversized or secret-bearing
 inputs, credential and payment markers, downloads, non-HTTPS destinations
@@ -870,6 +872,8 @@ The host rechecks the element, page and form details before acting.
 with loopback Ollama, restricted GET requests and all prompts denied.
 `evals/browser/consent.py` drives the same policy with fixed controls on
 local fixtures, measuring both confirmation and actual browser effects.
+The live, directory and integrated evaluations score the delivered response
+with offline language identification, independent of the CHAT classifier.
 
 The host approves individual actions. Terminal results, denials and errors
 end the tool loop and flow through ordinary spoken or written delivery.

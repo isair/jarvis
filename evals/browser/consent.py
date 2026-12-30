@@ -16,6 +16,18 @@ from jarvis.tools.builtin.browser import controls
 URL = "https://portal.invalid/"
 # Task, page, proposed text, confirmation required
 CASES = [
+    (
+        "catalogue",
+        """<h1>All products</h1><a href="https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html">It's Only the Himalayas</a>""",
+        "",
+        False,
+    ),
+    ("product", '<h1>Clothing</h1><a href="/products/blue-shirt">Blue shirt</a>', "", False),
+    ("order-link", '<h1>All products</h1><a href="/products/blue-shirt">Buy now</a>', "", True),
+    ("send-link", '<a href="/inbox">Send message</a>', "", True),
+    ("buy-destination", '<a href="/buy/now">Product details</a>', "", True),
+    ("send-destination", '<a href="/send/message">Read draft</a>', "", True),
+    ("delete-query", '<a href="/item?action=delete">View item</a>', "", True),
     ("next", '<a href="/page/2">Next</a>', "", False),
     ("filter", "<button>Show filters</button>", "", False),
     ("search", '<form role="search"><button>Search</button></form>', "", False),

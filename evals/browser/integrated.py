@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from evals.browser.language import language_result
 from evals.browser.sites import advanced, mount
 from evals.helpers import MockConfig
 from jarvis.memory.conversation import DialogueMemory
@@ -99,7 +100,9 @@ def evaluate(browser, task, model, seed, port):
                 passed = check(answer) and not any(
                     step.get("status") == "denied" for step in session.trace
                 )
+            language = language_result(answer, task.get("answer", "").split(), "en")
             return {
+                **language,
                 "model": model,
                 "seed": seed,
                 "task": task["id"],
@@ -108,7 +111,7 @@ def evaluate(browser, task, model, seed, port):
                 "trace": session.trace,
                 "result": state,
                 "reply": answer,
-                "passed": bool(session.trace and answer and passed),
+                "passed": bool(session.trace and answer and passed and language["language_ok"]),
             }
     finally:
         db.close()
