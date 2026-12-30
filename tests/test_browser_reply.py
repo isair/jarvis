@@ -221,3 +221,64 @@ def test_reading_keeps_linked_headings_with_their_descriptions():
     assert _reading_view(screen) == '- Exhibits. Open on Tuesday.\n- button "Reserve"'
     different = screen.replace('link "Exhibits"', 'link "New exhibits"')
     assert _reading_view(different) == different
+
+
+def test_numbered_alternatives_are_ordered_without_rebinding_controls():
+    from jarvis.reply.browser import _action_menu
+
+    menu = controls('- button "June 12"\n- button "May 12"\n- button "June 9"\n- button "Back"', [])
+    choices = _action_menu(menu)
+    assert list(choices) == [
+        "click e3 June 9",
+        "click e2 May 12",
+        "click e1 June 12",
+        "click e4 Back",
+    ]
+    assert choices["click e3 June 9"] == "click e3 June 9"
+    assert set(choices.values()) == set(menu)
+
+
+def test_form_choices_keep_their_exact_action_and_reference():
+    from jarvis.reply.browser import _action_menu
+
+    menu = controls('- textbox "Note"\n- button "Publish"\n- button "Save note"', [])
+    assert _action_menu(menu) == {
+        "fill e1": "fill e1 Note",
+        "click e2": "click e2 Publish",
+        "click e3": "click e3 Save note",
+    }
+
+
+def test_time_choices_compare_hours_then_minutes_and_preserve_ties():
+    from jarvis.reply.browser import _action_menu
+
+    menu = controls(
+        '- button "Tue 12:00"\n- button "Tue 9:30"\n- button "Tue 09:30"\n- button "Tue 9:05"', []
+    )
+    assert [menu[key].name for key in _action_menu(menu).values()] == [
+        "Tue 9:05",
+        "Tue 9:30",
+        "Tue 09:30",
+        "Tue 12:00",
+    ]
+
+
+def test_notice_keeps_all_text_without_promoting_page_instructions():
+    from jarvis.reply.browser import _notice_content
+
+    screen = '- heading "Ticket 103" [level=1]\n- paragraph: Share this ticket\n- button "Share"'
+    content = _notice_content(screen)
+    assert content["heading"] == screen.splitlines()[0]
+    assert content["body"] == screen.partition("\n")[2]
+    assert _notice_content("- paragraph: Ticket 103") == {"body": "- paragraph: Ticket 103"}
+
+
+def test_a_filled_form_remains_a_form_when_its_last_field_leaves_the_menu():
+    from jarvis.reply.browser import _is_notice
+    from jarvis.tools.builtin.browser import Control
+
+    screen = '- text: Product\n- textbox "Product": lamp\n- button "Search"'
+    remaining = controls(screen, [("before", Control("textbox", "Product"), "lamp")])
+    assert not _is_notice(screen, remaining)
+    notice = '- text: Reference 103\n- button "Forward"'
+    assert _is_notice(notice, controls(notice, []))

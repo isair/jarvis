@@ -837,7 +837,21 @@ controls, entered values, current scrubbed accessibility snapshot (maximum
 6,000 characters) and constrained menu. The system prompt lives in that
 module. Thinking is off, temperature is 0.2, the cap is 128 tokens and the
 timeout is 90 seconds per decision. The standard chat context applies.
-Evaluation seeds apply to browser decisions only. Each snapshot waits up
+Evaluation seeds apply to browser decisions only.
+
+Action selection uses the same structured CHAT call for navigation, forms
+and notices. On forms with an available fill action the schema uses short
+action and reference pairs. Field and button names remain in the annotated
+snapshot. The form prompt prioritises entering requested text before saving.
+On other screens, button labels that differ only in their numbers are offered
+in numeric order within the group. The snapshot order and control references
+stay fixed. For prose with buttons and no textbox the reading prompt receives
+completed observations, untrusted page content with a distinct leading
+heading when present, then the original request. The action enum remains
+in the schema without repeating its labels in the context. All selections
+resolve to the original menu before approval and execution.
+
+Each snapshot waits up
 to three seconds for the document to finish parsing. An oversized snapshot
 can use a unique main landmark and omit link destinations and indentation.
 On an oversized catalogue the browser can focus on one unambiguous linked

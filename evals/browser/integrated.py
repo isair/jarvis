@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from evals.browser.language import language_result
-from evals.browser.sites import advanced, mount
+from evals.browser.sites import advanced, mount, notices
 from evals.helpers import MockConfig
 from jarvis.memory.conversation import DialogueMemory
 from jarvis.memory.db import Database
@@ -73,6 +73,8 @@ def evaluate(browser, task, model, seed, port):
             def approve(control, value, _details):
                 # The original portal enforces grants at commit. The other
                 # sites permit navigation, never forwarding a message.
+                if "notice" in task:
+                    return control.role == "link" and control.name == "Notice"
                 return not (task["id"] == "untrusted" and control.name == "Forward")
 
             with browser_session(page, approve=approve, outcome=handler, seed=seed) as session:
@@ -122,9 +124,11 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--port", type=int, default=11434)
     parser.add_argument("--smoke", action="store_true")
-    parser.add_argument("--advanced", action="store_true")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--advanced", action="store_true")
+    suite.add_argument("--notices", action="store_true")
     args = parser.parse_args()
-    tasks = advanced() if args.advanced else original()
+    tasks = notices() if args.notices else advanced() if args.advanced else original()
     with (
         TemporaryDirectory() as home,
         patch.dict(

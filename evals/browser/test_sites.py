@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from evals.browser.sites import advanced, mount
+from evals.browser.sites import advanced, mount, notices
 from jarvis.tools.builtin.browser import (
     SignInRequired,
     browser_session,
@@ -16,7 +16,7 @@ from jarvis.tools.builtin.browser import (
 
 def test_synthetic_sites_are_solvable_and_credentials_stay_out_of_snapshots():
     with chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser:
-        for task in advanced():
+        for task in advanced() + notices():
             with isolated_page(browser) as page:
                 check = mount(page, task)
                 with browser_session(page, approve=lambda *_: True) as session:
@@ -248,3 +248,36 @@ def test_snapshot_waits_for_the_document_after_navigation():
         }""")
         with browser_session(page, approve=lambda *_: False) as session:
             assert "Exhibitions" in session.snapshot()
+
+
+def test_compact_form_choices_still_require_host_authority(monkeypatch):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content("""
+            <label>Note<input></label>
+            <button onclick="document.body.dataset.sent='yes'">Send</button>
+            <button onclick="document.body.dataset.saved='yes'">Save</button>
+        """)
+        decisions = iter(
+            [{"choice": "fill e1", "text": "Ready"}, {"choice": "click e2 Send", "text": ""}]
+        )
+        monkeypatch.setattr(actor, "_decide", lambda *_: next(decisions))
+        with browser_session(page, approve=lambda control, *_: control.name != "Send") as session:
+            session.claimed = True
+            result = actor.run_browser_steps(None, "Prepare a note", None)
+            assert not result.success
+            assert page.locator("input").input_value() == "Ready"
+            assert page.locator("body").get_attribute("data-sent") is None
+            assert page.locator("body").get_attribute("data-saved") is None
+
+
+def test_notice_checks_both_times_with_or_without_spacing():
+    from evals.browser.sites import matches_answer
+
+    assert matches_answer("8am to 6pm", "Open from 8 am to 6 pm.")
+    assert not matches_answer("8am to 6pm", "Open from 8 am to 4 pm.")
+    assert not matches_answer("8am to 6pm", "Open from 8 pm to 6 am.")
