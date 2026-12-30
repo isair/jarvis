@@ -1012,3 +1012,103 @@ def test_place_navigation_uses_the_current_place_page_and_waits_for_late_menu(mo
                 None,
             )
             assert page.url == "https://district.invalid/facts"
+
+
+@pytest.mark.parametrize("case", ["expand", "inert", "form", "decline", "replacement", "unrelated"])
+def test_reading_disclosures_require_an_approved_live_panel(case):
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        action = "this.setAttribute('aria-expanded','true');document.getElementById('panel').hidden=false"
+        if case == "inert":
+            action = ""
+        form = 'form="purchase"' if case == "form" else ""
+        content = f"""<form id="purchase"></form><button type="button" {form} aria-expanded="false" aria-controls="panel" onclick="{action}">Landforms</button><div id="panel" hidden>Visible detail</div>"""
+        if case == "unrelated":
+            content = content.replace('aria-controls="panel"', 'aria-controls="missing"')
+        page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=content))
+        page.goto("https://travel.invalid/")
+
+        def approve(*_):
+            if case == "replacement":
+                page.evaluate(
+                    "document.querySelector('button').setAttribute('aria-controls','absent')"
+                )
+            return case != "decline"
+
+        with browser_session(page, approve=approve) as session:
+            session.desktop = True
+            screen = session.snapshot()
+            assert "Visible detail" not in screen
+            control = next(iter(controls(screen, []).values()))
+            status, _ = session.act(screen, control, "", None, disclosure=True)
+            assert (status == "continue") == (case == "expand")
+            assert ("Visible detail" in session.snapshot()) == (case == "expand")
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_expanded_reading_still_needs_evidence_review(monkeypatch, supported):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content(
+            """<button type="button" aria-expanded="false" aria-controls="facts" onclick="this.setAttribute('aria-expanded','true');document.getElementById('facts').hidden=false">Capacity</button>
+        <div hidden id="facts">16 seats and 4 tables</div>"""
+            + "".join(f"<button>Other {i}</button>" for i in range(5))
+        )
+
+        def decide(cfg, session, prompt, data, fields):
+            if "facts" in fields:
+                return {"facts": ["seats", "tables"], "sections": ["Capacity"]}
+            if "first" in fields:
+                return dict.fromkeys(fields, "")
+            if "place" in fields:
+                return {"place": ""}
+            if "answer" in fields or "choice" in fields:
+                answer = "16 seats and 4 tables" if supported else "99 seats and 4 tables"
+                return {"answer": answer, "choice": "done", "text": answer}
+            if "coverage" in fields:
+                return {"coverage": "complete" if data["draft"] in data["page"] else "incomplete"}
+            pytest.fail("Unexpected action")
+
+        monkeypatch.setattr(actor, "_decide", decide)
+        with browser_session(page, approve=lambda *_: True) as session:
+            session.claimed = session.desktop = True
+            result = actor.run_browser_steps(
+                None,
+                "For our next staff meeting check the venue website for the number of available seats and tables.",
+                None,
+            )
+            assert page.locator("#facts").is_visible()
+            assert result.success == supported
+
+
+def test_place_captions_survive_large_page_compression(monkeypatch):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        body = (
+            "<main>"
+            + "<p>North Coast Reserve</p>" * 500
+            + '<h2><a href="/facts"><img alt="Mountain image"> Facts</a></h2><h2><a href="/city"><img alt="Road image"> Transport</a></h2></main>'
+        )
+        page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=body))
+        page.goto("https://district.invalid/")
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            session.goal = "Which waterfalls are in North Coast Reserve?"
+            screen = session.snapshot()
+            menu = controls(screen, [])
+            monkeypatch.setattr(actor, "_decide", lambda *_: {"section": "Facts"})
+            plan = actor._Research(place="North Coast")
+            selection = plan.place_step(
+                None, session, menu, [], "North Coast", session.goal, screen
+            )
+            assert selection and menu[selection[0]].name == "Mountain image Facts"

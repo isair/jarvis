@@ -706,9 +706,12 @@ def test_place_directory_uses_only_a_unique_unvisited_link(monkeypatch):
     research = browser._Research()
     research.place = "Riverton"
     monkeypatch.setattr(browser, "_decide", lambda *args: {"section": "Riverton Reserve"})
-    assert research.place_step(None, session, menu, [], "Directory") == (next(iter(menu)), "")
+    assert research.place_step(None, session, menu, [], "Directory", "Find Riverton", "") == (
+        next(iter(menu)),
+        "",
+    )
     session.excluded_links.add("Riverton Reserve")
-    assert not research.place_step(None, session, menu, [], "Directory")
+    assert not research.place_step(None, session, menu, [], "Directory", "Find Riverton", "")
 
 
 def test_date_intervals_use_only_the_calculated_days_and_verified_unit(monkeypatch):
@@ -720,3 +723,59 @@ def test_date_intervals_use_only_the_calculated_days_and_verified_unit(monkeypat
     monkeypatch.setattr(browser, "_decide", decide)
     assert browser._day_interval(None, None, 3, "jours") == "3 jours"
     assert not browser._day_interval(None, None, 3, "weeks")
+
+
+def test_measurement_prioritises_the_requested_quantity_over_a_shared_unit(monkeypatch):
+    from jarvis.reply import browser
+
+    def select(cfg, session, prompt, data, fields):
+        # A model choosing the last remaining measurement must still see the requested one.
+        return {"value": fields["value"]["enum"][-2]}
+
+    monkeypatch.setattr(browser, "_decide", select)
+    pair = browser._Pair(names=["North", "South"], unit="hours", topic="Travel")
+    page = (
+        "- paragraph: North takes 8 hours for the crossing. Overnight accommodation lasts 12 hours."
+    )
+    assert (
+        pair.measure(None, None, "Compare the crossing on North and South in hours", page, "North")
+        == 8
+    )
+
+
+def test_caption_on_a_picture_link_selects_the_original_control(monkeypatch):
+    from jarvis.reply import browser
+    from jarvis.tools.builtin.browser import BrowserSession, controls
+
+    screen = '- link "A hillside. Reserve Statistics":\n- text: Reserve Statistics\n- link "A lake. Map":\n- text: Map'
+    menu = controls(screen, [])
+    monkeypatch.setattr(browser, "_decide", lambda *_: {"section": "Reserve Statistics"})
+    research = browser._Research(place="Riverton")
+    assert research.place_step(
+        None,
+        BrowserSession(None, None, None, 11),
+        menu,
+        [],
+        "Riverton",
+        "Count the waterfalls",
+        screen,
+    ) == (next(iter(menu)), "")
+
+
+def test_place_fact_caption_survives_a_numeric_footer(monkeypatch):
+    from jarvis.reply import browser
+    from jarvis.tools.builtin.browser import BrowserSession, controls
+
+    screen = '- link "A hillside. Reserve Statistics":\n- text: Reserve Statistics\n- paragraph: Box 212 North Coast Reserve 54321-2345'
+    menu = controls(screen, [])
+    monkeypatch.setattr(browser, "_decide", lambda *_: {"section": "Reserve Statistics"})
+    research = browser._Research(place="North Coast")
+    assert research.place_step(
+        None,
+        BrowserSession(None, None, None, 11),
+        menu,
+        [],
+        "North Coast",
+        "Count waterfalls at North Coast Reserve",
+        screen,
+    ) == (next(iter(menu)), "")

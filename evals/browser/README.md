@@ -431,29 +431,32 @@ ordering and any additional claims manually before counting a pass.
 
 | Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
 |---|---|---:|---:|---:|---:|
-| E2B | Search | 18/18 | 18/18 | 13/18 | 12/18 |
-| E2B | Directory | 18/18 | 18/18 | 15/18 | 12/18 |
-| E4B | Search | 18/18 | 15/18 | 12/18 | 10/18 |
-| E4B | Directory | 18/18 | 18/18 | 15/18 | 10/18 |
+| E2B | Search | 18/18 | 15/18 | 13/18 | 11/18 |
+| E2B | Directory | 18/18 | 15/18 | 15/18 | 12/18 |
+| E4B | Search | 18/18 | 12/18 | 12/18 | 12/18 |
+| E4B | Directory | 18/18 | 15/18 | 15/18 | 12/18 |
 
 Multiple paths require at least two distinct HTTPS paths and two
-snapshots. Error pages can count as opened. The figures combine the
-full benchmark with a separate run of all twelve Gutenberg trials
-using local calendar interval formatting. Both runs use the same
-questions, seeds, scoring and network restrictions.
-
-Both models complete all Gutenberg, PostgreSQL and curl trials. Review
-checks title and date assignments, intervals and earlier project names.
-E2B completes all six NASA comparisons. E4B completes two and stops at
-evidence review in the other four. No trial requests approval.
-
-Neither model completes Yellowstone. Three E4B searches select another
-host. Two E2B actions are blocked and seven trials end without enough
-evidence. Reaching the FAQ does not guarantee finding the fact sheet.
-The site's expandable content can remain closed when the harness blocks
-scripts with query parameters. All twelve Eiffel Tower trials receive
-HTTP 403. Results include site availability and the full reply loop.
+snapshots. An initial HTTP 403 stops before the recorded session opens.
+The figures combine the full benchmark with a separate run of all twelve
+Yellowstone trials using caption selection on compressed pages. Both
+runs use the same questions, seeds, scoring and network restrictions.
 Repeated seeds share discovery results within a batch.
+
+Both models complete all NASA, Gutenberg and PostgreSQL trials. Review
+checks measurement and date assignments, intervals and earlier project
+names. One E2B curl trial tries web search during the attached browser
+request and stops without reading the site. No trial requests approval.
+
+Eight Yellowstone trials reach Park Facts, including all six directory
+trials. E2B selects Geography and E4B selects Geology. None verifies an
+open panel. The harness blocks scripts with query parameters, including
+the site's versioned JavaScript. Three E4B searches select a different
+host and one E2B action is blocked. No hidden content counts as evidence.
+
+All twelve Eiffel Tower requests receive HTTP 403. A diagnostic Chromium
+request to the English homepage returns a Cloudflare access denial.
+The response does not identify the specific blocking rule.
 
 ## Sensitive actions
 

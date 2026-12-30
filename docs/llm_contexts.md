@@ -867,6 +867,8 @@ goals retain the full instruction for browser decisions and language selection.
 
 Desktop Chromium uses a dedicated persistent profile. Authentication and
 manual handover stop automated observation and action for the turn.
+An initial HTTP 403 ends the request before the reply loop reads the page.
+Jarvis reports the denial without attempting another route.
 
 An explicit per-request browser session adds a fixed website instruction to
 the FAST router and CHAT planner. The cache key includes this routing query.
@@ -970,11 +972,27 @@ the request alone. Names and unit must occur in the request. If no pair
 qualifies, CHAT can copy a place name from the same request. For up to
 three initial link steps a unique place link or a structured choice of
 fact sheet or common questions index can guide navigation. The latter
-receives the place name and eligible untrusted labels only. A place
-already in the page title suppresses prefix matching. After each of the
-first three place navigations the browser allows 750 ms for menus to
+receives the place name and eligible untrusted labels. When one to twelve
+short visible captions each match a unique link suffix, CHAT can use
+the request and captions to choose a fact sheet before interpreting
+numeric passages. Up to 48 image captions from the scrubbed accessibility
+tree can supply matches for links retained in a compressed view. The
+full link remains subject to normal navigation and approval checks.
+A place already in the page title suppresses prefix matching. After each of the
+first three place navigations the browser allows 1.8 seconds for menus to
 populate before observation. Approval still requires a fresh identical
 snapshot and the same live target.
+
+On a multi-part reading plan without a comparison pair, a desktop
+link-only path can try one collapsed section before evidence follow-ups.
+A unique predicted section name takes priority. Otherwise CHAT receives
+the request and visible eligible button labels, with an abstention option.
+Only an enabled, non-form button with an explicit button type and one
+hidden target named by aria-controls qualifies. The ordinary action risk
+and approval checks apply. The browser rechecks the pinned button and
+panel, then requires the same page, expanded state and visible panel.
+A failed expansion stops the attempt. A fresh visible answer requires
+coverage review even without links. No further actions follow expansion.
 
 For a pair, CHAT can choose an initial parent section using the subject
 names, category and short labels. Shared link prefixes can identify
@@ -983,7 +1001,9 @@ visited URL. A dated catalogue record requires the title in a visible row,
 one matching numeric field and a unique requested date field. A shared
 heading suffix can identify a related catalogue link. For measurements,
 CHAT selects from integers in visible sentences matching the unit using
-the goal, topic and subject. A single repeated candidate instead needs
+the goal and subject. Sentences sharing request words of at least four
+characters beyond the subject names and unit narrow the candidate set
+when available. A single repeated candidate instead needs
 confirmation that a supporting sentence gives the requested quantity.
 The first record's rows or measurement sentence accompany the final
 coverage check. For measurements CHAT receives the labelled values,

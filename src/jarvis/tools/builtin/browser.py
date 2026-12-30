@@ -199,6 +199,19 @@ def action_details(target):
     }""")
 
 
+def _matches_panel(target, panel, expanded):
+    return panel.is_visible() == expanded and target.evaluate(
+        """(e,args) => {
+        const [p,open]=args
+        return e.matches('button[type="button"]:enabled') && !e.form && !e.closest('a,form')
+            && e.getAttribute('aria-expanded')===String(open)
+            && p.isConnected && p.id && e.getAttribute('aria-controls')===p.id
+            && document.getElementById(p.id)===p
+    }""",
+        [panel, expanded],
+    )
+
+
 @dataclass
 class BrowserSession:
     page: object
@@ -220,6 +233,7 @@ class BrowserSession:
     excluded_links: set[str] = field(default_factory=set)
     sections: list[str] = field(default_factory=list)
     cards: dict[str, str] = field(default_factory=dict)
+    captions: list[str] = field(default_factory=list)
     version_section: object | None = None
 
     def surface(self):
@@ -341,6 +355,7 @@ class BrowserSession:
                 tree = block
         self.sections.clear()
         self.cards.clear()
+        self.captions.clear()
         sections = set()
         if len(tree) > 6000:
             # Bind approval to omitted content as well as the visible excerpt.
@@ -400,6 +415,10 @@ class BrowserSession:
                     # Leave space for short, distinct index labels amid long lists of news.
                     sections.update(re.findall(r'(?m)^ *(- link "[^"\d\n]{3,32}":?)$', tree)[:64])
                     self.cards = _card_groups(tree)
+                    # A caption can be omitted by the excerpt while its full link survives.
+                    self.captions = re.findall(
+                        r"(?m)^ *- img [^\n]+\n +- text: ([^\n]{3,48})$", scrub_secrets(tree)
+                    )[:48]
                     sections.update(
                         re.findall(r"(?m)^ *- heading [^\n]+:\n +(- link [^\n]+)", tree)
                     )
@@ -436,7 +455,29 @@ class BrowserSession:
             raise ValueError("Unsupported page size")
         return scrub_secrets(tree)
 
-    def act(self, snapshot, control, value, cancel_event, *, reading=False, return_url=""):
+    def collapsed_sections(self, menu):
+        """Only visible named buttons are candidates. Never read a closed panel."""
+        labels = (
+            self.surface()
+            .locator('button[type="button"][aria-expanded="false"][aria-controls]:visible')
+            .evaluate_all(
+                """nodes => nodes.filter(e=>!e.form && !e.disabled && !e.closest('a,form'))
+            .map(e=>e.getAttribute('aria-label') || e.innerText.trim())"""
+            )
+        )
+        return {c.name: k for k, c in menu.items() if c.role == "button" and c.name in labels}
+
+    def act(
+        self,
+        snapshot,
+        control,
+        value,
+        cancel_event,
+        *,
+        reading=False,
+        return_url="",
+        disclosure=False,
+    ):
         if (
             self.interrupted()
             or self.page.url != self.screen_url
@@ -456,6 +497,25 @@ class BrowserSession:
         # to a replacement element with the same accessible name.
         target = locator.element_handle(timeout=1500)
         details = action_details(target)
+        panel = None
+        if disclosure:
+            if (
+                not self.desktop
+                or control.role != "button"
+                or value
+                or reading
+                or return_url
+                or details["destination"]
+                or details["download"]
+            ):
+                return "denied", None
+            panel = target.evaluate_handle("""e => {
+                const id=e.getAttribute('aria-controls')
+                if (!id || /\\s/.test(id) || document.querySelectorAll('#'+CSS.escape(id)).length!==1) return null
+                return document.getElementById(id)
+            }""").as_element()
+            if not panel or not _matches_panel(target, panel, False):
+                return "denied", None
         if return_url and (
             reading or details["destination"] != return_url or return_url not in self.visited
         ):
@@ -483,6 +543,7 @@ class BrowserSession:
             or locator.count() != 1
             or not locator.evaluate("(node, reviewed) => node === reviewed", target, timeout=1500)
             or details != action_details(target)
+            or (disclosure and not _matches_panel(target, panel, False))
             or self.interrupted()
             or (cancel_event and cancel_event.is_set())
         ):
@@ -493,6 +554,12 @@ class BrowserSession:
             target.fill(value, timeout=2500)
         else:
             target.click(timeout=20000 if control.role == "link" else 2500)
+        if disclosure:
+            if target.get_attribute("aria-expanded") == "true":
+                panel.wait_for_element_state("visible", timeout=1500)
+            if self.page.url != url or not _matches_panel(target, panel, True):
+                debug_log("Browser could not verify an expanded section", "tools")
+                return "denied", None
         return self.outcome(self.page)
 
 

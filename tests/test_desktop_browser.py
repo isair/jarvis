@@ -834,3 +834,33 @@ def test_source_name_can_identify_a_specific_subdomain_over_an_article(monkeypat
         )
         == links[1][1]
     )
+
+
+def test_access_denied_is_not_an_installation_error_or_an_answer(monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    from jarvis import browser_host as host
+
+    page = Mock()
+    page.goto.return_value.status = 403
+
+    @contextmanager
+    def unavailable(cfg, url, *args):
+        host._open_page(page, url)
+        yield
+
+    monkeypatch.setattr(host, "desktop_session", unavailable)
+    monkeypatch.setattr(host, "requested_url", lambda *_: "https://example.org/")
+    run = host.with_desktop_browser(
+        lambda *_args, **_kwargs: pytest.fail("must not read a block page")
+    )
+    answer = run(
+        None,
+        replace(load_settings(), browser_enabled=True),
+        None,
+        "Check the catalogue",
+        None,
+        desktop_source="chat",
+    )
+    assert "403" in answer and "install" not in answer

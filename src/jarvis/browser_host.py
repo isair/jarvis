@@ -149,6 +149,17 @@ def ensure_chromium(executable, panel, pump):
             raise RuntimeError("Chromium installation failed")
 
 
+class SiteAccessDenied(Exception):
+    """The initial document was refused by the site."""
+
+
+def _open_page(page, url):
+    response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    if response and response.status == 403:
+        debug_log("Website refused Chromium access (HTTP 403)", "tools")
+        raise SiteAccessDenied
+
+
 @contextmanager
 def visible_page(panel, url):
     from playwright.sync_api import sync_playwright
@@ -188,7 +199,7 @@ def visible_page(panel, url):
             context.on("page", lambda popup: popup.close())
             if panel.stopped or panel.manual:
                 raise InterruptedError
-            page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            _open_page(page, url)
             debug_log("Opened dedicated Chromium profile", "tools")
             yield page
         finally:
@@ -289,6 +300,12 @@ def with_desktop_browser(run):
             if url:
                 try:
                     stack.enter_context(desktop_session(cfg, url, cancel, active))
+                except SiteAccessDenied:
+                    return (
+                        None
+                        if stopped()
+                        else "The website denied access (HTTP 403). I couldn't read the page."
+                    )
                 except InterruptedError:
                     return None if cancel and cancel.is_set() else "Browser request cancelled."
                 except Exception as exc:  # noqa: BLE001 - never fall back to another tool on launch failure
