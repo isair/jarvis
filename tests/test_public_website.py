@@ -69,8 +69,8 @@ def builder():
 
 
 @pytest.mark.parametrize('base', [
-    'https://barissencan.com/jarvis/',
-    'https://isair.github.io/jarvis/',
+    'https://ilyssa-software.github.io/jarvis/',
+    'https://jarvis.example.org/project/',
     'https://jarvis.example.org/',
 ])
 def test_pages_have_readable_content_and_consistent_discovery_metadata(builder, tmp_path, base):
@@ -101,7 +101,8 @@ def test_pages_have_readable_content_and_consistent_discovery_metadata(builder, 
     assert app['description'] in ' '.join(' '.join(home.visible).split())
     config = json.loads((ROOT / 'website/site.json').read_text())
     assert app['license'] == config['repository'] + '/blob/' + config['source_branch'] + '/LICENSE'
-    assert app['sameAs'] == config['repository']
+    assert app['sameAs'] == 'https://github.com/ilyssa-software/jarvis'
+    assert config['base_url'] == 'https://ilyssa-software.github.io/jarvis/'
     assert 'codeRepository' not in app
     assert app['author']['name'] == config['author']['name']
     assert 'aggregateRating' not in app and 'review' not in app
@@ -109,7 +110,7 @@ def test_pages_have_readable_content_and_consistent_discovery_metadata(builder, 
 
 
 def test_navigation_images_and_social_previews_resolve_inside_the_project_path(builder, tmp_path):
-    base = 'https://barissencan.com/jarvis/'
+    base = 'https://ilyssa-software.github.io/jarvis/'
     output = tmp_path / 'site'
     builder.build_site(output, base_url=base)
     prefix = urlsplit(base).path
@@ -151,16 +152,16 @@ def test_build_refuses_to_overwrite_or_publish_unrelated_files(builder, tmp_path
     unrelated = output / 'unrelated.txt'
     unrelated.write_text('Keep this private fixture unchanged')
     with pytest.raises(ValueError):
-        builder.build_site(output, base_url='https://barissencan.com/jarvis/')
+        builder.build_site(output, base_url='https://ilyssa-software.github.io/jarvis/')
     assert unrelated.read_text() == 'Keep this private fixture unchanged'
     assert not (output / 'index.html').exists()
 
 
 def test_rebuild_updates_all_canonical_urls_and_protects_added_files(builder, tmp_path):
     output = tmp_path / 'site'
-    builder.build_site(output, base_url='https://isair.github.io/jarvis/')
-    builder.build_site(output, base_url='https://barissencan.com/jarvis/')
-    assert 'https://isair.github.io' not in (output / 'sitemap.xml').read_text()
+    builder.build_site(output, base_url='https://old.example.org/jarvis/')
+    builder.build_site(output, base_url='https://ilyssa-software.github.io/jarvis/')
+    assert 'https://old.example.org' not in (output / 'sitemap.xml').read_text()
     unrelated = output / 'unrelated.txt'
     unrelated.write_text('Keep this private fixture unchanged')
     original = (output / 'index.html').read_bytes()
@@ -189,7 +190,7 @@ def test_invalid_page_configuration_cannot_publish_outside_content(builder, monk
     monkeypatch.setattr(builder, 'SOURCE', source)
     output = tmp_path / 'site'
     with pytest.raises(ValueError):
-        builder.build_site(output, base_url='https://barissencan.com/jarvis/')
+        builder.build_site(output, base_url='https://ilyssa-software.github.io/jarvis/')
     assert not output.exists()
     assert not (tmp_path / 'escaped').exists()
     assert private.read_text() == 'Private fixture must not be published'
@@ -203,7 +204,7 @@ def test_output_symlink_does_not_modify_its_target(builder, tmp_path):
     output = tmp_path / 'site'
     output.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError):
-        builder.build_site(output, base_url='https://barissencan.com/jarvis/')
+        builder.build_site(output, base_url='https://ilyssa-software.github.io/jarvis/')
     assert private.read_text() == 'Keep this private fixture unchanged'
     assert not (outside / 'index.html').exists()
 

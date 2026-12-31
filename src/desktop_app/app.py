@@ -895,7 +895,7 @@ def show_crash_report_dialog(crash_content: str) -> None:
                     'body': body,
                     'labels': 'bug,crash'
                 })
-                url = f"https://github.com/isair/jarvis/issues/new?{params}"
+                url = f"https://github.com/ilyssa-software/jarvis/issues/new?{params}"
 
                 webbrowser.open(url)
                 self.accept()

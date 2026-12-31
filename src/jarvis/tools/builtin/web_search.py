@@ -640,7 +640,7 @@ def _wikipedia_summary(
     lang = _wikipedia_language(lang)
     headers = {
         "Accept": "application/json",
-        "User-Agent": "JarvisSearch/1.0 (https://github.com/isair/jarvis)",
+        "User-Agent": "JarvisSearch/1.0 (https://github.com/ilyssa-software/jarvis)",
     }
     try:
         import urllib.parse

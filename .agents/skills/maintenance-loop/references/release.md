@@ -15,10 +15,10 @@ or unavailable API data cannot establish an empty batch.
 git rev-parse origin/main origin/develop
 git merge-base --is-ancestor origin/main origin/develop
 git log --reverse --format='%H %cs %s%n%b' origin/main..origin/develop
-gh api repos/isair/jarvis/releases/latest --jq '{tag_name,published_at,html_url,assets:[.assets[]|{name,state,size}]}'
-gh api repos/isair/jarvis/releases/tags/latest --jq '{tag_name,prerelease,assets:[.assets[]|{name,state,size}]}'
-gh run list -R isair/jarvis --branch main --workflow release.yml --limit 3
-gh run list -R isair/jarvis --branch develop --commit "$(git rev-parse origin/develop)"
+gh api repos/ilyssa-software/jarvis/releases/latest --jq '{tag_name,published_at,html_url,assets:[.assets[]|{name,state,size}]}'
+gh api repos/ilyssa-software/jarvis/releases/tags/latest --jq '{tag_name,prerelease,assets:[.assets[]|{name,state,size}]}'
+gh run list -R ilyssa-software/jarvis --branch main --workflow release.yml --limit 3
+gh run list -R ilyssa-software/jarvis --branch develop --commit "$(git rev-parse origin/develop)"
 ```
 
 - The API's latest stable release and the moving prerelease **tag** `latest`
@@ -62,7 +62,7 @@ limits of the grant.
   downloads from the stable build path. An unexplained relevant failure or
   missing platform blocks a claim of readiness.
 - Check for an existing exact validation run first. When authorised and
-  needed, use `gh workflow run release-smoke.yml -R isair/jarvis --ref develop -f validate_only=true`.
+  needed, use `gh workflow run release-smoke.yml -R ilyssa-software/jarvis --ref develop -f validate_only=true`.
   Verify the trusted workflow and input before dispatch. Check concurrent
   runs first because a new dispatch can cancel an existing one. Verify the
   run's actual SHA, validation mode and smoke steps on Windows x64, both

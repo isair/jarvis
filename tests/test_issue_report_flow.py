@@ -60,6 +60,7 @@ def test_preview_matches_public_report_and_logs_are_optional(qapp, monkeypatch):
     assert 'Troubleshooting details omitted' in body
     dialog.review_button.click()
     dialog.open_button.click()
+    assert opened[0].startswith('https://github.com/ilyssa-software/jarvis/issues/new?')
     query = urllib.parse.parse_qs(urllib.parse.urlparse(opened[0]).query)
     assert query['title'] == ['Voice fails to respond']
     assert query['body'] == [body]
