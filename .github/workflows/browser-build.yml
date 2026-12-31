@@ -29,10 +29,10 @@ jobs:
         run: |
           @"
           # Auto-generated at build time
-          VERSION = "dev-d27fa147"
+          VERSION = "dev-73a67b94"
           RELEASE_CHANNEL = "develop"
           "@ | Out-File -FilePath src/jarvis/_version.py -Encoding utf8
-          Write-Host "Generated version file with VERSION=dev-d27fa147, RELEASE_CHANNEL=develop"
+          Write-Host "Generated version file with VERSION=dev-73a67b94, RELEASE_CHANNEL=develop"
 
       - name: 📦 Install dependencies
         run: |
@@ -85,7 +85,7 @@ jobs:
       - name: 📦 Build Windows installer
         if: always()
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="dev-d27fa147" installer\windows\jarvis_setup.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="dev-73a67b94" installer\windows\jarvis_setup.iss
 
       - name: 📦 Package installer as Jarvis-Windows-x64.zip
         if: always()
@@ -140,10 +140,10 @@ jobs:
         run: |
           cat > src/jarvis/_version.py << EOF
           # Auto-generated at build time
-          VERSION = "dev-d27fa147"
+          VERSION = "dev-73a67b94"
           RELEASE_CHANNEL = "develop"
           EOF
-          echo "Generated version file with VERSION=dev-d27fa147, RELEASE_CHANNEL=develop"
+          echo "Generated version file with VERSION=dev-73a67b94, RELEASE_CHANNEL=develop"
 
       - name: 📦 Install Python dependencies
         run: |

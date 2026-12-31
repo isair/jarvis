@@ -32,7 +32,10 @@ original = BrowserType.launch_persistent_context
 
 
 def fixture(self, path, *a, **kw):
-    assert Path(path) == Path.home() / ".jarvis-chromium"
+    system = kw.get("executable_path")
+    if system:
+        assert sys.platform == "linux" and str(system) == "/opt/google/chrome/chrome"
+    assert Path(path) == Path.home() / (".jarvis-chromium-system" if system else ".jarvis-chromium")
     assert (
         kw["chromium_sandbox"]
         and not kw["accept_downloads"]
@@ -137,6 +140,12 @@ def poll():
         QTimer.singleShot(600, ui.stop.click)
         return
     if not ui.allow.isVisible():
+        return
+    if sys.platform == "linux" and ui.details.toPlainText().startswith(
+        "Linux blocked Chromium’s sandbox. Use the installed Google Chrome"
+    ):
+        note("Allow separate sandboxed browser")
+        ui.allow.click()
         return
     if not decisions:
         failed.append("Unexpected confirmation")

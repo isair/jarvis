@@ -29,7 +29,13 @@ visited = []
 
 
 def restricted(self, path, *a, **kw):
-    assert Path(path) == Path.home() / ".jarvis-chromium" and kw["chromium_sandbox"]
+    system = kw.get("executable_path")
+    if system:
+        assert sys.platform == "linux" and str(system) == "/opt/google/chrome/chrome"
+    assert (
+        Path(path) == Path.home() / (".jarvis-chromium-system" if system else ".jarvis-chromium")
+        and kw["chromium_sandbox"]
+    )
     ctx = original(self, path, *a, **kw)
 
     def restrict(route):
@@ -109,6 +115,12 @@ def process():
     if time.monotonic() > deadline:
         raise TimeoutError(state)
     if ui.isVisible() and ui.allow.isVisible():
+        if sys.platform == "linux" and ui.details.toPlainText().startswith(
+            "Linux blocked Chromium’s sandbox. Use the installed Google Chrome"
+        ):
+            note("Allow separate sandboxed browser")
+            ui.allow.click()
+            return
         note("Unexpected panel", ui.details.toPlainText())
         ui.stop.click()
         raise AssertionError("Unexpected approval")
