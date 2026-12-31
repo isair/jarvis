@@ -1,7 +1,7 @@
 {
   "name": "Jarvis",
-  "base_url": "https://barissencan.com/jarvis/",
-  "repository": "https://github.com/isair/jarvis",
+  "base_url": "https://ilyssa-software.github.io/jarvis/",
+  "repository": "https://github.com/ilyssa-software/jarvis",
   "summary": "Jarvis is a local AI assistant for macOS, Windows and Linux. Talk naturally, chat by text, remember past conversations and dictate into other apps, with models and memory on hardware you control.",
   "pages": [
     {

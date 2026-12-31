@@ -821,7 +821,7 @@ class TestWikipediaSummaryHelper:
 
         def provider(url, *, headers, **kwargs):
             client = headers.get("User-Agent", "")
-            if "Jarvis" not in client or "https://github.com/isair/jarvis" not in client or "Mozilla" in client:
+            if "Jarvis" not in client or "https://github.com/ilyssa-software/jarvis" not in client or "Mozilla" in client:
                 return Mock(status_code=429)
             if "params" in kwargs:
                 return self._mk_search(["Possessor"])

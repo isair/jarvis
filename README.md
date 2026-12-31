@@ -4,12 +4,12 @@
 
 ### Your intelligence. Your hardware.
 
-A private, local-first AI assistant with voice and text chat.<br>
+A private, local-first AI assistant from [Ilyssa Software](https://ilyssa.software/#jarvis).<br>
 Talk naturally, as if Jarvis were a third person in the room.
 
 **Voice-first · Local AI · Personal memory · No subscription**
 
-[**Download Jarvis →**](https://github.com/isair/jarvis/releases) &nbsp; · &nbsp; [Website](https://barissencan.com/jarvis/) &nbsp; · &nbsp; [Get started](#quick-install) &nbsp; · &nbsp; [Explore the app](#inside-jarvis) &nbsp; · &nbsp; [Support the project](#support)
+[**Download Jarvis →**](https://github.com/ilyssa-software/jarvis/releases) &nbsp; · &nbsp; [Website](https://ilyssa-software.github.io/jarvis/) &nbsp; · &nbsp; [Get started](#quick-install) &nbsp; · &nbsp; [Explore the app](#inside-jarvis) &nbsp; · &nbsp; [Support the project](#support)
 
 </div>
 
@@ -31,7 +31,7 @@ Your diary and knowledge graph stay on your computer. Speech and chat models run
 
 ## Quick Install
 
-**1. Download the app.** Choose your platform from [GitHub Releases](https://github.com/isair/jarvis/releases).
+**1. Download the app.** Choose your platform from [GitHub Releases](https://github.com/ilyssa-software/jarvis/releases).
 
 | Platform | Package | Open |
 | :--- | :--- | :--- |
@@ -132,9 +132,9 @@ Open Chat for silent replies in the same conversation. **Pause Voice Listening**
 Jarvis is developed primarily on macOS. Windows and Linux behaviour may differ. See the [evaluation results](EVALS.md) for tested capabilities.
 
 - **Accuracy and speed depend on your models and hardware.** Smaller models can miss parts of complex requests, and slow speech recognition can drop utterances.
-- **Dictation is unavailable on macOS 26+** ([#172](https://github.com/isair/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
-- **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/isair/jarvis/issues/24)).
-- **No mobile app** is available ([#17](https://github.com/isair/jarvis/issues/17)).
+- **Dictation is unavailable on macOS 26+** ([#172](https://github.com/ilyssa-software/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
+- **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/ilyssa-software/jarvis/issues/24)).
+- **No mobile app** is available ([#17](https://github.com/ilyssa-software/jarvis/issues/17)).
 
 ## Configuration
 
@@ -241,7 +241,7 @@ Enable **Settings → Features → Low Power Mode**. It skips LLM startup warmup
 Source installations require Python 3.11 or later.
 
 ```bash
-git clone https://github.com/isair/jarvis.git
+git clone https://github.com/ilyssa-software/jarvis.git
 cd jarvis
 
 # macOS
@@ -271,7 +271,7 @@ The capture script uses the real widgets and illustrative data, isolates configu
 
 </details>
 
-[Evaluation results](EVALS.md) · [Report a bug](https://github.com/isair/jarvis/issues) · [Contribute](https://github.com/isair/jarvis/pulls)
+[Evaluation results](EVALS.md) · [Report a bug](https://github.com/ilyssa-software/jarvis/issues) · [Contribute](https://github.com/ilyssa-software/jarvis/pulls)
 
 ## Privacy & Storage
 
@@ -305,8 +305,8 @@ These options are not a network firewall. Other online tools and app update chec
 
 ## Support
 
-Jarvis is **free for personal use**. For commercial use, [get in touch](mailto:baris@writeme.com).
+Jarvis is [free for non-commercial use](LICENSE). [Enquire about a commercial licence](mailto:baris@writeme.com?subject=Jarvis%20commercial%20licence).
 
 If it earns a place on your desktop, help keep it growing.
 
-[**Sponsor on GitHub**](https://github.com/sponsors/isair) · [Buy a coffee](https://ko-fi.com/isair) · [Join the discussion](https://github.com/isair/jarvis/discussions)
+[**Sponsor on GitHub**](https://github.com/sponsors/isair) · [Buy a coffee](https://ko-fi.com/isair) · [Join the discussion](https://github.com/ilyssa-software/jarvis/discussions)

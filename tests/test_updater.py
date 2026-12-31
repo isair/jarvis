@@ -122,7 +122,7 @@ class TestCheckForUpdates:
                 "name": "v1.0.0",
                 "draft": False,
                 "prerelease": False,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/v1.0.0",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/v1.0.0",
                 "body": "Release notes",
                 "assets": [
                     {
@@ -137,10 +137,11 @@ class TestCheckForUpdates:
         mock_response.raise_for_status = MagicMock()
 
         with patch("desktop_app.updater.get_version", return_value=("1.0.0", "stable")):
-            with patch("requests.get", return_value=mock_response):
+            with patch("requests.get", return_value=mock_response) as fetch:
                 with patch("sys.platform", "darwin"):
                     with patch("platform.machine", return_value="arm64"):
                         status = check_for_updates()
+                        assert fetch.call_args.args[0] == "https://api.github.com/repos/ilyssa-software/jarvis/releases"
                         assert status.update_available is False
                         assert status.current_version == "1.0.0"
 
@@ -154,7 +155,7 @@ class TestCheckForUpdates:
                 "name": "v1.1.0",
                 "draft": False,
                 "prerelease": False,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/v1.1.0",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/v1.1.0",
                 "body": "Release notes",
                 "assets": [
                     {
@@ -187,7 +188,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": "Dev release notes",
                 "assets": [
                     {
@@ -220,7 +221,7 @@ class TestCheckForUpdates:
                 "name": "v2.0.0",
                 "draft": True,  # Draft release
                 "prerelease": False,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/v2.0.0",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/v2.0.0",
                 "body": "Release notes",
                 "assets": [
                     {
@@ -265,7 +266,7 @@ class TestCheckForUpdates:
                 "name": "v1.1.0",
                 "draft": False,
                 "prerelease": False,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/v1.1.0",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/v1.1.0",
                 "body": "Release notes",
                 "assets": [
                     {
@@ -298,7 +299,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": "Dev release notes",
                 "assets": [
                     {
@@ -333,7 +334,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": "Dev release notes",
                 "assets": [
                     {
@@ -366,7 +367,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": "Dev release notes",
                 "assets": [
                     {
@@ -402,7 +403,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": f"Dev release notes\n\n**Commit**: {installed_sha}",
                 "assets": [
                     {
@@ -437,7 +438,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": f"Dev release notes\n\n**Commit**: {release_sha}",
                 "assets": [
                     {
@@ -473,7 +474,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": f"Dev release notes\n\n**Commit**: {release_sha}",
                 "assets": [
                     {
@@ -506,7 +507,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": "Dev release notes",  # No **Commit** stamp
                 "assets": [
                     {
@@ -542,7 +543,7 @@ class TestCheckForUpdates:
                 "name": "Latest Development Build",
                 "draft": False,
                 "prerelease": True,
-                "html_url": "https://github.com/isair/jarvis/releases/tag/latest",
+                "html_url": "https://github.com/ilyssa-software/jarvis/releases/tag/latest",
                 "body": f"Dev release notes\n\n**Commit**: {release_sha}",
                 "assets": [
                     {
@@ -776,8 +777,8 @@ class TestReleaseInfo:
             version="1.2.3",
             name="Version 1.2.3",
             prerelease=False,
-            html_url="https://github.com/isair/jarvis/releases/tag/v1.2.3",
-            download_url="https://github.com/isair/jarvis/releases/download/v1.2.3/Jarvis.zip",
+            html_url="https://github.com/ilyssa-software/jarvis/releases/tag/v1.2.3",
+            download_url="https://github.com/ilyssa-software/jarvis/releases/download/v1.2.3/Jarvis.zip",
             asset_name="Jarvis-macOS-arm64.zip",
             asset_size=52428800,
             release_notes="## Changes\n- Bug fixes",
