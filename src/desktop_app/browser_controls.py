@@ -77,6 +77,7 @@ class BrowserControls(QDialog):
             {
                 "confirm": "Allow this action once? Check the site and details below.",
                 "install": "Downloading Chromium for Jarvis…",
+                "blocked": "Site blocked access. Take over within 12 seconds or Jarvis will close the browser.",
                 "working": "Jarvis is browsing. Take over before interacting.",
                 "manual": "You have control. Finish closes Chromium. Limit of 15 minutes.",
             }[mode]

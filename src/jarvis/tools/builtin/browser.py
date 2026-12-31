@@ -46,6 +46,89 @@ def _read_tree(locator, deadline, stage, timeout=3000):
         raise SnapshotTimeout(stage) from exc
 
 
+class PageConnectionError(RuntimeError):
+    """A failed document load cannot provide evidence."""
+
+    def __init__(self):
+        super().__init__(
+            "I couldn't connect to the page. Check the connection or share another public link."
+        )
+
+
+class SiteAccessDenied(Exception):
+    """Never expose a refused document as evidence."""
+
+    def __init__(self, status):
+        super().__init__(
+            f"The website blocked access (HTTP {status}). I couldn't read it. "
+            "Please share another public link from that site or paste the relevant text."
+        )
+
+
+def navigate_read(page, url, navigate, interrupted):
+    """Reconnect a single unsent GET without replaying the originating action."""
+    from playwright.sync_api import Error
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    target = urlsplit(url)
+    if (
+        target.scheme != "https"
+        or target.username is not None
+        or target.query
+        or target.fragment
+        or scrub_secrets(url) != url
+    ):
+        return navigate()
+
+    requests = []
+
+    def observe(request):
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            requests.append(request)
+
+    def unsent():
+        return (
+            len(requests) == 1
+            and requests[0].method == "GET"
+            and requests[0].url == url
+            and requests[0].redirected_from is None
+            and requests[0].failure
+            in {
+                "net::ERR_NAME_NOT_RESOLVED",
+                "net::ERR_CONNECTION_REFUSED",
+                "net::ERR_INTERNET_DISCONNECTED",
+                "net::ERR_ADDRESS_UNREACHABLE",
+            }
+            and requests[0].response() is None
+        )
+
+    page.on("request", observe)
+    try:
+        try:
+            response = navigate()
+        except PlaywrightTimeout:
+            raise
+        except Error:
+            if not unsent():
+                raise
+        else:
+            if not unsent():
+                return response
+        if interrupted():
+            raise InterruptedError
+        # The failed navigation event can precede Chromium's error document.
+        page.wait_for_timeout(350)
+        if interrupted() or page.url != "chrome-error://chromewebdata/" or not unsent():
+            raise InterruptedError
+    finally:
+        page.remove_listener("request", observe)
+
+    if interrupted():
+        raise InterruptedError
+    debug_log("Reconnecting an unsent browser read once", "tools")
+    return page.goto(url, wait_until="commit", timeout=20000)
+
+
 class SignInRequired(Exception):
     """Stop before reading an authentication page."""
 
@@ -397,6 +480,8 @@ class BrowserSession:
         if self.interrupted():
             raise InterruptedError
         self.screen_url = self.page.url
+        if self.desktop and self.screen_url.startswith("chrome-error:"):
+            raise PageConnectionError
         if self.desktop:
             deadline = self._wait_for_ready_page()
         else:
@@ -625,6 +710,13 @@ class BrowserSession:
             if len(value) > 512 or (target.get_attribute("type") or "").lower() == "password":
                 return "denied", None
             target.fill(value, timeout=2500)
+        elif self.desktop and reading:
+            navigate_read(
+                self.page,
+                details["destination"],
+                lambda: target.click(timeout=20000),
+                lambda: self.interrupted() or (cancel_event and cancel_event.is_set()),
+            )
         else:
             target.click(timeout=20000 if control.role == "link" else 2500)
         if disclosure:

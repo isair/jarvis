@@ -836,7 +836,9 @@ def test_source_name_can_identify_a_specific_subdomain_over_an_article(monkeypat
     )
 
 
-@pytest.mark.parametrize("failure, expected", [("denied", "403"), ("timeout", "too long")])
+@pytest.mark.parametrize(
+    "failure, expected", [("denied", "403"), ("timeout", "too long"), ("network", "connect")]
+)
 def test_failed_open_never_reads_the_page_or_reports_an_installation_error(
     monkeypatch, failure, expected
 ):
@@ -850,6 +852,10 @@ def test_failed_open_never_reads_the_page_or_reports_an_installation_error(
         from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
         page.goto.side_effect = PlaywrightTimeout("navigation stalled")
+    elif failure == "network":
+        from playwright.sync_api import Error
+
+        page.goto.side_effect = Error("Page.goto: net::ERR_CONNECTION_RESET")
     else:
         page.goto.return_value.status = 403
 
@@ -889,3 +895,42 @@ def test_cold_local_model_can_route_without_relaxing_site_validation(monkeypatch
         discovery.site_request(cfg, "Read the opening hours from Atlas Library") == "Atlas Library"
     )
     assert not discovery.site_request(cfg, "Read the opening hours from North Museum")
+
+
+def test_temporary_dns_failure_rechecks_all_addresses(monkeypatch):
+    import socket
+
+    def lookup(*args, **kwargs):
+        value = next(results)
+        if value is None:
+            raise socket.gaierror(socket.EAI_AGAIN, "temporary failure")
+        return [(0, 0, 0, "", (ip, 443)) for ip in value]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    for addresses, expected in [
+        (["93.184.216.34"], True),
+        (["93.184.216.34", "127.0.0.1"], False),
+        (None, False),
+    ]:
+        results = iter([None, addresses])
+        assert public_https("https://museum.invalid/") is expected
+
+
+def test_refusal_only_offers_terminal_handover(tmp_path, qapp):
+    from desktop_app.browser_controls import BrowserControls
+
+    folder = tmp_path / "session"
+    folder.mkdir()
+    panel = Panel(folder, None)
+    controls = BrowserControls(tmp_path)
+
+    def choose():
+        controls.poll()
+        assert "blocked" in controls.status.text().lower()
+        assert not controls.allow.isVisible()
+        assert controls.take.isVisible()
+        controls.take.click()
+
+    panel.offer_takeover(choose)
+    assert panel.manual
+    controls.close()

@@ -240,7 +240,17 @@ def trial(case, model, seed, port, folder, searches, directory):
                 if response.request.is_navigation_request():
                     row["http_status"] = response.status
 
+            page = context.pages[0]
+
+            def failed_navigation(request):
+                if request.is_navigation_request() and request.frame == page.main_frame:
+                    code = request.failure or ""
+                    row.setdefault("navigation_errors", []).append(
+                        code if re.fullmatch(r"net::ERR_[A-Z_0-9]+", code) else "unknown"
+                    )
+
             context.pages[0].on("response", response_status)
+            context.pages[0].on("requestfailed", failed_navigation)
         context.pages[0].route(
             "**/*",
             lambda r: (

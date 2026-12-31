@@ -9,7 +9,9 @@ from urllib.parse import unquote, urlsplit
 from ..debug import debug_log
 from ..llm import Tier, extract_text_from_response, get_llm_backend, resolve_model
 from ..tools.builtin.browser import (
+    PageConnectionError,
     SignInRequired,
+    SiteAccessDenied,
     _reading_excerpt,
     controls,
     current_browser,
@@ -1481,6 +1483,8 @@ def run_browser_steps(cfg, goal, cancel_event):
             if evidence
             else _failure("No browser answer available.")
         )
+    except (SiteAccessDenied, PageConnectionError) as exc:
+        return _failure(str(exc))
     except SignInRequired:
         session.take_over()
         return _failure("You need to sign in to continue. I stopped before entering any details.")

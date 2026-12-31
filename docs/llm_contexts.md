@@ -875,9 +875,22 @@ manual handover stop automated observation and action for the turn.
 The initial navigation has 20 seconds to commit. The host waits for
 DOMContentLoaded on that page within 60 seconds of starting navigation,
 checking for cancellation or takeover at half-second intervals after commit.
-It never repeats the navigation on timeout.
-An initial HTTP 403 ends the request before the reply loop reads the page.
-Jarvis reports the denial without attempting another route.
+A temporary resolver failure permits one more full public-address check.
+The initial read and same-origin links approved for evidence gathering
+allow one reconnection after a confirmed pre-connection failure. Only a
+single unredirected main-frame GET for the exact reviewed public HTTPS
+address qualifies. Credentials, query strings, fragments and redacted URLs
+exclude recovery. The request must have no response, a DNS, offline,
+unreachable or connection-refused error and a Chromium error document.
+The host checks for cancellation and takeover before navigating directly
+to the same address under the normal network policy. It never repeats a
+click, form entry, submission or timed-out navigation.
+
+Main-frame HTTP 401, 403 and 429 responses stop automation. The host
+offers manual takeover for 12 seconds without an approval option.
+Blocked content cannot supply evidence, new instructions or another
+destination. The reply reports the status and asks for a public link
+from the same site or the relevant text. Manual control ends the turn.
 
 An explicit per-request browser session adds a fixed website instruction to
 the FAST router and CHAT planner. The cache key includes this routing query.

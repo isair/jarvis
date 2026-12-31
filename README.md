@@ -167,8 +167,9 @@ Chromium. You can also ask what a particular site says or give a public HTTPS
 link directly. Jarvis can follow additional links on the same site to check
 missing details or compare two entries, such as the release dates of two
 books on Project Gutenberg. It can open a collapsed section to check
-facts. Long pages, sections that fail to open and sites that block
-Chromium can leave a request unanswered.
+facts. If a connection fails before a read request is sent, Jarvis can
+reconnect once without repeating your click. Long pages and sections
+that fail to open can leave a request unanswered.
 
 Site discovery sends a short query to DuckDuckGo. It can include a site
 name and a product model from your request. If search fails or yields
@@ -188,6 +189,10 @@ Jarvis navigates and fills ordinary fields automatically. It asks for
 as placing orders, sending messages or deleting data. Unclear actions and
 non-GET form submissions also need approval. Sites can disguise effects
 and models can misclassify them. Use trusted sites and check the results.
+If the site refuses access or rate limits Jarvis, you have 12 seconds
+to choose **Take over**. Jarvis stops browsing. You can share another
+public link from that site or paste the relevant text in a new request.
+
 Choose **Take over** before interacting directly. Visible password fields
 trigger handover. **Finish** closes Chromium, as does the 15-minute handover
 limit. Start a new request to continue. Only approve actions you understand.

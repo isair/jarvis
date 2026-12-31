@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -15,8 +16,14 @@ from uuid import uuid4
 
 from .debug import debug_log
 from .llm import get_llm_backend
-from .tools.builtin.browser import browser_session, current_browser
-from .tools.public_http import _is_public_url
+from .tools.builtin.browser import (
+    PageConnectionError,
+    SiteAccessDenied,
+    browser_session,
+    current_browser,
+    navigate_read,
+)
+from .tools.public_http import _page_target, _public_addresses
 from .utils.redact import scrub_secrets
 
 
@@ -62,13 +69,18 @@ def requested_url(cfg, text, source, stopped=lambda: False):
 def public_https(url):
     try:
         target = urlsplit(url)
-        return (
-            target.scheme == "https"
-            and target.username is None
-            and "\\" not in url
-            and _is_public_url(url)
-        )
-    except ValueError:
+        if target.scheme != "https" or target.username is not None or "\\" in url:
+            return False
+        host, port = _page_target(url)
+        try:
+            _public_addresses(host, port)
+        except socket.gaierror as exc:
+            if exc.errno != socket.EAI_AGAIN:
+                raise
+            debug_log("Rechecking public addresses after temporary DNS failure", "tools")
+            _public_addresses(host, port)
+        return True
+    except (ValueError, OSError):
         return False
 
 
@@ -98,6 +110,14 @@ class Panel:
         temp = self.folder / "pending"
         temp.write_text(json.dumps([self.token, mode, detail]), encoding="utf-8")
         temp.replace(self.folder / "request")
+
+    def offer_takeover(self, pump):
+        if self.manual or self.stopped:
+            return
+        self.show("blocked")
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and not self.stopped and not self.manual:
+            pump()
 
     def ask(self, detail, pump):
         if self.manual or self.stopped:
@@ -149,11 +169,8 @@ def ensure_chromium(executable, panel, pump):
             raise RuntimeError("Chromium installation failed")
 
 
-class SiteAccessDenied(Exception):
-    """The initial document was refused by the site."""
-
-
 DOCUMENT_READY_SECONDS = 60
+_REFUSALS = {401, 403, 429}
 
 
 class PageOpenTimeout(TimeoutError):
@@ -161,19 +178,23 @@ class PageOpenTimeout(TimeoutError):
 
 
 def _open_page(page, url, interrupted):
+    from playwright.sync_api import Error
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
     if interrupted():
         raise InterruptedError
     deadline = time.monotonic() + DOCUMENT_READY_SECONDS
-    # Issue a single navigation. A slow parser must never trigger another request.
+    # A slow parser must never trigger another request.
     try:
-        response = page.goto(url, wait_until="commit", timeout=20000)
+        response = navigate_read(
+            page, url, lambda: page.goto(url, wait_until="commit", timeout=20000), interrupted
+        )
     except PlaywrightTimeout as exc:
         raise PageOpenTimeout("navigation") from exc
-    if response and response.status == 403:
-        debug_log("Website refused Chromium access (HTTP 403)", "tools")
-        raise SiteAccessDenied
+    except Error as exc:
+        raise PageConnectionError from exc
+    if response and response.status in _REFUSALS:
+        raise SiteAccessDenied(response.status)
 
     committed = page.url
     while True:
@@ -275,8 +296,26 @@ def desktop_session(cfg, url, cancel, active):
                 )
                 return allowed
 
+            refusal = None
+
+            def observe(response):
+                nonlocal refusal
+                if (
+                    response.status in _REFUSALS
+                    and response.request.is_navigation_request()
+                    and response.frame == page.main_frame
+                ):
+                    refusal = response.status
+                    debug_log(f"Browser stopped on HTTP {refusal}", "tools")
+
+            page.on("response", observe)
+
             def interrupted():
-                return panel.manual or panel.stopped or page.is_closed()
+                if panel.manual or panel.stopped or page.is_closed():
+                    return True
+                if refusal:
+                    raise SiteAccessDenied(refusal)
+                return False
 
             try:
                 _open_page(page, url, interrupted)
@@ -287,6 +326,9 @@ def desktop_session(cfg, url, cancel, active):
                     session.take_over = lambda: (panel.folder / "manual").touch()
                     yield session
             finally:
+                page.remove_listener("response", observe)
+                if refusal and not page.is_closed():
+                    panel.offer_takeover(pump)
                 if panel.manual and not panel.stopped and not page.is_closed():
                     debug_log("Chromium control transferred to user", "tools")
                     panel.show("manual")
@@ -337,12 +379,8 @@ def with_desktop_browser(run):
                         if stopped()
                         else "The website took too long to load. I couldn't read the page."
                     )
-                except SiteAccessDenied:
-                    return (
-                        None
-                        if stopped()
-                        else "The website denied access (HTTP 403). I couldn't read the page."
-                    )
+                except (SiteAccessDenied, PageConnectionError) as exc:
+                    return None if stopped() else str(exc)
                 except InterruptedError:
                     return None if cancel and cancel.is_set() else "Browser request cancelled."
                 except Exception as exc:  # noqa: BLE001 - never fall back to another tool on launch failure
