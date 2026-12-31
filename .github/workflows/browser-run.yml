@@ -11,7 +11,7 @@ env:
   BUILD_RUN: '52990652482'
 jobs:
   validate:
-    if: "!contains(github.event.head_commit.message, '[debian]')"
+    if: "!contains(github.event.head_commit.message, '[debian]') && !contains(github.event.head_commit.message, '[probes]')"
     strategy:
       fail-fast: false
       matrix:

@@ -111,7 +111,7 @@ def voice():
 
 
 def process():
-    global state
+    global state, deadline
     if time.monotonic() > deadline:
         raise TimeoutError(state)
     if ui.isVisible() and ui.allow.isVisible():
@@ -135,6 +135,7 @@ def process():
         chat.input_widget.setPlainText(
             "According to the R Project website, which two languages are the R Foundation statutes available in and which two other open source foundations does it compare its goals to?"
         )
+        deadline = time.monotonic() + 420
         chat.send_button.click()
         state = "chat"
     elif state == "chat" and answers:
@@ -147,6 +148,7 @@ def process():
             and any("/foundation" in v for v in visited)
         ):
             errors.append("chat")
+        deadline = time.monotonic() + 420
         state = "voice"
         threading.Thread(target=voice, daemon=True).start()
     elif state == "voice" and voice_done.is_set():

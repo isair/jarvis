@@ -78,24 +78,24 @@ jobs:
           Write-Host "Smoke test passed"
 
       - name: 🛠️ Install Inno Setup
-        if: always()
+        if: contains(github.event.head_commit.message, '[probes]') == false
         run: |
           choco install innosetup -y
 
       - name: 📦 Build Windows installer
-        if: always()
+        if: contains(github.event.head_commit.message, '[probes]') == false
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="dev-ba4242d0" installer\windows\jarvis_setup.iss
 
       - name: 📦 Package installer as Jarvis-Windows-x64.zip
-        if: always()
+        if: contains(github.event.head_commit.message, '[probes]') == false
         run: |
           Copy-Item dist\Jarvis-Setup-x64.exe dist\Jarvis.exe
           cd dist
           Compress-Archive -Path Jarvis.exe -DestinationPath Jarvis-Windows-x64.zip
 
       - name: 📤 Upload Windows artifact
-        if: always()
+        if: contains(github.event.head_commit.message, '[probes]') == false
         uses: actions/upload-artifact@v7
         with:
           name: Jarvis-Windows
@@ -174,13 +174,13 @@ jobs:
 
       - name: 📦 Package Linux build
         id: package-linux
-        if: always() && steps.linux-glibc.outcome == 'success'
+        if: contains(github.event.head_commit.message, '[probes]') == false && steps.linux-glibc.outcome == 'success'
         run: |
           cd dist
           tar -czf Jarvis-Linux-x64.tar.gz Jarvis/
 
       - name: 📤 Upload Linux artifact
-        if: always() && steps.package-linux.outcome == 'success'
+        if: contains(github.event.head_commit.message, '[probes]') == false && steps.package-linux.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: Jarvis-Linux

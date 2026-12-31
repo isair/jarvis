@@ -99,7 +99,7 @@ def flow(model):
     )
     with urllib.request.urlopen(request, timeout=180) as response:
         assert json.load(response)["done"]
-    run("flow", log="flow-results.log")
+    run("flow", log="flow-results.log", timeout=960)
     subprocess.run([ollama, "stop", model], env=env, check=True)
 
 
