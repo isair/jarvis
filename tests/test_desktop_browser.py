@@ -1055,8 +1055,11 @@ def test_linux_sandbox_failure_requires_consent_and_a_private_profile(tmp_path, 
 
     monkeypatch.setattr(panel, "ask", decide)
 
+    proxy = {"server": "http://127.0.0.1:12345"}
+
     class Browser:
         def launch_persistent_context(self, path, **options):
+            assert options["proxy"] == proxy
             assert options["chromium_sandbox"] and not options["accept_downloads"]
             assert not options["headless"] and options["service_workers"] == "block"
             if path == profile:
@@ -1070,13 +1073,13 @@ def test_linux_sandbox_failure_requires_consent_and_a_private_profile(tmp_path, 
         except OSError:
             pytest.skip("System cannot create directory symlinks")
         with pytest.raises(ValueError):
-            host.launch_browser(Browser(), profile, panel, {"server": "http://127.0.0.1:12345"})
+            host.launch_browser(Browser(), profile, panel, proxy)
     elif choice == "allow":
-        assert host.launch_browser(Browser(), profile, panel, {"server": "http://127.0.0.1:12345"}) == tmp_path / "jarvis-system"
+        assert host.launch_browser(Browser(), profile, panel, proxy) == tmp_path / "jarvis-system"
     else:
         expected = Error if choice in {"missing", "other_error"} else InterruptedError
         with pytest.raises(expected):
-            host.launch_browser(Browser(), profile, panel, {"server": "http://127.0.0.1:12345"})
+            host.launch_browser(Browser(), profile, panel, proxy)
 
 
 @pytest.mark.parametrize("setting,model", [("fast_model", "example:cloud"), ("llm_chat_model", "example-cloud")])
@@ -1088,3 +1091,39 @@ def test_browser_rejects_cloud_models_before_opening_a_site(setting, model, monk
     with pytest.raises(ValueError, match="Local model"):
         with host.desktop_session(cfg, "https://example.org/", None, None):
             pytest.fail("unexpected browser attachment")
+
+
+def test_takeover_shows_pending_until_automation_has_stopped(tmp_path, qapp):
+    from desktop_app.browser_controls import BrowserControls
+
+    folder = tmp_path / "session"
+    folder.mkdir()
+    panel = Panel(folder, None)
+    ui = BrowserControls(tmp_path)
+    panel.show("working")
+    ui.poll()
+    ui.take.click()
+    assert ui.isVisible() and "Wait" in ui.status.text()
+    assert not ui.allow.isVisible() and not ui.take.isVisible()
+    panel.show("manual")
+    ui.poll()
+    assert "You have control" in ui.status.text()
+    ui.stop.click()
+    assert panel.stopped
+
+
+def test_takeover_while_waiting_for_document_stops_before_reading():
+    from jarvis.tools.builtin.browser import BrowserSession
+
+    class Page:
+        url = "https://example.org/"
+
+        def locator(self, selector):
+            pytest.fail("unexpected DOM read after takeover")
+
+    session = BrowserSession(Page(), None, None, None, desktop=True)
+    stop = threading.Event()
+    session.interrupted = stop.is_set
+    session._wait_for_ready_page = stop.set
+    with pytest.raises(InterruptedError):
+        session.snapshot()

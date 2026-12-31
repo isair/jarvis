@@ -353,7 +353,16 @@ class BrowserSession:
     captions: list[str] = field(default_factory=list)
     version_section: object | None = None
 
+    def check_active(self):
+        if self.interrupted():
+            raise InterruptedError
+
+    def title(self):
+        self.check_active()
+        return self.page.title()
+
     def surface(self):
+        self.check_active()
         if self.focus is not None:
             return self.focus
         modal = self.page.locator("dialog[open]:visible, [aria-modal=true]:visible")
@@ -373,6 +382,7 @@ class BrowserSession:
         ]
         if len(exact) != 1:
             return False
+        self.check_active()
         links = scope.get_by_role("link", name=exact[0].name, exact=True)
         destinations = links.evaluate_all("""nodes => nodes.map(n =>
             n.hasAttribute('download') ? '' : n.href)""")
@@ -411,6 +421,7 @@ class BrowserSession:
             return ""
         siblings = title.locator("xpath=following-sibling::a")
         for c in links:
+            self.check_active()
             copies = scope.get_by_role("link", name=c.name, exact=True)
             if copies.and_(siblings).count() != 1:
                 return ""
@@ -470,6 +481,7 @@ class BrowserSession:
                     polling=100,
                     timeout=min(500, _remaining_ms(deadline(), stage)),
                 ).dispose()
+                self.check_active()
                 stage = "busy regions"
                 busy.wait_for(state="hidden", timeout=min(500, _remaining_ms(deadline(), stage)))
                 return
@@ -488,11 +500,14 @@ class BrowserSession:
             deadline = None
             self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)
             self.page.locator("[aria-busy=true]").first.wait_for(state="hidden", timeout=3000)
+        self.check_active()
         if self.page.locator("input[type=password]:visible").count():
             raise SignInRequired
         self.focus = None
         scope = self.surface()
+        self.check_active()
         tree = _read_tree(scope, deadline, "scope")
+        self.check_active()
         self.full_screen = None
         if len(tree) > 500_000:
             tree = _comparison_headings(scope, self.goal, deadline)
@@ -527,9 +542,11 @@ class BrowserSession:
                     if self._named_section(scope, heading):
                         self.focus = banner
                         tree = heading
+            self.check_active()
             main = scope.get_by_role("main")
             if self.focus is None and main.count() == 1:
                 scope = main
+                self.check_active()
                 content = _read_tree(main, deadline, "main")
                 if self.desktop and self.goal:
                     # Preserve short navigation labels only if unique across the whole page.
@@ -588,6 +605,7 @@ class BrowserSession:
         if len(tree) > 6000 and self.goal:
             # A catalogue may repeat each product link on its thumbnail.
             # Only narrow to an unambiguous heading named in the user request.
+            self.check_active()
             headings = scope.get_by_role("heading")
             names = [
                 name.strip()
@@ -599,6 +617,7 @@ class BrowserSession:
                 .count()
                 == 1
             ]
+            self.check_active()
             if len(names) == 1:
                 heading = scope.get_by_role("heading", name=names[0], exact=True)
                 if heading.count() == 1 and heading.get_by_role("link").count() == 1:
@@ -624,6 +643,22 @@ class BrowserSession:
             )
         )
         return {c.name: k for k, c in menu.items() if c.role == "button" and c.name in labels}
+
+    def _ready_for_action(self, target, control, cancelled):
+        """Wait without dispatch, then recheck the reviewed page and pinned node."""
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline and not cancelled():
+            try:
+                if control.action == "fill":
+                    target.wait_for_element_state("editable", timeout=250)
+                else:
+                    target.click(trial=True, timeout=250)
+                return not cancelled()
+            except PlaywrightTimeout:
+                continue
+        return False
 
     def act(
         self,
@@ -691,10 +726,15 @@ class BrowserSession:
                 or (not return_url and destination._replace(fragment="").geturl() in self.visited)
             ):
                 return "denied", None
-        if self.interrupted() or (cancel_event and cancel_event.is_set()):
-            return "denied", None
+
+        def cancelled():
+            return self.interrupted() or (cancel_event and cancel_event.is_set())
+
         if (
-            not self.approve(control, value, details)
+            cancelled()
+            or not self.approve(control, value, details)
+            or cancelled()
+            or (self.desktop and not self._ready_for_action(target, control, cancelled))
             or self.snapshot() != snapshot
             or full_screen != self.full_screen
             or url != self.screen_url
@@ -702,12 +742,12 @@ class BrowserSession:
             or not locator.evaluate("(node, reviewed) => node === reviewed", target, timeout=1500)
             or details != action_details(target)
             or (disclosure and not _matches_panel(target, panel, False))
-            or self.interrupted()
-            or (cancel_event and cancel_event.is_set())
+            or cancelled()
         ):
             return "denied", None
         if control.action == "fill":
-            if len(value) > 512 or (target.get_attribute("type") or "").lower() == "password":
+            if (len(value) > 512 or (target.get_attribute("type") or "").lower() == "password"
+                    or cancelled()):
                 return "denied", None
             target.fill(value, timeout=2500)
         elif self.desktop and reading:
@@ -715,13 +755,16 @@ class BrowserSession:
                 self.page,
                 details["destination"],
                 lambda: target.click(timeout=20000),
-                lambda: self.interrupted() or (cancel_event and cancel_event.is_set()),
+                cancelled,
             )
         else:
             target.click(timeout=20000 if control.role == "link" else 2500)
+        if cancelled():
+            raise InterruptedError
         if disclosure:
             if target.get_attribute("aria-expanded") == "true":
                 panel.wait_for_element_state("visible", timeout=1500)
+            self.check_active()
             if self.page.url != url or not _matches_panel(target, panel, True):
                 debug_log("Browser could not verify an expanded section", "tools")
                 return "denied", None

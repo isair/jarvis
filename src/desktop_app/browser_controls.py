@@ -56,6 +56,13 @@ class BrowserControls(QDialog):
                 (self.current[0] / action).touch()
             except OSError:
                 pass  # The request expired.
+        if action == "manual":
+            self.status.setText("Wait for Jarvis to finish the current operation before interacting.")
+            self.allow.hide()
+            self.details.hide()
+            self.take.hide()
+            self.stop.setText("Stop")
+            return
         self.hide()
 
     def poll(self):
@@ -71,6 +78,8 @@ class BrowserControls(QDialog):
         if self.current == (request.parent, token):
             return
         self.current = request.parent, token
+        if mode != "manual" and (request.parent / "manual").exists():
+            return
         confirm = mode == "confirm"
         manual = mode == "manual"
         self.status.setText(

@@ -203,7 +203,7 @@ If the site refuses access or rate limits Jarvis, you have 12 seconds
 to choose **Take over**. Jarvis stops browsing. You can share another
 public link from that site or paste the relevant text in a new request.
 
-Choose **Take over** before interacting directly. Visible password fields
+Choose **Take over** and wait for **You have control** before interacting. Visible password fields
 trigger handover. **Finish** closes Chromium, as does the 15-minute handover
 limit. Start a new request to continue. Only approve actions you understand.
 
