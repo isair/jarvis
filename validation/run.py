@@ -125,7 +125,7 @@ def check(label, fn):
 check("installed first launch", lambda: first_launch(bundle, home, env))
 check("wizard", lambda: run("wizard", log="wizard.log", timeout=90))
 check("actions", lambda: run("actions", log="results.log"))
-if "actions" not in failures:
+if "actions" not in failures and "--browser-only" not in sys.argv:
     env["PATH"] = str(root / "runtime" / ("." if windows else "bin")) + os.pathsep + env["PATH"]
     with (home / "ollama.log").open("wb") as log:
         server = subprocess.Popen([ollama, "serve"], env=env, cwd=home, stdout=log, stderr=log)
