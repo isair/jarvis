@@ -745,166 +745,25 @@ def mark_session_clean_exit():
 
 
 def show_crash_report_dialog(crash_content: str) -> None:
-    """
-    Show a dialog offering to submit a crash report to GitHub.
-
-    Args:
-        crash_content: The crash log content to include in the report.
-    """
+    """Review a previous crash locally before optionally opening GitHub."""
     try:
-        from PyQt6.QtWidgets import (
-            QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-            QPushButton, QTextEdit, QCheckBox
-        )
-        from PyQt6.QtCore import Qt
-        import webbrowser
-        import urllib.parse
         from jarvis import get_version
+        from jarvis.utils.redact import scrub_secrets
+        from desktop_app.issue_report import IssueReportDialog
 
-        class CrashReportDialog(QDialog):
-            def __init__(self, crash_info: str):
-                super().__init__()
-                self.crash_info = crash_info
-                self.setWindowTitle("🐛 Jarvis Crash Report")
-                self.setMinimumSize(600, 450)
-                self.setStyleSheet(JARVIS_THEME_STYLESHEET)
-                self._setup_ui()
-
-            def _setup_ui(self):
-                layout = QVBoxLayout(self)
-                layout.setSpacing(16)
-
-                # Header
-                header = QLabel("😵 Jarvis crashed in the previous session")
-                header.setStyleSheet("font-size: 18px; font-weight: bold; color: #f87171;")
-                layout.addWidget(header)
-
-                # Description
-                desc = QLabel(
-                    "Would you like to report this crash? This helps us fix bugs faster.\n"
-                    "The report will open as a GitHub issue (you can review before submitting)."
-                )
-                desc.setWordWrap(True)
-                desc.setStyleSheet("color: #a1a1aa;")
-                layout.addWidget(desc)
-
-                # Crash log preview
-                preview_label = QLabel("📋 Crash details (will be included in report):")
-                preview_label.setStyleSheet("color: #71717a; margin-top: 8px;")
-                layout.addWidget(preview_label)
-
-                self.log_preview = QTextEdit()
-                self.log_preview.setPlainText(self.crash_info[:3000])  # Limit preview
-                self.log_preview.setReadOnly(True)
-                self.log_preview.setStyleSheet("""
-                    QTextEdit {
-                        background-color: #18181b;
-                        color: #a1a1aa;
-                        font-family: monospace;
-                        font-size: 11px;
-                        border: 1px solid #27272a;
-                        border-radius: 4px;
-                    }
-                """)
-                self.log_preview.setMaximumHeight(200)
-                layout.addWidget(self.log_preview)
-
-                # Privacy note
-                privacy = QLabel(
-                    "ℹ️ No personal data is collected. You control what's submitted via GitHub."
-                )
-                privacy.setStyleSheet("color: #71717a; font-size: 11px;")
-                layout.addWidget(privacy)
-
-                # Buttons
-                btn_layout = QHBoxLayout()
-                btn_layout.addStretch()
-
-                dismiss_btn = QPushButton("Dismiss")
-                dismiss_btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #27272a;
-                        color: #a1a1aa;
-                        border: none;
-                        padding: 8px 16px;
-                        border-radius: 4px;
-                    }
-                    QPushButton:hover {
-                        background-color: #3f3f46;
-                    }
-                """)
-                dismiss_btn.clicked.connect(self.reject)
-                btn_layout.addWidget(dismiss_btn)
-
-                report_btn = QPushButton("📝 Report on GitHub")
-                report_btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #2563eb;
-                        color: white;
-                        border: none;
-                        padding: 8px 16px;
-                        border-radius: 4px;
-                        font-weight: bold;
-                    }
-                    QPushButton:hover {
-                        background-color: #3b82f6;
-                    }
-                """)
-                report_btn.clicked.connect(self._open_github_issue)
-                btn_layout.addWidget(report_btn)
-
-                layout.addLayout(btn_layout)
-
-            def _open_github_issue(self):
-                """Open GitHub issue with crash details pre-filled."""
-                try:
-                    version = get_version()
-                except Exception:
-                    version = "unknown"
-
-                # Truncate crash info for URL (GitHub has limits)
-                # Keep init lines + recent tail (recent logs are most useful for debugging)
-                truncated = _truncate_logs_for_report(self.crash_info, 4000)
-                # Escape backtick fences so log content can't break out of the code block
-                truncated = truncated.replace('```', '`` `')
-
-                title = "Crash Report"
-                body = f"""## Crash Report
-
-**Version:** {version}
-**Platform:** {sys.platform}
-
-### Crash Log
-```
-{truncated}
-```
-
-### Steps to Reproduce
-(Please describe what you were doing when the crash occurred)
-
-1.
-2.
-3.
-
-### Additional Context
-(Any other relevant information)
-"""
-                # URL encode
-                params = urllib.parse.urlencode({
-                    'title': title,
-                    'body': body,
-                    'labels': 'bug,crash'
-                })
-                url = f"https://github.com/ilyssa-software/jarvis/issues/new?{params}"
-
-                webbrowser.open(url)
-                self.accept()
-
-        dialog = CrashReportDialog(crash_content)
+        try:
+            version = get_version()
+        except Exception:
+            version = ('unknown', 'unknown')
+        # Mask complete values before a truncation boundary can split a secret.
+        logs = scrub_secrets(crash_content.replace(str(Path.home()), '~'))
+        dialog = IssueReportDialog(
+            _truncate_logs_for_report(logs, 4000), version=version,
+            metadata={'Platform': sys.platform}, crash=True,
+        )
         dialog.exec()
-
-    except Exception as e:
-        debug_log(f"failed to show crash report dialog: {e}", "desktop")
+    except Exception as exc:
+        debug_log(f'Crash report unavailable: {type(exc).__name__}', 'desktop')
 
 
 def _model_role_selections(settings: Settings) -> tuple[tuple[str, str, str], ...]:

@@ -280,6 +280,7 @@ Local AI is the default, not a paid upgrade. No cloud AI service is required.
 - **Local files:** browsing and edits stay inside your home directory. Optional document search reads only text and Markdown folders you explicitly enable.
 - **Conversation memory:** stored locally under `~/.local/share/jarvis`.
 - **Sensitive information:** redacted before model context and saved diary entries. The in-memory chat still shows what you typed.
+- **Crash reports** stay on your computer until you choose to share them. Crash logs are optional and off by default. Check the preview for private details before opening GitHub. For long reports, Jarvis copies the reviewed text for you to paste.
 - **Network boundaries:** model downloads, web tools and enabled integrations can make network requests. An external model endpoint receives the requests you send to it.
 
 <details>
