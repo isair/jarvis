@@ -388,7 +388,7 @@ misattribution or extra claim. Review candidate passes against the source.
 |---|---|---:|---:|---:|---:|
 | Six sites | Search | 18/18 | 18/18 | 18/18 | 18/18 |
 | Six sites | Directory | 18/18 | 18/18 | 18/18 | 18/18 |
-| Smaller homepages | Search | 6/6 | 6/6 | 6/6 | 6/6 |
+| Smaller homepages | Search | 3/6 | 3/6 | 3/6 | 3/6 |
 | Smaller homepages | Directory | 6/6 | 6/6 | 6/6 | 6/6 |
 
 The smaller homepage results come from the control runs accompanying
@@ -397,7 +397,11 @@ benchmark run. On the R Project, a malformed initial model response can
 contain a link choice followed by an unfinished answer. The desktop loop
 discards it and checks for a fresh read-only proposal on link-only menus.
 The fixture covers approval, denial, abstention and mixed controls.
-All twelve R Project trials and all twelve Debian trials pass.
+All twelve Debian trials and all six R Project directory trials pass.
+For the R Project search, E2B selects a developer subdomain outside
+the harness allowlist and E4B declines the results. Both models pass
+all three seeds in separate live replays using the recorded homepage
+as the sole search candidate.
 
 The first navigation allows 20 seconds to commit and 60 seconds in total
 to reach DOMContentLoaded. Desktop snapshots allow 60 seconds across
@@ -443,9 +447,9 @@ ordering and any additional claims manually before counting a pass.
 
 | Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
 |---|---|---:|---:|---:|---:|
-| E2B | Search | 18/18 | 15/18 | 15/18 | 14/18 |
+| E2B | Search | 18/18 | 12/18 | 12/18 | 12/18 |
 | E2B | Directory | 18/18 | 15/18 | 15/18 | 15/18 |
-| E4B | Search | 18/18 | 15/18 | 15/18 | 15/18 |
+| E4B | Search | 18/18 | 12/18 | 12/18 | 12/18 |
 | E4B | Directory | 18/18 | 15/18 | 15/18 | 15/18 |
 
 Multiple paths require at least two distinct HTTPS paths and two
@@ -457,14 +461,23 @@ Tables count first attempts only. Review checks measurement and date
 assignments, intervals and earlier project names. No trial requests
 action approval.
 
-All twelve Yellowstone trials select the National Park Service. Eleven
-open the Geology section and answer using visible evidence. E2B reports
-unsupported figures without opening that section in search mode at seed
-33. The versioned script exception affects comparisons with script-blocked
-runs.
+The six Yellowstone searches encounter a DuckDuckGo challenge. The
+fallback results lack the National Park Service. E2B selects a news
+article outside the harness allowlist and E4B declines the candidates.
+Directory runs start from the agency homepage and use visible evidence
+in the Geology section. The versioned script exception affects comparisons
+with script-blocked runs.
+
+Separate Yellowstone diagnostics supply a recorded National Park Service
+search candidate and load live pages. Both models pass all three seeds.
+At seed 33, withholding the first list of eligible buttons tests whether
+each model leaves the page prematurely. A second variant declines the
+index proposal and supplies an unsupported draft before the buttons
+become available. Both models recover in both variants. These four
+checks and the six replays are excluded from the first-attempt scores.
 
 The harness records main-frame network failure codes without error text.
-The standard trials record no such failures. In separate recovery checks
+The harness blocks off-site selections before observation. In separate recovery checks
 Chromium receives a simulated DNS failure on the first PostgreSQL document
 in directory mode at seed 11 and the Debian article link in search mode at
 seed 33. Both models reconnect to exactly the affected address once and
@@ -473,8 +486,8 @@ cause of unrelated network failures.
 
 In a separate stress check, Chromium runs with a sixfold renderer CPU
 slowdown. E2B completes both NASA modes and the Yellowstone directory
-task at seed 22. E4B completes Debian search at seeds 11 and 33 and
-R Project search at seed 22. Renderer throttling does not simulate
+task at seed 22. E4B completes Debian search at seeds 11 and 33 but
+declines the R Project results at seed 22. Renderer throttling does not simulate
 network loss or suspension of the whole machine.
 
 All twelve Eiffel Tower requests receive HTTP 403. Jarvis offers manual

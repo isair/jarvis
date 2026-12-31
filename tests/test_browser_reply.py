@@ -819,3 +819,63 @@ def test_contact_number_ranges_do_not_count_as_multiple_independent_facts():
         "- paragraph: North Valley Recreation Reserve has 16 waterfalls, 20 lakes and 30 rivers."
     )
     assert _focused_passages(address + "\n" + facts, goal)[0] == [facts]
+
+
+@pytest.mark.parametrize("next_link", [True, False])
+def test_missing_figures_override_false_complete_and_never_enter_later_evidence(
+    monkeypatch, next_link
+):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Guide"
+
+    def decide(cfg, session, prompt, data, fields):
+        if "coverage" in fields:
+            return {"coverage": "complete"}
+        if "link" in fields:
+            return {"link": "Details"}
+        if "answer" in fields:
+            if not session.trace:
+                return {"answer": "Room 7 closes at 9pm"}
+            assert "9pm" not in str(data)
+            return {"answer": "Room 7 closes at 6pm"}
+        pytest.fail("No other action is authorised")
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: False) as session:
+        session.claimed = session.desktop = True
+        first = '- heading "Museum" [level=9]\n- paragraph: Room 7'
+        if next_link:
+            first += '\n- link "Details":\n  - /url: /9pm'
+        screens = iter([first, "- paragraph: Closes at 6pm"])
+        monkeypatch.setattr(session, "snapshot", lambda: next(screens))
+        monkeypatch.setattr(
+            session, "act", lambda *a, **kw: ("continue" if kw["reading"] else "denied", None)
+        )
+        result = browser.run_browser_steps(None, "Which room and when does it close?", None)
+        assert result.success == next_link
+        assert result.reply_text == ("Room 7 closes at 6pm" if next_link else None)
+
+
+def test_terminal_read_requires_coverage_when_there_are_no_more_links(monkeypatch):
+    from jarvis.reply import browser
+
+    class Page:
+        def title(self):
+            return "Ticket office"
+
+    def decide(cfg, session, prompt, data, fields):
+        if "coverage" in fields:
+            return {"coverage": "incomplete"}
+        return {"answer": "The office is upstairs."}
+
+    monkeypatch.setattr(browser, "_decide", decide)
+    with browser_session(Page(), approve=lambda *_: False) as session:
+        session.claimed = session.desktop = True
+        monkeypatch.setattr(session, "snapshot", lambda: "- paragraph: The office is upstairs.")
+        result = browser.run_browser_steps(
+            None, "Where is the office and when does it close?", None
+        )
+        assert not result.success and not result.reply_text

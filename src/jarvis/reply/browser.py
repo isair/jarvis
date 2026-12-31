@@ -616,8 +616,42 @@ class _Research:
         return label if label in labels else None
 
 
+def _figures(text):
+    """Keep decimals and version numbers intact, allowing grouped thousands."""
+    return {
+        re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", value)
+        for value in re.findall(r"\d+(?:[.,]\d+)*", text)
+    }
+
+
+def _late_section(session, menu, cancel_event):
+    """Check for newly initialised buttons before leaving a possible fact sheet."""
+    if session.interrupted() or (cancel_event and cancel_event.is_set()):
+        raise InterruptedError
+    session.page.wait_for_timeout(450)
+    if (
+        session.interrupted()
+        or session.page.url != session.screen_url
+        or (cancel_event and cancel_event.is_set())
+    ):
+        raise InterruptedError
+    return bool(session.collapsed_sections(menu))
+
+
 def _review_answer(
-    cfg, session, goal, screen, draft, menu, history, cancel_event, research, expanded
+    cfg,
+    session,
+    goal,
+    screen,
+    draft,
+    menu,
+    history,
+    cancel_event,
+    research,
+    expanded,
+    *,
+    calculated,
+    check_sections,
 ):
     """A missing fact permits a bounded link proposal, never a form action."""
     used = {control for _, control, _ in history}
@@ -628,10 +662,14 @@ def _review_answer(
     }
     prior = [step["excerpt"] for step in session.trace if "excerpt" in step]
     prior.extend(step["measurement"] for step in session.trace if "measurement" in step)
-    if not expanded and (
-        (not links and not prior) or any(control.role != "link" for control in used)
-    ):
+    if not expanded and any(control.role != "link" for control in used):
         return "done"
+    if not calculated:
+        source = "\n".join([screen, *prior, *research.evidence.values()])
+        visible = re.sub(r"(?m)^ *- /url:.*$|\[level=\d+\]", "", source)
+        if _figures(draft) - _figures(visible):
+            debug_log("Browser discarded unsupported figures", "tools")
+            draft = ""
     prompt = (
         "Does this draft give a specific answer to EVERY question with facts supported by the page? "
         "If any detail is missing, guessed, unknown or described as unavailable, return incomplete. "
@@ -670,12 +708,11 @@ def _review_answer(
             return "done"
         if expanded or result != {"coverage": "incomplete"}:
             return None
-    if (
-        session.interrupted()
-        or (cancel_event and cancel_event.is_set())
-        or not links
-        or len(prior) >= 2
-    ):
+    if expanded or session.interrupted() or (cancel_event and cancel_event.is_set()):
+        return None
+    if check_sections and _late_section(session, menu, cancel_event):
+        return "resnapshot"
+    if not links or len(prior) >= 2:
         return None
     debug_log("Browser checking links for missing evidence", "tools")
     labels = [label for label in links if label != "none" and label not in session.excluded_links]
@@ -1185,6 +1222,7 @@ def run_browser_steps(cfg, goal, cancel_event):
     pair = _Pair()
     research = _Research()
     expanded = False
+    resnapshot = False
     observations = []
     try:
         for _ in range(9):
@@ -1214,6 +1252,7 @@ def run_browser_steps(cfg, goal, cancel_event):
             if (
                 link_only
                 and not history
+                and not resnapshot
                 and len(menu) >= 6
                 and len(goal.split()) >= 16
                 and not identifier
@@ -1259,18 +1298,18 @@ def run_browser_steps(cfg, goal, cancel_event):
                         "I couldn't verify the requested details in the expanded section."
                     )
                 indexed = ("done", text)
-            if (
-                research.facts
+            section_read = (
+                bool(research.facts)
                 and not pair.names
                 and link_only
                 and not (following or identifier or paging)
-                and (not passages or research.place)
-            ):
-                sections = (
-                    session.collapsed_sections(menu)
-                    if any(c.role == "button" for c in menu.values())
-                    else {}
-                )
+            )
+            can_expand = section_read and any(c.role == "button" for c in menu.values())
+            if resnapshot or (section_read and (not passages or research.place)):
+                sections = session.collapsed_sections(menu) if can_expand else {}
+                if resnapshot and not sections:
+                    return _failure("I couldn't verify the section on this page.")
+                resnapshot = False
                 if sections:
                     predicted = [s for s in sections if s in research.sections]
                     label = (
@@ -1292,6 +1331,10 @@ def run_browser_steps(cfg, goal, cancel_event):
                     indexed = research.place_step(
                         cfg, session, menu, history, session.page.title(), goal, screen
                     )
+                    if indexed and can_expand and _late_section(session, menu, cancel_event):
+                        debug_log("Browser refreshing sections before leaving the page", "tools")
+                        resnapshot = True
+                        continue
             if pair.names and link_only and not (following or identifier or paging):
                 indexed = pair.next_step(cfg, session, goal, menu, screen, history)
             if not indexed and link_only and not (following or identifier or paging or passages):
@@ -1387,12 +1430,7 @@ def run_browser_steps(cfg, goal, cancel_event):
             if not isinstance(text, str) or (choice != "done" and choice not in menu):
                 return _failure("Invalid browser decision.")
             reading = False
-            if (
-                session.desktop
-                and choice == "done"
-                and (text.strip() or following)
-                and (expanded or not identifier)
-            ):
+            if session.desktop and choice == "done" and (expanded or not identifier):
                 choice = _review_answer(
                     cfg,
                     session,
@@ -1404,9 +1442,15 @@ def run_browser_steps(cfg, goal, cancel_event):
                     cancel_event,
                     research,
                     expanded,
+                    calculated=bool(indexed and not expanded),
+                    check_sections=can_expand and not indexed,
                 )
                 if session.interrupted() or (cancel_event and cancel_event.is_set()):
                     return _failure("Browser automation stopped.")
+                if choice == "resnapshot":
+                    debug_log("Browser refreshing available sections before review", "tools")
+                    resnapshot = True
+                    continue
                 if not choice or (
                     (expanded or len(comparison.pages) == 2 or len(pair.records) == 2)
                     and choice != "done"

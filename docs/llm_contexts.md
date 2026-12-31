@@ -1021,6 +1021,10 @@ snapshot and the same live target.
 
 On a multi-part reading plan without a comparison pair, a desktop
 link-only path can try one collapsed section before evidence follow-ups.
+Before following a place index proposal or after failed coverage, the
+browser allows 450 ms for visible buttons to gain disclosure attributes. A matching
+collapsed section requires a fresh snapshot on the same page within the
+nine-step budget. Only the section selector can act on this refresh.
 A unique predicted section name takes priority. Otherwise CHAT receives
 the request and visible eligible button labels, with an abstention option.
 For natural features the prompt favours the relevant specialist subject
@@ -1118,9 +1122,14 @@ thousands it asks to keep each quantity directly beside its unit.
 The full scrubbed view remains available to the coverage check.
 
 Before accepting a desktop answer from either reading or action selection,
-`_review_answer` checks coverage when unused links remain or an earlier
-evidence check led to navigation. Isolated identifiers and sessions that
-have used a non-link control are excluded. One structured CHAT call sees
+`_review_answer` checks coverage even when there are no links left.
+Isolated identifiers and non-link interactions other than verified
+section expansions are excluded. Figures in ordinary reading answers
+must appear in visible text or retained excerpts. Link destinations and
+heading levels supply no evidence. Calculated comparisons use their own
+checks for values and differences. An unsupported figure discards the
+draft and triggers the incomplete path without asking CHAT to accept it.
+For remaining non-empty drafts, one structured CHAT call sees
 the draft, original goal and scrubbed page. After navigation, when reading
 a linked heading with its description or when a draft contains multiple
 visible link names, it also sees completed choices and

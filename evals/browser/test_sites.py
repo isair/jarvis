@@ -1434,3 +1434,68 @@ def test_connection_recovery_never_leaves_the_reviewed_read(case):
         with pytest.raises((Error, InterruptedError, RuntimeError)):
             _open_page(page, url, lambda: case == "cancel" and bool(attempts))
         assert attempts.count(url) == (2 if case == "exhausted" else 1)
+
+
+@pytest.mark.parametrize("approved,detour", [(True, False), (False, False), (True, True)])
+def test_unverified_read_waits_for_late_disclosure_and_rechecks_approval(
+    monkeypatch, approved, detour
+):
+    from jarvis.reply import browser as actor
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(content_type="text/html", body="<title>Reserve</title>"),
+        )
+        page.goto("https://example.invalid/reserve")
+        page.set_content(
+            """<h1>Reserve</h1>
+            <button type="button" onclick="this.setAttribute('aria-expanded','true');document.getElementById('details').hidden=false">Habitats</button>
+            <div hidden id="details">18 lakes and 4 rivers</div>"""
+            + (
+                '<title>Reserve</title><a href="https://example.invalid/">Index</a>'
+                if detour
+                else ""
+            )
+            + "".join(f"<button>Tab {n}</button>" for n in range(5))
+        )
+
+        def decide(cfg, session, prompt, data, fields):
+            if "facts" in fields:
+                return {"facts": ["lakes", "rivers"], "sections": ["Habitats"]}
+            if "place" in fields and detour:
+                return {"place": "Reserve"}
+            if "first" in fields or "place" in fields:
+                return dict.fromkeys(fields, "")
+            if "coverage" in fields:
+                return {"coverage": "complete"}
+            if "answer" in fields or "choice" in fields or "section" in fields:
+                answer = "18 lakes and 4 rivers"
+                if "18 lakes" not in str(data):
+                    page.evaluate("""() => { setTimeout(() => {
+                        const b=document.querySelector('button')
+                        b.setAttribute('aria-controls','details')
+                        b.setAttribute('aria-expanded','false')
+                    },150) }""")
+                    if "section" in fields:
+                        return {"section": "Index"}
+                    answer = "99 lakes and 7 rivers"
+                return {"answer": answer, "text": answer, "choice": "done"}
+            pytest.fail("Unexpected action")
+
+        monkeypatch.setattr(actor, "_decide", decide)
+        with browser_session(
+            page, approve=lambda control, *_: approved and control.name == "Habitats"
+        ) as session:
+            session.claimed = session.desktop = True
+            result = actor.run_browser_steps(
+                None,
+                "On the Reserve website check how many lakes and how many rivers are in this particular reserve.",
+                None,
+            )
+            assert result.success == approved
+            assert page.locator("#details").is_visible() == approved
+            assert result.reply_text == ("18 lakes and 4 rivers" if approved else None)
