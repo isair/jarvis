@@ -282,3 +282,30 @@ def test_native_xet_byte_progress_reaches_desktop(monkeypatch, tmp_path):
     progress = [parse_progress(line) for line in lines if parse_progress(line)]
     assert progress[-1].percent == 100
     assert '1.00M/1.00M' in progress[-1].detail
+
+
+def test_bundled_daemon_captures_python_logs_with_usable_child_stderr(monkeypatch, qapp):
+    import subprocess
+    import sys
+
+    from desktop_app.app import DaemonThread
+
+    signals = MagicMock()
+    lines = []
+    signals.dispatch_output = lines.append
+    streams = []
+
+    def run_child():
+        streams.append(sys.stderr)
+        subprocess.run(
+            [sys.executable, "-c", "import sys; print('private child output', file=sys.stderr)"],
+            stderr=sys.stderr, check=True, timeout=10,
+        )
+        print("daemon ready", file=sys.stderr)
+
+    monkeypatch.setattr("jarvis.daemon.main", run_child)
+    original = sys.stderr
+    DaemonThread(signals).run()
+    assert sys.stderr is original
+    assert lines == ["daemon ready\n"]
+    assert streams[0].closed

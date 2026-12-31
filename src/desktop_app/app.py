@@ -1776,6 +1776,7 @@ class DaemonThread(KeepAliveWorker):
             finally:
                 sys_module.stdout = old_stdout
                 sys_module.stderr = old_stderr
+                log_writer.close()
         except Exception as e:
             # Outer exception handler for setup errors
             error_msg = f"❌ Daemon setup error: {str(e)}\n{traceback.format_exc()}\n"
