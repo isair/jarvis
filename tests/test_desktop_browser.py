@@ -1070,13 +1070,13 @@ def test_linux_sandbox_failure_requires_consent_and_a_private_profile(tmp_path, 
         except OSError:
             pytest.skip("System cannot create directory symlinks")
         with pytest.raises(ValueError):
-            host.launch_browser(Browser(), profile, panel)
+            host.launch_browser(Browser(), profile, panel, {"server": "http://127.0.0.1:12345"})
     elif choice == "allow":
-        assert host.launch_browser(Browser(), profile, panel) == tmp_path / "jarvis-system"
+        assert host.launch_browser(Browser(), profile, panel, {"server": "http://127.0.0.1:12345"}) == tmp_path / "jarvis-system"
     else:
         expected = Error if choice in {"missing", "other_error"} else InterruptedError
         with pytest.raises(expected):
-            host.launch_browser(Browser(), profile, panel)
+            host.launch_browser(Browser(), profile, panel, {"server": "http://127.0.0.1:12345"})
 
 
 @pytest.mark.parametrize("setting,model", [("fast_model", "example:cloud"), ("llm_chat_model", "example-cloud")])

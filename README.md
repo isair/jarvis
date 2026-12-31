@@ -184,6 +184,8 @@ article title to Wikipedia. A local index stays local for this step.
 If Jarvis cannot identify the site, share its public HTTPS link.
 Search can still pick the wrong page. Check the address before approving anything, especially
 when signed in. Jarvis asks before downloading Chromium if needed.
+Jarvis checks public addresses through a temporary local proxy for each new
+HTTPS connection, including redirects. Chromium handles TLS and cookies.
 Websites receive normal browser requests.
 Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text
 to your configured local model. Your usual browser profile stays separate.

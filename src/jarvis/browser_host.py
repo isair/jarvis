@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .browser_transport import browser_proxy
 from .debug import debug_log
 from .llm import Tier, get_llm_backend, http, resolve_model
 from .tools.builtin.browser import (
@@ -223,11 +224,13 @@ def _open_page(page, url, interrupted):
 _LINUX_CHROME = Path("/opt/google/chrome/chrome")
 
 
-def launch_browser(browser, profile, panel):
+def launch_browser(browser, profile, panel, proxy):
     """Keep the sandbox mandatory even when Linux restricts user namespaces."""
     from playwright.sync_api import Error
 
     options = dict(
+        proxy=proxy,
+        args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
         headless=False,
         chromium_sandbox=True,
         accept_downloads=False,
@@ -271,12 +274,12 @@ def visible_page(panel):
         os.environ.setdefault(
             "PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache" / "jarvis-playwright")
         )
-    with sync_playwright() as pw:
+    with sync_playwright() as pw, browser_proxy() as proxy:
         ensure_chromium(pw.chromium.executable_path, panel, lambda: time.sleep(0.1))
         if panel.stopped:
             raise InterruptedError
         panel.show("working")
-        context = launch_browser(pw.chromium, profile, panel)
+        context = launch_browser(pw.chromium, profile, panel, proxy)
         try:
             page = context.pages[0] if context.pages else context.new_page()
             for other in context.pages[1:]:
