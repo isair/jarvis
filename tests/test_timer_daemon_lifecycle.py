@@ -40,7 +40,7 @@ def isolated_daemon(monkeypatch, mock_config, tmp_path):
 def test_daemon_drains_timers_before_tts_and_reopens_for_its_next_run(monkeypatch, isolated_daemon, smoke):
     managers, entries = [], []
 
-    def start_voice():
+    def start_countdown():
         manager = timer.get_timer_manager()
         manager.set_announcer(lambda entry, on_terminal: None)
         managers.append(manager)
@@ -52,7 +52,16 @@ def test_daemon_drains_timers_before_tts_and_reopens_for_its_next_run(monkeypatc
         with pytest.raises(RuntimeError, match='shut down'):
             managers[-1].start(1, 'After shutdown')
 
-    monkeypatch.setattr(daemon, 'VoiceListener', lambda *a, **kw: SimpleNamespace(start=start_voice, stop=lambda: None, join=lambda **kw: None, is_alive=lambda: False))
+    def listener(*args, **kwargs):
+        # Smoke mode constructs services without starting capture.
+        if smoke:
+            start_countdown()
+        return SimpleNamespace(
+            start=lambda: pytest.fail("Unexpected smoke capture") if smoke else start_countdown(),
+            stop=lambda: None, join=lambda **kw: None, is_alive=lambda: False,
+        )
+
+    monkeypatch.setattr(daemon, 'VoiceListener', listener)
     monkeypatch.setattr(daemon, 'create_tts_engine', lambda **kw: SimpleNamespace(enabled=False, stop=stop_tts))
     try:
         daemon._run_daemon(smoke_test=smoke)

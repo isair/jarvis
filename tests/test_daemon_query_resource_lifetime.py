@@ -76,7 +76,7 @@ def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeyp
         finished.set()
         return 'Ready.'
 
-    def start_voice():
+    def submit_query():
         daemon.submit_text_query('Owned query', on_complete=completed.append)
         assert entered.wait(3)
         if exit_mode == 'requested':
@@ -88,7 +88,16 @@ def test_shutdown_does_not_save_or_close_resources_under_an_active_query(monkeyp
     monkeypatch.setattr(daemon, 'Database', OwnedDatabase)
     monkeypatch.setattr(daemon, 'load_settings', lambda: mock_config)
     monkeypatch.setattr(daemon, '_install_signal_handlers', lambda: None)
-    monkeypatch.setattr(daemon, 'VoiceListener', lambda *a, **kw: SimpleNamespace(start=start_voice, stop=lambda: None, join=lambda **kw: None, is_alive=lambda: False))
+    def listener(*args, **kwargs):
+        # Smoke mode constructs services without starting capture.
+        if smoke:
+            submit_query()
+        return SimpleNamespace(
+            start=lambda: pytest.fail("Unexpected smoke capture") if smoke else submit_query(),
+            stop=lambda: None, join=lambda **kw: None, is_alive=lambda: False,
+        )
+
+    monkeypatch.setattr(daemon, 'VoiceListener', listener)
     monkeypatch.setattr(daemon, 'create_tts_engine', lambda **kw: SimpleNamespace(enabled=False, stop=lambda: None))
     monkeypatch.setattr(daemon, '_check_and_update_diary', save_diary)
     monkeypatch.setattr('jarvis.tools.external.mcp_runtime.shutdown_runtime', lambda: None)

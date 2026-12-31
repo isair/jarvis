@@ -1329,7 +1329,7 @@ def run_browser_steps(cfg, goal, cancel_event):
                     indexed = (sections[label], "")
                 elif research.place:
                     indexed = research.place_step(
-                        cfg, session, menu, history, session.page.title(), goal, screen
+                        cfg, session, menu, history, session.title(), goal, screen
                     )
                     if indexed and can_expand and _late_section(session, menu, cancel_event):
                         debug_log("Browser refreshing sections before leaving the page", "tools")
@@ -1383,7 +1383,7 @@ def run_browser_steps(cfg, goal, cancel_event):
                 and (
                     following
                     or passages
-                    or not _named_target(goal, menu, observations, session.page.title(), screen)
+                    or not _named_target(goal, menu, observations, session.title(), screen)
                 )
             ):
                 text = _visible_answer(cfg, goal, observations, screen, session, passages, inline)

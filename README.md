@@ -4,12 +4,12 @@
 
 ### Your intelligence. Your hardware.
 
-A private, local-first AI assistant with voice and text chat.<br>
+A private, local-first AI assistant from [Ilyssa Software](https://ilyssa.software/#jarvis).<br>
 Talk naturally, as if Jarvis were a third person in the room.
 
 **Voice-first · Local AI · Personal memory · No subscription**
 
-[**Download Jarvis →**](https://github.com/isair/jarvis/releases) &nbsp; · &nbsp; [Website](https://barissencan.com/jarvis/) &nbsp; · &nbsp; [Get started](#quick-install) &nbsp; · &nbsp; [Explore the app](#inside-jarvis) &nbsp; · &nbsp; [Support the project](#support)
+[**Download Jarvis →**](https://github.com/ilyssa-software/jarvis/releases) &nbsp; · &nbsp; [Website](https://ilyssa-software.github.io/jarvis/) &nbsp; · &nbsp; [Get started](#quick-install) &nbsp; · &nbsp; [Explore the app](#inside-jarvis) &nbsp; · &nbsp; [Support the project](#support)
 
 </div>
 
@@ -31,7 +31,7 @@ Your diary and knowledge graph stay on your computer. Speech and chat models run
 
 ## Quick Install
 
-**1. Download the app.** Choose your platform from [GitHub Releases](https://github.com/isair/jarvis/releases).
+**1. Download the app.** Choose your platform from [GitHub Releases](https://github.com/ilyssa-software/jarvis/releases).
 
 | Platform | Package | Open |
 | :--- | :--- | :--- |
@@ -134,9 +134,9 @@ Jarvis is developed primarily on macOS. Windows and Linux behaviour may differ. 
 
 - **Accuracy and speed depend on your models and hardware.** Smaller models can miss parts of complex requests, and slow speech recognition can drop utterances.
 - **Built-in Chromium control is experimental.** Large pages, pop-ups and sites that require WebSockets or multiple tabs may fail. Verify important results on the site. A model can miss a step or misread a page.
-- **Dictation is unavailable on macOS 26+** ([#172](https://github.com/isair/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
-- **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/isair/jarvis/issues/24)).
-- **No mobile app** is available ([#17](https://github.com/isair/jarvis/issues/17)).
+- **Dictation is unavailable on macOS 26+** ([#172](https://github.com/ilyssa-software/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
+- **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/ilyssa-software/jarvis/issues/24)).
+- **No mobile app** is available ([#17](https://github.com/ilyssa-software/jarvis/issues/17)).
 
 ## Configuration
 
@@ -159,7 +159,7 @@ The guide covers local model servers, speech recognition, Low Power Mode, voices
 
 ### Chromium browser
 
-Enable **Settings → Features → Chromium Browser**, save and restart Jarvis.
+Enable **Settings → Features → Chromium Browser (experimental)**, save and restart Jarvis.
 Use a model on this computer. With **Web Search** enabled, ask in voice or
 chat, for example “Go to Quotes to Scrape and tell me who wrote the first
 quote on the second page.” Jarvis can look up the site and open it in
@@ -184,6 +184,8 @@ article title to Wikipedia. A local index stays local for this step.
 If Jarvis cannot identify the site, share its public HTTPS link.
 Search can still pick the wrong page. Check the address before approving anything, especially
 when signed in. Jarvis asks before downloading Chromium if needed.
+Jarvis checks public addresses through a temporary local proxy for each new
+HTTPS connection, including redirects. Chromium handles TLS and cookies.
 Websites receive normal browser requests.
 Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text
 to your configured local model. Your usual browser profile stays separate.
@@ -201,7 +203,7 @@ If the site refuses access or rate limits Jarvis, you have 12 seconds
 to choose **Take over**. Jarvis stops browsing. You can share another
 public link from that site or paste the relevant text in a new request.
 
-Choose **Take over** before interacting directly. Visible password fields
+Choose **Take over** and wait for **You have control** before interacting. Visible password fields
 trigger handover. **Finish** closes Chromium, as does the 15-minute handover
 limit. Start a new request to continue. Only approve actions you understand.
 
@@ -291,7 +293,7 @@ Enable **Settings → Features → Low Power Mode**. It skips LLM startup warmup
 Source installations require Python 3.11 or later.
 
 ```bash
-git clone https://github.com/isair/jarvis.git
+git clone https://github.com/ilyssa-software/jarvis.git
 cd jarvis
 
 # macOS
@@ -321,7 +323,7 @@ The capture script uses the real widgets and illustrative data, isolates configu
 
 </details>
 
-[Evaluation results](EVALS.md) · [Report a bug](https://github.com/isair/jarvis/issues) · [Contribute](https://github.com/isair/jarvis/pulls)
+[Evaluation results](EVALS.md) · [Report a bug](https://github.com/ilyssa-software/jarvis/issues) · [Contribute](https://github.com/ilyssa-software/jarvis/pulls)
 
 ## Privacy & Storage
 
@@ -355,8 +357,8 @@ These options are not a network firewall. Other online tools and app update chec
 
 ## Support
 
-Jarvis is **free for personal use**. For commercial use, [get in touch](mailto:baris@writeme.com).
+Jarvis is [free for non-commercial use](LICENSE). [Enquire about a commercial licence](mailto:baris@writeme.com?subject=Jarvis%20commercial%20licence).
 
 If it earns a place on your desktop, help keep it growing.
 
-[**Sponsor on GitHub**](https://github.com/sponsors/isair) · [Buy a coffee](https://ko-fi.com/isair) · [Join the discussion](https://github.com/isair/jarvis/discussions)
+[**Sponsor on GitHub**](https://github.com/sponsors/isair) · [Buy a coffee](https://ko-fi.com/isair) · [Join the discussion](https://github.com/ilyssa-software/jarvis/discussions)

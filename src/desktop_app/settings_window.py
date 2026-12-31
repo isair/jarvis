@@ -348,7 +348,7 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Enable background work and the Task Centre. Uses extra system resources. "
       "Restart Jarvis to apply changes to background execution.",
       "features", "bool")
-    f("browser_enabled", "Chromium Browser",
+    f("browser_enabled", "Chromium Browser (experimental)",
       "Open sites in a visible, persistent Jarvis profile. Web Search can find sites by name. "
       "Page text goes to your local model. Review sensitive or uncertain actions in Jarvis.",
       "features", "bool")

@@ -10,6 +10,8 @@ from jarvis.tools.registry import (
     run_tool_with_retries,
 )
 
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_network")]
+
 
 def invoke(event=None):
     return run_tool_with_retries(None, None, "browser", {}, "", "", "inspect", cancel_event=event)

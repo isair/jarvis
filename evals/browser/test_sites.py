@@ -104,9 +104,9 @@ def test_dedicated_profile_persists_and_manual_takeover_prevents_actions(tmp_pat
         return context
 
     monkeypatch.setattr(BrowserType, "launch_persistent_context", offline)
-    with browser_host.desktop_session(MockConfig(), url, None, None) as session:
+    with browser_host.desktop_session(MockConfig(llm_chat_model="fixture"), url, None, None) as session:
         session.page.evaluate("localStorage.setItem('demo','saved')")
-    with browser_host.desktop_session(MockConfig(), url, None, None) as session:
+    with browser_host.desktop_session(MockConfig(llm_chat_model="fixture"), url, None, None) as session:
         assert session.page.evaluate("localStorage.getItem('demo')") == "saved"
         screen = session.snapshot()
         session.take_over()
@@ -1399,7 +1399,7 @@ def test_blocked_follow_up_never_enters_the_snapshot(monkeypatch, tmp_path, stat
             yield page
 
     monkeypatch.setattr(host, "visible_page", offline)
-    with host.desktop_session(MockConfig(), url, None, None) as session:
+    with host.desktop_session(MockConfig(llm_chat_model="fixture"), url, None, None) as session:
         session.approve = lambda *_: True
         screen = session.snapshot()
         with pytest.raises(host.SiteAccessDenied, match=str(status)):
@@ -1499,3 +1499,30 @@ def test_unverified_read_waits_for_late_disclosure_and_rechecks_approval(
             assert result.success == approved
             assert page.locator("#details").is_visible() == approved
             assert result.reply_text == ("18 lakes and 4 rivers" if approved else None)
+
+
+def test_takeover_while_an_approved_button_is_covered_prevents_the_click():
+    from time import monotonic
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.set_content("""<button onclick="window.clicked=true">Pay</button>
+        <div id="cover" style="position:fixed;inset:0"></div>""")
+        deadline = float("inf")
+
+        def approve(*args):
+            nonlocal deadline
+            page.evaluate("() => { setTimeout(() => document.querySelector('#cover').remove(), 800) }")
+            deadline = monotonic() + 0.25
+            return True
+
+        with browser_session(page, approve=approve) as session:
+            session.desktop = True
+            session.interrupted = lambda: monotonic() >= deadline
+            tree = session.snapshot()
+            control, = controls(tree, []).values()
+            status, _ = session.act(tree, control, "", None)
+            assert not page.evaluate("Boolean(window.clicked)")
+            assert status == "denied"
