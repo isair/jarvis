@@ -9,12 +9,15 @@ permissions:
 env:
   PYTHONUTF8: '1'
   BUILD_RUN: '52990652482'
+  PROBE_RUN: '52993411691'
 jobs:
   validate:
     if: "!contains(github.event.head_commit.message, '[debian]') && !contains(github.event.head_commit.message, '[probes]')"
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04, windows-latest]
+        model: [e2b, e4b]
         include:
           - os: windows-latest
             platform: Windows
@@ -35,7 +38,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in {1..100}; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts" --jq '.artifacts[].name' | grep -Fx 'Checks-${{ matrix.platform }}'; then exit 0; fi
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROBE_RUN/artifacts" --jq '.artifacts[].name' | grep -Fx 'Checks-${{ matrix.platform }}'; then exit 0; fi
             sleep 15
           done
           exit 1
@@ -47,7 +50,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ env.BUILD_RUN }}
+          run-id: ${{ env.PROBE_RUN }}
           name: Checks-${{ matrix.platform }}
       - name: 📂 Extract test drivers
         run: |
@@ -79,6 +82,8 @@ jobs:
           df -h .
       - name: 🧪 Desktop checks
         shell: bash
+        env:
+          VALIDATION_MODEL: ${{ matrix.model }}
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run -a python -u validation/run.py

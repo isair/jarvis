@@ -141,7 +141,12 @@ if "actions" not in failures and "--browser-only" not in sys.argv:
                     time.sleep(1)
             else:
                 raise TimeoutError("Ollama")
-            for model in ("gemma4:e2b", "gemma4:e4b"):
+            selected = os.environ.get("VALIDATION_MODEL")
+            models = ("gemma4:e2b", "gemma4:e4b")
+            if selected:
+                assert f"gemma4:{selected}" in models
+                models = (f"gemma4:{selected}",)
+            for model in models:
                 check(model, lambda: flow(model))
         finally:
             server.terminate()
