@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .debug import debug_log
-from .llm import get_llm_backend
+from .llm import Tier, get_llm_backend, http, resolve_model
 from .tools.builtin.browser import (
     PageConnectionError,
     SiteAccessDenied,
@@ -31,6 +31,14 @@ class SiteUnavailable(Exception):
     """The user requested a website but no suitable public result was available."""
 
 
+def _local_models(cfg):
+    return http.is_local_endpoint(get_llm_backend(cfg).base_url) and all(
+        model and not model.lower().endswith((":cloud", "-cloud"))
+        for model in (resolve_model(cfg, Tier.CHAT), resolve_model(cfg, Tier.FAST))
+    )
+
+
+@http.local_only()
 def requested_url(cfg, text, source, stopped=lambda: False):
     if source not in ("chat", "voice") or getattr(cfg, "browser_enabled", False) is not True:
         return None
@@ -41,7 +49,7 @@ def requested_url(cfg, text, source, stopped=lambda: False):
         return addresses[0]
     if not addresses and not cfg.web_search_enabled:
         return None
-    if urlsplit(get_llm_backend(cfg).base_url).hostname not in {"127.0.0.1", "::1", "localhost"}:
+    if not _local_models(cfg):
         return None
     from .reply.browser_discovery import find_site, site_request
 
@@ -288,7 +296,7 @@ def visible_page(panel):
 
 @contextmanager
 def desktop_session(cfg, url, cancel, active):
-    if urlsplit(get_llm_backend(cfg).base_url).hostname not in {"127.0.0.1", "::1", "localhost"}:
+    if not _local_models(cfg):
         raise ValueError("Local model required")
     if not public_https(url):
         raise ValueError("Public HTTPS required")
@@ -402,6 +410,7 @@ def with_desktop_browser(run):
             return None
         with ExitStack() as stack:
             if url:
+                stack.enter_context(http.local_only())
                 try:
                     stack.enter_context(desktop_session(cfg, url, cancel, active))
                 except PageOpenTimeout as exc:

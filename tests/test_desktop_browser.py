@@ -1077,3 +1077,14 @@ def test_linux_sandbox_failure_requires_consent_and_a_private_profile(tmp_path, 
         expected = Error if choice in {"missing", "other_error"} else InterruptedError
         with pytest.raises(expected):
             host.launch_browser(Browser(), profile, panel)
+
+
+@pytest.mark.parametrize("setting,model", [("fast_model", "example:cloud"), ("llm_chat_model", "example-cloud")])
+def test_browser_rejects_cloud_models_before_opening_a_site(setting, model, monkeypatch):
+    from jarvis import browser_host as host
+
+    cfg = replace(load_settings(), browser_enabled=True, **{setting: model})
+    monkeypatch.setattr(host, "public_https", lambda _: pytest.fail("unexpected site lookup"))
+    with pytest.raises(ValueError, match="Local model"):
+        with host.desktop_session(cfg, "https://example.org/", None, None):
+            pytest.fail("unexpected browser attachment")

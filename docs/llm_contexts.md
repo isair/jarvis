@@ -795,7 +795,10 @@ comparison has no runtime caller, tool routing, user history or model judge.
 ## Attached Chromium page
 
 Desktop voice and chat can attach a visible page when `browser_enabled` is
-true and the chat endpoint is on loopback. Background jobs cannot attach it.
+true and the chat endpoint is on loopback. Both FAST and CHAT must resolve
+to non-empty model names without cloud tags. Browser discovery and attached
+reply generation, including rendering, reject model HTTP redirects.
+Background jobs cannot attach it.
 A leading public HTTPS address opens directly. The browser goal and written
 language selection consume the remaining instruction. Otherwise a single
 embedded address or enabled Web Search permits a local intent check.
