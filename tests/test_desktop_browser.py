@@ -6,6 +6,8 @@ import pytest
 from jarvis.browser_host import Panel, public_https, requested_url
 from jarvis.config import load_settings
 
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_network")]
+
 
 def test_only_enabled_foreground_url_starts_browser(monkeypatch):
     cfg = load_settings()
@@ -1127,3 +1129,12 @@ def test_takeover_while_waiting_for_document_stops_before_reading():
     session._wait_for_ready_page = stop.set
     with pytest.raises(InterruptedError):
         session.snapshot()
+
+
+def test_browser_is_a_visible_experimental_opt_in():
+    from desktop_app.settings_window import FIELD_METADATA
+    from jarvis.config import get_default_config
+
+    field, = [item for item in FIELD_METADATA if item.key == "browser_enabled"]
+    assert "experimental" in field.label.casefold()
+    assert not get_default_config()[field.key]
