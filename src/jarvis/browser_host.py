@@ -212,6 +212,45 @@ def _open_page(page, url, interrupted):
         return
 
 
+_LINUX_CHROME = Path("/opt/google/chrome/chrome")
+
+
+def launch_browser(browser, profile, panel):
+    """Keep the sandbox mandatory even when Linux restricts user namespaces."""
+    from playwright.sync_api import Error
+
+    options = dict(
+        headless=False,
+        chromium_sandbox=True,
+        accept_downloads=False,
+        service_workers="block",
+        no_viewport=True,
+    )
+    try:
+        return browser.launch_persistent_context(profile, **options)
+    except Error as exc:
+        if sys.platform != "linux" or not any(
+            marker in str(exc) for marker in ("Chromium sandboxing failed!", "No usable sandbox!")
+        ):
+            raise
+        debug_log("Linux blocked the Chromium sandbox", "tools")
+        if not _LINUX_CHROME.is_file():
+            raise
+
+    if not panel.ask(
+        "Linux blocked Chromium’s sandbox. Use the installed Google Chrome for this request "
+        "with sandboxing and a separate Jarvis profile?",
+        lambda: time.sleep(0.1),
+    ) or panel.stopped or panel.manual:
+        raise InterruptedError
+    separate = profile.with_name(profile.name + "-system")
+    if separate.is_symlink():
+        raise ValueError("Invalid browser profile")
+    separate.mkdir(mode=0o700, exist_ok=True)
+    debug_log("Opening approved sandboxed system Chrome with a separate profile", "tools")
+    return browser.launch_persistent_context(separate, executable_path=_LINUX_CHROME, **options)
+
+
 @contextmanager
 def visible_page(panel):
     from playwright.sync_api import sync_playwright
@@ -229,14 +268,7 @@ def visible_page(panel):
         if panel.stopped:
             raise InterruptedError
         panel.show("working")
-        context = pw.chromium.launch_persistent_context(
-            profile,
-            headless=False,
-            chromium_sandbox=True,
-            accept_downloads=False,
-            service_workers="block",
-            no_viewport=True,
-        )
+        context = launch_browser(pw.chromium, profile, panel)
         try:
             page = context.pages[0] if context.pages else context.new_page()
             for other in context.pages[1:]:

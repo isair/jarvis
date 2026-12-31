@@ -187,6 +187,10 @@ when signed in. Jarvis asks before downloading Chromium if needed.
 Websites receive normal browser requests.
 Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text
 to your configured local model. Your usual browser profile stays separate.
+On Linux, if the system blocks Chromium’s sandbox, Jarvis can ask to use
+an installed Google Chrome for that request. It keeps the sandbox enabled
+and uses a separate `~/.jarvis-chromium-system` profile. If neither browser
+can run sandboxed, browsing stops.
 
 Jarvis navigates and fills ordinary fields automatically. It asks for
 **Allow once** or **Deny** before actions it identifies as sensitive, such
