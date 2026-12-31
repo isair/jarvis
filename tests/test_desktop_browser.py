@@ -1031,3 +1031,49 @@ def test_hyphen_inside_a_word_does_not_match_the_site_name(monkeypatch):
         discovery.find_site(load_settings(), "Archive", "Archive tickets", lambda: False)
         == links[1][1]
     )
+
+
+@pytest.mark.parametrize("choice", ["allow", "deny", "manual", "other_error", "missing", "symlink"])
+def test_linux_sandbox_failure_requires_consent_and_a_private_profile(tmp_path, monkeypatch, choice):
+    from playwright.sync_api import Error
+    from jarvis import browser_host as host
+
+    panel = Panel(tmp_path, None)
+    profile = tmp_path / "jarvis"
+    system = tmp_path / "system-chrome"
+    if choice != "missing":
+        system.touch()
+    monkeypatch.setattr(host, "_LINUX_CHROME", system)
+    monkeypatch.setattr(host, "sys", type("Platform", (), {"platform": "linux"}))
+    failure = "Browser closed" if choice == "other_error" else "Chromium sandboxing failed!"
+
+    def decide(detail, pump):
+        assert "Chrome" in detail and "separate" in detail
+        if choice == "manual":
+            (tmp_path / "manual").touch()
+        return choice in {"allow", "manual", "symlink"}
+
+    monkeypatch.setattr(panel, "ask", decide)
+
+    class Browser:
+        def launch_persistent_context(self, path, **options):
+            assert options["chromium_sandbox"] and not options["accept_downloads"]
+            assert not options["headless"] and options["service_workers"] == "block"
+            if path == profile:
+                raise Error(failure)
+            assert options["executable_path"] == system
+            return path
+
+    if choice == "symlink":
+        try:
+            (tmp_path / "jarvis-system").symlink_to(tmp_path, target_is_directory=True)
+        except OSError:
+            pytest.skip("System cannot create directory symlinks")
+        with pytest.raises(ValueError):
+            host.launch_browser(Browser(), profile, panel)
+    elif choice == "allow":
+        assert host.launch_browser(Browser(), profile, panel) == tmp_path / "jarvis-system"
+    else:
+        expected = Error if choice in {"missing", "other_error"} else InterruptedError
+        with pytest.raises(expected):
+            host.launch_browser(Browser(), profile, panel)
