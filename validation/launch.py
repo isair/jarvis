@@ -48,7 +48,7 @@ def close_linux(pid):
     )
     if result.returncode == 0 and result.stdout.strip():
         subprocess.run(
-            ["xdotool", "key", "--window", result.stdout.splitlines()[0], "Escape"], check=True
+            ["xdotool", "keydown", "--window", result.stdout.splitlines()[0], "Escape"], check=True
         )
         return True
     return False

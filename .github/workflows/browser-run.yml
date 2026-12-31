@@ -8,7 +8,7 @@ permissions:
   actions: read
 env:
   PYTHONUTF8: '1'
-  BUILD_RUN: '52988492544'
+  BUILD_RUN: '52989525479'
 jobs:
   validate:
     strategy:
@@ -33,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for attempt in {1..60}; do
+          for attempt in {1..100}; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts" --jq '.artifacts[].name' | grep -Fx 'Checks-${{ matrix.platform }}'; then exit 0; fi
             sleep 15
           done

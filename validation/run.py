@@ -69,7 +69,7 @@ def run(name, *args, log=None, timeout=540):
         )
     finally:
         if log and (home / log).exists():
-            print((home / log).read_text(encoding="utf-8")[-4200:], flush=True)
+            print((home / log).read_text(encoding="utf-8")[-12000:], flush=True)
     if log:
         result = (home / log).read_text(encoding="utf-8")
         assert {"wizard": "Setup visible", "actions": "PASS finish", "flow": "EXIT []"}[
@@ -115,6 +115,9 @@ def check(label, fn):
     try:
         fn()
     except Exception as exc:
+        if label in {"wizard", "installed first launch"}:
+            for report in home.rglob("jarvis_desktop_crash.log"):
+                print(report.read_text(encoding="utf-8", errors="replace")[-1500:])
         failures.append(label)
         print("❌", label, repr(exc), flush=True)
 
