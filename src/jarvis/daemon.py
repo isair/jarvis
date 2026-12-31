@@ -874,7 +874,7 @@ def main(smoke_test: bool = False) -> None:
     Contenders return before any runtime globals or stop flags are changed.
 
     Args:
-        smoke_test: If True, initialise all components, print a success
+        smoke_test: If True, initialise without starting capture or hotkeys, print a success
             marker, and return without entering the main event loop.
             Used by CI smoke tests to verify the build is not broken.
     """
@@ -923,7 +923,7 @@ def _run_daemon(smoke_test: bool = False) -> None:
         cfg = load_settings()
         from .tools.builtin.timer import initialise_timer_manager
         timer_manager = initialise_timer_manager()
-        _start_services(cfg)
+        _start_services(cfg, start_capture=not smoke_test)
         if smoke_test:
             print("SMOKE_TEST_INIT_OK", flush=True)
             debug_log("smoke test: all components initialised successfully", "jarvis")
@@ -969,7 +969,8 @@ def _stop_capture() -> None:
     if listener is not None:
         try:
             listener.stop()
-            listener.join(timeout=2.0)
+            if listener.is_alive():
+                listener.join(timeout=2.0)
         except Exception as error:
             debug_log(f"Voice shutdown error: {type(error).__name__}", "jarvis")
 
@@ -996,7 +997,7 @@ def _retire_query_resources() -> None:
     debug_log("Daemon query resources retired", "jarvis")
 
 
-def _start_services(cfg) -> None:
+def _start_services(cfg, *, start_capture: bool) -> None:
     global _global_dialogue_memory, _global_tts_engine, _global_dictation_engine
     global _global_task_manager
     global _warm_profile_graph_listener
@@ -1176,7 +1177,10 @@ def _start_services(cfg) -> None:
         db, cfg, tts, _global_dialogue_memory,
     )
     _global_voice_listener = voice_thread
-    voice_thread.start()
+    if start_capture:
+        voice_thread.start()
+    else:
+        debug_log("Smoke initialisation skips capture and global hotkeys", "jarvis")
 
     # Initialize dictation engine (hold-to-dictate)
     dictation = None
@@ -1227,7 +1231,8 @@ def _start_services(cfg) -> None:
                 chat_model=cfg.llm_chat_model,
                 thinking=getattr(cfg, "dictation_thinking_enabled", False),
             )
-            dictation.start()
+            if start_capture:
+                dictation.start()
             _global_dictation_engine = dictation
             if dictation._started:
                 from jarvis.dictation.dictation_engine import format_hotkey_display
