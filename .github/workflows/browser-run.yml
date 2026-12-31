@@ -1,0 +1,86 @@
+name: Desktop browser checks
+on:
+  push:
+    branches: [codex/browser-validation]
+    paths: ['.github/workflows/browser-run.yml', 'validation/run.py']
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONUTF8: '1'
+  BUILD_RUN: '52988492544'
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: Windows
+          - os: ubuntu-24.04
+            platform: Linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: ⏳ Wait for package and drivers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..60}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts" --jq '.artifacts[].name' | grep -Fx 'Checks-${{ matrix.platform }}'; then exit 0; fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          name: Jarvis-${{ matrix.platform }}
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          name: Checks-${{ matrix.platform }}
+      - name: 📂 Extract test drivers
+        run: |
+          mkdir probes
+          tar -xzf probes.tar.gz -C probes
+          mkdir runtime
+          mkdir installed
+      - name: 📦 Install Windows package
+        if: runner.os == 'Windows'
+        run: |
+          Expand-Archive Jarvis-Windows-x64.zip -DestinationPath setup
+          $p = Start-Process -FilePath "setup\Jarvis.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$pwd\installed\Jarvis`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed $($p.ExitCode)" }
+          curl.exe -fLsS --retry 3 https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip -o ollama.zip
+          if ((Get-FileHash ollama.zip).Hash -ne '29af00634c3e9122d0c48bc4973b96b5a1fd62ce359b0a25043c36c522bfc891') { throw "Unexpected Ollama archive" }
+          tar -xf ollama.zip -C runtime --exclude "*cuda*" --exclude "*vulkan*" --exclude "*rocm*"
+          Get-PSDrive C
+      - name: 📦 Extract Linux package and install runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          tar -xzf Jarvis-Linux-x64.tar.gz -C installed
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libportaudio2 xvfb xauth xdotool
+          python -m pip install playwright
+          python -m playwright install-deps chromium
+          curl -fLsS --retry 3 https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst -o ollama.tar.zst
+          echo 'af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d  ollama.tar.zst' | sha256sum -c -
+          tar --zstd -xf ollama.tar.zst -C runtime --exclude='*cuda*' --exclude='*vulkan*' --exclude='*rocm*'
+          df -h .
+      - name: 🧪 Desktop checks
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a python -u validation/run.py
+          else
+            python -u validation/run.py
+          fi
