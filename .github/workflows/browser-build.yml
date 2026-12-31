@@ -1,0 +1,195 @@
+name: Desktop browser packages
+on:
+  push:
+    branches: [codex/browser-validation]
+    paths: ['src/**', 'jarvis_desktop.spec', '.github/workflows/browser-build.yml', 'validation/check.spec', 'validation/actions.py', 'validation/flow.py', 'validation/wizard.py']
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 📝 Generate version file
+        shell: pwsh
+        run: |
+          @"
+          # Auto-generated at build time
+          VERSION = "dev-d27fa147"
+          RELEASE_CHANNEL = "develop"
+          "@ | Out-File -FilePath src/jarvis/_version.py -Encoding utf8
+          Write-Host "Generated version file with VERSION=dev-d27fa147, RELEASE_CHANNEL=develop"
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          Get-Content requirements.txt | Where-Object { $_ -notmatch '^(chatterbox-tts|mlx-whisper|nvidia-)' } | Set-Content requirements-desktop.txt
+          pip install -r requirements-desktop.txt
+          pip install pyinstaller
+
+      - name: 🎨 Generate icons
+        run: |
+          python src/desktop_app/desktop_assets/generate_icons.py
+
+      - name: 🔨 Build executable (onedir)
+        run: |
+          pyinstaller jarvis_desktop.spec
+
+      - name: 🔍 Smoke test bundled app
+        shell: pwsh
+        run: |
+          Write-Host "=== Smoke Test: Jarvis Desktop (Windows) ==="
+          # GUI-subsystem (console=False) executables do not attach to
+          # PowerShell's console: `& app.exe 2>&1` captures no output and
+          # leaves $LASTEXITCODE empty, so the smoke test always "failed"
+          # regardless of the app's real result. Start-Process -PassThru
+          # exposes the true exit code, and -RedirectStandardOutput/-Error
+          # give the app real stdout/stderr handles to write into.
+          $outFile = Join-Path $env:RUNNER_TEMP "jarvis-smoke-stdout.txt"
+          $errFile = Join-Path $env:RUNNER_TEMP "jarvis-smoke-stderr.txt"
+          $process = Start-Process -FilePath "dist\Jarvis\Jarvis.exe" `
+            -ArgumentList "--smoke-test" `
+            -Wait -PassThru `
+            -RedirectStandardOutput $outFile `
+            -RedirectStandardError $errFile
+          $exitCode = $process.ExitCode
+          Write-Host "----- stdout -----"
+          Get-Content $outFile -ErrorAction SilentlyContinue
+          Write-Host "----- stderr -----"
+          Get-Content $errFile -ErrorAction SilentlyContinue
+          if ($exitCode -ne 0) {
+            Write-Host "SMOKE TEST FAILED (exit code: $exitCode)"
+            exit 1
+          }
+          Write-Host "Smoke test passed"
+
+      - name: 🛠️ Install Inno Setup
+        if: always()
+        run: |
+          choco install innosetup -y
+
+      - name: 📦 Build Windows installer
+        if: always()
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="dev-d27fa147" installer\windows\jarvis_setup.iss
+
+      - name: 📦 Package installer as Jarvis-Windows-x64.zip
+        if: always()
+        run: |
+          Copy-Item dist\Jarvis-Setup-x64.exe dist\Jarvis.exe
+          cd dist
+          Compress-Archive -Path Jarvis.exe -DestinationPath Jarvis-Windows-x64.zip
+
+      - name: 📤 Upload Windows artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Jarvis-Windows
+          path: dist/Jarvis-Windows-x64.zip
+      - name: 🧪 Freeze separate desktop checks
+        run: |
+          python -m PyInstaller --noconfirm validation/check.spec
+          tar -czf probes.tar.gz -C build/check wizard.exe actions.exe flow.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Checks-Windows
+          path: probes.tar.gz
+  build-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 📦 Install system dependencies
+        run: |
+          sudo apt-get update
+          # libegl1/libgl1: Qt6 (even the offscreen/xcb platform plugins) dlopens
+          # libEGL.so.1/libGL.so.1 at import time; without them the bundled app
+          # dies with "ImportError: libEGL.so.1: cannot open shared object file"
+          sudo apt-get install -y libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 portaudio19-dev binutils
+          # xvfb is needed for smoke tests (virtual framebuffer for Qt)
+          if [ "true" = "true" ]; then
+            sudo apt-get install -y xvfb
+          fi
+
+      - name: 📝 Generate version file
+        run: |
+          cat > src/jarvis/_version.py << EOF
+          # Auto-generated at build time
+          VERSION = "dev-d27fa147"
+          RELEASE_CHANNEL = "develop"
+          EOF
+          echo "Generated version file with VERSION=dev-d27fa147, RELEASE_CHANNEL=develop"
+
+      - name: 📦 Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          grep -v -E '^(chatterbox-tts|mlx-whisper)' requirements.txt > requirements-desktop.txt
+          pip install -r requirements-desktop.txt
+          pip install pyinstaller
+
+      - name: 🎨 Generate icons
+        run: |
+          python src/desktop_app/desktop_assets/generate_icons.py
+
+      - name: 🔨 Build executable
+        run: |
+          pyinstaller jarvis_desktop.spec
+
+      - name: 🔍 Verify Linux bundle glibc compatibility
+        id: linux-glibc
+        run: python installer/check_linux_glibc.py dist/Jarvis 2.39
+
+      - name: 🔍 Smoke test bundled app
+        run: |
+          echo "═══════════════════════════════════════════"
+          echo " Smoke Test: Jarvis Desktop (Linux)"
+          echo "═══════════════════════════════════════════"
+          xvfb-run --auto-servernum dist/Jarvis/Jarvis --smoke-test
+          echo "✅ Smoke test passed"
+
+      - name: 📦 Package Linux build
+        id: package-linux
+        if: always() && steps.linux-glibc.outcome == 'success'
+        run: |
+          cd dist
+          tar -czf Jarvis-Linux-x64.tar.gz Jarvis/
+
+      - name: 📤 Upload Linux artifact
+        if: always() && steps.package-linux.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Jarvis-Linux
+          path: dist/Jarvis-Linux-x64.tar.gz
+      - name: 🧪 Freeze separate desktop checks
+        run: |
+          python -m PyInstaller --noconfirm validation/check.spec
+          tar -czf probes.tar.gz -C build/check wizard actions flow
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Checks-Linux
+          path: probes.tar.gz
