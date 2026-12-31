@@ -9,7 +9,7 @@ qemu-img resize "$image" 24G
 ssh-keygen -q -t ed25519 -N '' -f guest-key
 printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat guest-key.pub)" > user-data
 cloud-localds seed.img user-data
-sudo -u "$USER" -g kvm qemu-system-x86_64 -enable-kvm -cpu host -smp 3 -m 6G -display none -serial file:console.log \
+sudo runuser -u "$USER" -g kvm -- qemu-system-x86_64 -enable-kvm -cpu host -smp 3 -m 6G -display none -serial file:console.log \
   -drive file="$image",if=virtio,format=qcow2 -drive file=seed.img,format=raw,if=virtio \
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2255-:22 -daemonize
 opts=(-i guest-key -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5)
