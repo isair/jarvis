@@ -177,8 +177,12 @@ no matching sites, Jarvis tries Brave Search if configured, then
 [Mwmbl](https://github.com/mwmbl/mwmbl) without an API key. Jarvis can retry
 a temporary Mwmbl failure once with the same query. Set
 `JARVIS_MWMBL_URL` to a local server such as `http://127.0.0.1:8000`
-or set it to an empty string to disable that fallback. Search can still fail or
-pick the wrong page. Check the address before approving anything, especially
+or set it to an empty string to disable that fallback. With **Wikipedia
+Fallback** enabled, Jarvis can check a matching English Wikipedia article
+from the public index for an organisation’s homepage. This sends the
+article title to Wikipedia. A local index stays local for this step.
+If Jarvis cannot identify the site, share its public HTTPS link.
+Search can still pick the wrong page. Check the address before approving anything, especially
 when signed in. Jarvis asks before downloading Chromium if needed.
 Websites receive normal browser requests.
 Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text

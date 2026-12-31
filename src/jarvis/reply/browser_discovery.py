@@ -234,12 +234,19 @@ class _IndexUnavailable(Exception):
     """Transient server failure without a usable response."""
 
 
+_PUBLIC_INDEX = "https://api.mwmbl.org"
+
+
+def _index_endpoint():
+    return os.environ.get("JARVIS_MWMBL_URL", _PUBLIC_INDEX).rstrip("/")
+
+
 def mwmbl_links(query):
     """Fetch public index results without forwarding profile state or credentials."""
-    base = os.environ.get("JARVIS_MWMBL_URL", "https://api.mwmbl.org").rstrip("/")
+    base = _index_endpoint()
     if not base:
         return []
-    if base != "https://api.mwmbl.org" and not re.fullmatch(
+    if base != _PUBLIC_INDEX and not re.fullmatch(
         r"https?://(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", base
     ):
         return []
@@ -262,6 +269,53 @@ def mwmbl_links(query):
         if title:
             links.append((title[:160], row["url"]))
     return links
+
+
+def _article(links, query):
+    """Only an unambiguous article named by the existing public query qualifies."""
+    words = query.split()
+    if not 3 <= len(words) <= 6 or not all(word.isalpha() for word in words):
+        return None
+    names = {" ".join(words[:n]).casefold() for n in (len(words), len(words) - 1) if n >= 3}
+    matches = {
+        (title, url)
+        for title, url in links
+        if title.casefold() in names
+        and url == "https://en.wikipedia.org/wiki/" + title.replace(" ", "_")
+    }
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _organisation_home(article, text):
+    """Require an attributed domain, a matching request and a real HTTPS homepage link."""
+    from bs4 import BeautifulSoup
+
+    title, url = article
+    status, body = download_search_html(url, 5, 2 * 1024 * 1024)
+    if status != 200:
+        return []
+    page = BeautifulSoup(body, "html.parser")
+    official = page.select("table.infobox .official-website .url a[href]")
+    if len(official) != 1:
+        return []
+    address = urlsplit(official[0]["href"])
+    domain = address.netloc.lower().removeprefix("www.")
+    if address.scheme not in {"https", "http"} or not re.fullmatch(
+        r"[a-z]{3,6}\.[a-z]{2,12}", domain
+    ):
+        return []
+    # A short domain must name an organisation in the request. Never infer
+    # a destination by expanding initials, upgrading HTTP or copying a path.
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    label = domain.split(".")[0]
+    initials = "".join(word[0] for word in words)
+    if label not in initials:
+        return []
+    for link in page.select("a[href]"):
+        target = link["href"]
+        if re.fullmatch(r"https://(?:www\.)?" + re.escape(domain) + r"/(?:index\.html?)?", target):
+            return [(title, target)]
+    return []
 
 
 def find_site(cfg, query, text, stopped):
@@ -290,7 +344,6 @@ def find_site(cfg, query, text, stopped):
             try:
                 links = mwmbl_links(query)
                 debug_log(f"Browser Mwmbl fallback returned {len(links)} candidates", "tools")
-                candidates = _shortlist(links, query, text)
                 break
             except (Timeout, TimeoutError, _IndexUnavailable):
                 if attempt:
@@ -299,9 +352,48 @@ def find_site(cfg, query, text, stopped):
             except Exception as exc:  # noqa: BLE001 - malformed or unavailable index
                 debug_log(f"Browser fallback unavailable ({type(exc).__name__})", "tools")
                 return None
+        if stopped():
+            return None
+        candidates = _shortlist(links, query, text)
+        article = _article(links, query)
+        if (
+            article
+            and candidates
+            and not any(
+                set(_host_labels(url)).intersection(_site_phrases(query)) for _, url in candidates
+            )
+        ):
+            # A subject mentioned in a news story need not be its publisher.
+            if (
+                not cfg.wikipedia_fallback_enabled
+                or _index_endpoint() != _PUBLIC_INDEX
+                or not safe_query(text, query)
+                or stopped()
+            ):
+                return None
+            try:
+                candidates = _shortlist(_organisation_home(article, text), query, text)
+                debug_log(f"Browser found {len(candidates)} corroborated homepages", "tools")
+            except Exception as exc:  # noqa: BLE001 - never retry an article or use a weak match
+                debug_log(f"Browser directory unavailable ({type(exc).__name__})", "tools")
+                return None
     if stopped():
         return None
     return choose_site(cfg, text, candidates)
+
+
+def _host_labels(url):
+    return urlsplit(url).hostname.casefold().removeprefix("www.").split(".")[:-1]
+
+
+def _site_phrases(query):
+    terms = re.findall(r"\w+", query.casefold())
+    return {
+        separator.join(terms[i:j]): j - i
+        for i in range(len(terms))
+        for j in range(i + 1, len(terms) + 1)
+        for separator in ("", "-")
+    }
 
 
 def _shortlist(links, query, text):
@@ -334,17 +426,14 @@ def _shortlist(links, query, text):
     def tokens(value):
         return re.findall(r"\w+", value.casefold())
 
-    terms = tokens(query)
-    words = set(terms)
+    words = set(tokens(query))
     request = set(tokens(text)) - words
-    phrases = {
-        "".join(terms[i:j]): j - i for i in range(len(terms)) for j in range(i + 1, len(terms) + 1)
-    }
+    phrases = _site_phrases(query)
 
     def relevance(item):
         title, url = item
         parsed = urlsplit(url)
-        labels = parsed.hostname.casefold().removeprefix("www.").split(".")[:-1]
+        labels = _host_labels(url)
         domain = max((phrases.get(label, 0) for label in labels), default=0)
         if labels and set(labels) <= words:
             domain = max(domain, len(set(labels)))

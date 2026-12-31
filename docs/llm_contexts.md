@@ -853,11 +853,25 @@ query after checking cancellation. A model declining a shortlist ends
 discovery. Each provider's results are filtered before the local choice.
 Mwmbl contributes at most twenty title and URL pairs without snippets.
 
+If the leading candidates have no matching hostname label and the
+public index identifies a single English Wikipedia article, Wikipedia
+Fallback can check its infobox. The article title must match a three-
+to six-word alphabetic query or omit only its final word while keeping
+at least three words. A local or disabled index never triggers this
+request. The fixed Wikipedia origin receives only that title, once,
+without redirects, with a five-second timeout and a 2 MiB decoded limit.
+A single marked website must name a domain whose initials match
+consecutive words in the request. Only an actual HTTPS homepage link
+for that domain, optionally with www, can enter the shortlist. A missing
+or ambiguous attribution stops this recovery. The selector receives the
+matched title and link, never article prose. Normal public HTTPS checks
+still apply before navigation.
+
 The site selection decision sees the redacted request and numbered titles and
 addresses from up to five HTTPS results. For identical titles on the same
 host the first eligible result in provider order represents the group
-before path ranking. Whole hostname labels and compact
-site names take priority. When all host labels before the suffix occur
+before path ranking. Whole hostname labels, compact
+site names and names hyphenated at query word boundaries take priority. When all host labels before the suffix occur
 in the query, distinct matching labels count together in either order. Extra hostname levels absent from the query
 count against a site before title and path matches. Host depth, specific
 page terms and a homepage preference break ties. Among tied results on
