@@ -153,15 +153,46 @@ class SiteAccessDenied(Exception):
     """The initial document was refused by the site."""
 
 
-def _open_page(page, url):
-    response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+DOCUMENT_READY_SECONDS = 60
+
+
+class PageOpenTimeout(TimeoutError):
+    """The initial navigation or document took too long."""
+
+
+def _open_page(page, url, interrupted):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    if interrupted():
+        raise InterruptedError
+    deadline = time.monotonic() + DOCUMENT_READY_SECONDS
+    # Issue a single navigation. A slow parser must never trigger another request.
+    try:
+        response = page.goto(url, wait_until="commit", timeout=20000)
+    except PlaywrightTimeout as exc:
+        raise PageOpenTimeout("navigation") from exc
     if response and response.status == 403:
         debug_log("Website refused Chromium access (HTTP 403)", "tools")
         raise SiteAccessDenied
 
+    committed = page.url
+    while True:
+        if interrupted() or page.url != committed:
+            raise InterruptedError
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining < 1:
+            raise PageOpenTimeout("document parsing")
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=min(500, remaining))
+        except PlaywrightTimeout:
+            continue
+        if interrupted() or page.url != committed:
+            raise InterruptedError
+        return
+
 
 @contextmanager
-def visible_page(panel, url):
+def visible_page(panel):
     from playwright.sync_api import sync_playwright
 
     profile = profile_path()
@@ -197,10 +228,6 @@ def visible_page(panel, url):
             )
             context.route_web_socket("**/*", lambda socket: socket.close())
             context.on("page", lambda popup: popup.close())
-            if panel.stopped or panel.manual:
-                raise InterruptedError
-            _open_page(page, url)
-            debug_log("Opened dedicated Chromium profile", "tools")
             yield page
         finally:
             context.close()
@@ -214,7 +241,7 @@ def desktop_session(cfg, url, cancel, active):
         raise ValueError("Public HTTPS required")
     with TemporaryDirectory(dir=os.environ["JARVIS_BROWSER_CONTROLS"]) as directory:
         panel = Panel(Path(directory), cancel, active)
-        with visible_page(panel, url) as page:
+        with visible_page(panel) as page:
 
             def pump():
                 from playwright.sync_api import Error
@@ -248,23 +275,26 @@ def desktop_session(cfg, url, cancel, active):
                 )
                 return allowed
 
-            with browser_session(page, approve=approve) as session:
-                session.desktop = True
-                session.interrupted = lambda: panel.manual or panel.stopped or page.is_closed()
-                session.take_over = lambda: (panel.folder / "manual").touch()
-                try:
+            def interrupted():
+                return panel.manual or panel.stopped or page.is_closed()
+
+            try:
+                _open_page(page, url, interrupted)
+                debug_log("Opened dedicated Chromium profile", "tools")
+                with browser_session(page, approve=approve) as session:
+                    session.desktop = True
+                    session.interrupted = interrupted
+                    session.take_over = lambda: (panel.folder / "manual").touch()
                     yield session
-                finally:
-                    if panel.manual and not panel.stopped and not page.is_closed():
-                        debug_log("Chromium control transferred to user", "tools")
-                        panel.show("manual")
-                        deadline = time.monotonic() + 900
-                        while (
-                            not panel.stopped
-                            and not page.is_closed()
-                            and time.monotonic() < deadline
-                        ):
-                            pump()
+            finally:
+                if panel.manual and not panel.stopped and not page.is_closed():
+                    debug_log("Chromium control transferred to user", "tools")
+                    panel.show("manual")
+                    deadline = time.monotonic() + 900
+                    while (
+                        not panel.stopped and not page.is_closed() and time.monotonic() < deadline
+                    ):
+                        pump()
 
 
 def with_desktop_browser(run):
@@ -300,6 +330,13 @@ def with_desktop_browser(run):
             if url:
                 try:
                     stack.enter_context(desktop_session(cfg, url, cancel, active))
+                except PageOpenTimeout as exc:
+                    debug_log(f"Browser opening timed out during {exc}", "tools")
+                    return (
+                        None
+                        if stopped()
+                        else "The website took too long to load. I couldn't read the page."
+                    )
                 except SiteAccessDenied:
                     return (
                         None

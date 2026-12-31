@@ -17,7 +17,7 @@ from ...utils.redact import scrub_secrets
 from ..base import Tool
 from ..types import ToolExecutionResult
 
-DESKTOP_SNAPSHOT_SECONDS = 30
+DESKTOP_SNAPSHOT_SECONDS = 60
 
 
 class SnapshotTimeout(TimeoutError):
@@ -337,7 +337,26 @@ class BrowserSession:
         self.version_section = siblings
         return block
 
-    def _wait_for_ready_page(self, deadline):
+    def _wait_for_ready_page(self):
+        deadline = time.monotonic() + DESKTOP_SNAPSHOT_SECONDS
+        limit = deadline + DESKTOP_SNAPSHOT_SECONDS
+
+        def progress(request):
+            nonlocal deadline
+            if request.resource_type in {"document", "stylesheet", "script"}:
+                now = time.monotonic()
+                if now < deadline:
+                    deadline = min(limit, now + DESKTOP_SNAPSHOT_SECONDS)
+
+        # Progress can buy time, never readiness. Ignore background fetches and media.
+        self.page.on("requestfinished", progress)
+        try:
+            self._wait_for_document(lambda: deadline)
+        finally:
+            self.page.remove_listener("requestfinished", progress)
+        return deadline
+
+    def _wait_for_document(self, deadline):
         from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
         # Slice only read-only waits so takeover can interrupt a stalled page.
@@ -366,21 +385,20 @@ class BrowserSession:
                         return true
                     }""",
                     polling=100,
-                    timeout=min(500, _remaining_ms(deadline, stage)),
+                    timeout=min(500, _remaining_ms(deadline(), stage)),
                 ).dispose()
                 stage = "busy regions"
-                busy.wait_for(state="hidden", timeout=min(500, _remaining_ms(deadline, stage)))
+                busy.wait_for(state="hidden", timeout=min(500, _remaining_ms(deadline(), stage)))
                 return
             except PlaywrightTimeout:
-                _remaining_ms(deadline, stage)
+                _remaining_ms(deadline(), stage)
 
     def snapshot(self):
         if self.interrupted():
             raise InterruptedError
         self.screen_url = self.page.url
         if self.desktop:
-            deadline = time.monotonic() + DESKTOP_SNAPSHOT_SECONDS
-            self._wait_for_ready_page(deadline)
+            deadline = self._wait_for_ready_page()
         else:
             deadline = None
             self.page.wait_for_function("document.readyState !== 'loading'", timeout=3000)

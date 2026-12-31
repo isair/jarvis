@@ -872,6 +872,10 @@ goals retain the full instruction for browser decisions and language selection.
 
 Desktop Chromium uses a dedicated persistent profile. Authentication and
 manual handover stop automated observation and action for the turn.
+The initial navigation has 20 seconds to commit. The host waits for
+DOMContentLoaded on that page within 60 seconds of starting navigation,
+checking for cancellation or takeover at half-second intervals after commit.
+It never repeats the navigation on timeout.
 An initial HTTP 403 ends the request before the reply loop reads the page.
 Jarvis reports the denial without attempting another route.
 
@@ -918,8 +922,11 @@ heading when present, then the original request. The action enum remains
 in the schema without repeating its labels in the context. All selections
 resolve to the original menu before approval and execution.
 
-Desktop snapshots share a 30-second wait budget across document parsing,
-stylesheet readiness, all visible busy regions and accessibility tree reads.
+Desktop snapshots allow 60 seconds across document parsing, stylesheet
+readiness, visible busy regions and accessibility tree reads. During
+readiness checks a completed document, script or stylesheet request can
+renew the remaining time to 60 seconds, capped at 120 seconds from the
+start. Resource activity never satisfies a readiness check by itself.
 Readiness waits check for takeover and navigation at half-second intervals.
 For imports and sheets whose rules are inaccessible,
 the browser waits for document completion. Other sessions allow three

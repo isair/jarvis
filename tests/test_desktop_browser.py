@@ -836,18 +836,26 @@ def test_source_name_can_identify_a_specific_subdomain_over_an_article(monkeypat
     )
 
 
-def test_access_denied_is_not_an_installation_error_or_an_answer(monkeypatch):
+@pytest.mark.parametrize("failure, expected", [("denied", "403"), ("timeout", "too long")])
+def test_failed_open_never_reads_the_page_or_reports_an_installation_error(
+    monkeypatch, failure, expected
+):
     from contextlib import contextmanager
     from unittest.mock import Mock
 
     from jarvis import browser_host as host
 
     page = Mock()
-    page.goto.return_value.status = 403
+    if failure == "timeout":
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+        page.goto.side_effect = PlaywrightTimeout("navigation stalled")
+    else:
+        page.goto.return_value.status = 403
 
     @contextmanager
     def unavailable(cfg, url, *args):
-        host._open_page(page, url)
+        host._open_page(page, url, lambda: False)
         yield
 
     monkeypatch.setattr(host, "desktop_session", unavailable)
@@ -863,7 +871,7 @@ def test_access_denied_is_not_an_installation_error_or_an_answer(monkeypatch):
         None,
         desktop_source="chat",
     )
-    assert "403" in answer and "install" not in answer
+    assert expected in answer and "install" not in answer
 
 
 def test_cold_local_model_can_route_without_relaxing_site_validation(monkeypatch):

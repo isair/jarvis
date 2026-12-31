@@ -388,7 +388,7 @@ misattribution or extra claim. Review candidate passes against the source.
 |---|---|---:|---:|---:|---:|
 | Six sites | Search | 18/18 | 18/18 | 18/18 | 18/18 |
 | Six sites | Directory | 18/18 | 18/18 | 18/18 | 18/18 |
-| Smaller homepages | Search | 6/6 | 6/6 | 3/6 | 3/6 |
+| Smaller homepages | Search | 5/6 | 5/6 | 6/6 | 6/6 |
 | Smaller homepages | Directory | 6/6 | 6/6 | 6/6 | 6/6 |
 
 The smaller homepage results come from the control runs accompanying
@@ -397,12 +397,15 @@ benchmark run. On the R Project, a malformed initial model response can
 contain a link choice followed by an unfinished answer. The desktop loop
 discards it and checks for a fresh read-only proposal on link-only menus.
 The fixture covers approval, denial, abstention and mixed controls.
-Eleven R Project trials and ten Debian trials pass. In search mode E4B
-selects the R Project but cannot open it at seed 22. On Debian, E4B
-times out waiting for the document and stylesheets at seeds 11 and 33.
-All three pass on separate repeats.
-Desktop snapshots share thirty seconds across
+All twelve R Project trials and eleven Debian trials pass. In search mode
+at seed 33, E2B opens Debian and follows the conference link to a Chromium
+error page. A separate repeat passes.
+
+The first navigation allows 20 seconds to commit and 60 seconds in total
+to reach DOMContentLoaded. Desktop snapshots allow 60 seconds across
 parsing, stylesheets, visible busy regions and accessibility reads.
+A completed document, stylesheet or script can extend this to at most
+120 seconds in total. Readiness and approval checks still apply.
 Link clicks allow twenty seconds for navigation. Slow loads can still
 interrupt a trial. Jarvis does not repeat an ambiguous click.
 
@@ -442,8 +445,8 @@ ordering and any additional claims manually before counting a pass.
 
 | Model | Mode | Browser lookup | Opened | Multiple paths and snapshots | Completed |
 |---|---|---:|---:|---:|---:|
-| E2B | Search | 18/18 | 14/18 | 14/18 | 14/18 |
-| E2B | Directory | 18/18 | 14/18 | 14/18 | 13/18 |
+| E2B | Search | 18/18 | 15/18 | 15/18 | 15/18 |
+| E2B | Directory | 18/18 | 14/18 | 14/18 | 14/18 |
 | E4B | Search | 18/18 | 15/18 | 15/18 | 15/18 |
 | E4B | Directory | 18/18 | 15/18 | 15/18 | 15/18 |
 
@@ -451,24 +454,27 @@ Multiple paths require at least two distinct HTTPS paths and two
 snapshots. An initial HTTP 403 stops before the recorded session opens.
 Repeated seeds share discovery results within a batch.
 
-Both models complete all Gutenberg, PostgreSQL and curl trials.
-E2B selects NASA Science but fails to open the site at seed 22 in both
-modes. Both trials pass on separate repeats. With a 17-second delay
-injected into the first local response per request, both models route
-NASA and Debian correctly. Applying the same delay to every response
-exceeds the 15-second follow-up limit on E4B's NASA request.
+Both models complete all NASA, Gutenberg and curl trials.
+E2B selects PostgreSQL at seed 11 in directory mode but cannot open
+the site. The separate repeat passes. The local model log has a
+54-minute gap during this run. Its effect on individual trials is unknown.
 Tables count first attempts only.
 Review checks measurement and date assignments, intervals and earlier
 project names. No trial requests approval.
 
-All twelve Yellowstone trials select the National Park Service. Both
-models use the search fallback in live mode. E4B completes all six
-trials. E2B completes five. At seed 22 in directory mode the document and
-stylesheets time out. The separate repeat passes. Successful answers require visible evidence from the expanded
-section. The versioned script exception is part of the
-evaluation environment and affects comparisons with script-blocked runs.
+All twelve Yellowstone trials select the National Park Service and
+answer using evidence from the expanded section. The versioned script
+exception is part of the evaluation environment and affects comparisons
+with script-blocked runs.
 
-All twelve Eiffel Tower requests receive HTTP 403. A diagnostic Chromium
+In a separate stress check, Chromium runs with a sixfold renderer CPU
+slowdown. E2B completes both NASA modes and the Yellowstone directory
+task at seed 22. E4B completes Debian search at seeds 11 and 33 and
+R Project search at seed 22. Renderer throttling does not simulate
+network loss or suspension of the whole machine.
+
+Eleven Eiffel Tower requests receive HTTP 403. E2B selects a different
+host in search mode at seed 11 and cannot open it. A diagnostic Chromium
 request to the English homepage returns a Cloudflare access denial.
 The response does not identify the specific blocking rule.
 

@@ -559,7 +559,7 @@ def test_large_page_requires_a_unique_plain_heading_for_every_version(extra):
                 session.snapshot()
 
 
-@pytest.mark.parametrize("imported, delay_ms", [(False, 650), (True, 650), (False, 15500)])
+@pytest.mark.parametrize("imported, delay_ms", [(False, 650), (True, 650), (False, 31500)])
 def test_desktop_snapshot_waits_for_pending_stylesheet(imported, delay_ms):
     with (
         chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
@@ -1188,3 +1188,117 @@ def test_pending_region_exhausts_snapshot_budget_without_exposing_partial_conten
             session.desktop = True
             with pytest.raises(TimeoutError, match="busy"):
                 session.snapshot()
+
+
+def test_slow_initial_document_finishes_without_repeating_navigation():
+    from jarvis.browser_host import _open_page
+
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        pending = []
+        visits = []
+
+        def serve(route):
+            visits.append(route.request.url)
+            route.fulfill(
+                content_type="text/html",
+                body="""
+                <main>Partial</main>
+                <script>setTimeout(() => console.log('release'), 21000)</script>
+                <script defer src="/content.js"></script>""",
+            )
+
+        def release(message):
+            if message.text == "release":
+                pending.pop().fulfill(
+                    content_type="application/javascript",
+                    body="document.querySelector('main').textContent='Ready'",
+                )
+
+        page.on("console", release)
+        page.route("https://example.org/", serve)
+        page.route("https://example.org/content.js", lambda route: pending.append(route))
+        _open_page(page, "https://example.org/", lambda: False)
+        assert page.locator("main").inner_text() == "Ready"
+        assert visits == ["https://example.org/"]
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_initial_document_never_admits_partial_content(monkeypatch, stop):
+    from time import monotonic
+
+    from jarvis import browser_host as host
+
+    monkeypatch.setattr(host, "DOCUMENT_READY_SECONDS", 1)
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route(
+            "https://example.org/",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body='<main>Partial</main><script defer src="/pending.js"></script>',
+            ),
+        )
+        page.route("https://example.org/pending.js", lambda route: None)
+        start = monotonic()
+        with pytest.raises(InterruptedError if stop else TimeoutError):
+            host._open_page(
+                page, "https://example.org/", lambda: stop and monotonic() - start > 0.15
+            )
+        assert monotonic() - start < 3
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_document_progress_is_bounded_and_never_substitutes_for_readiness(monkeypatch, settles):
+    from time import monotonic
+
+    monkeypatch.setattr("jarvis.tools.builtin.browser.DESKTOP_SNAPSHOT_SECONDS", 2)
+    with (
+        chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
+        isolated_page(browser) as page,
+    ):
+        page.route("https://example.org/pending.css", lambda route: None)
+        page.route(
+            "https://example.org/part*.css",
+            lambda route: route.fulfill(content_type="text/css", body="aside {display:none}"),
+        )
+        page.route(
+            "https://example.org/",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body="""
+        <main>Partial</main><aside>Loading</aside>
+        <link rel="stylesheet" media="print" href="/pending.css">""",
+            ),
+        )
+        page.goto("https://example.org/", wait_until="domcontentloaded")
+        page.evaluate(
+            """settles => {
+           let part=0
+           const timer=setInterval(()=>{
+                const style=document.createElement('link')
+                style.rel='stylesheet'
+                style.href='/part'+(++part)+'.css'
+                document.head.append(style)
+           },600)
+           if (settles) setTimeout(()=>{
+               clearInterval(timer)
+               document.querySelector('main').textContent='Ready'
+               document.querySelector('link[media=print]').remove()
+           },2600)
+        }""",
+            settles,
+        )
+        with browser_session(page, approve=lambda *_: False) as session:
+            session.desktop = True
+            start = monotonic()
+            if settles:
+                assert "Ready" in session.snapshot()
+            else:
+                with pytest.raises(TimeoutError, match="document and styles"):
+                    session.snapshot()
+                assert monotonic() - start < 6
