@@ -29,10 +29,10 @@ jobs:
         run: |
           @"
           # Auto-generated at build time
-          VERSION = "dev-ba4242d0"
+          VERSION = "dev-9e9a9616"
           RELEASE_CHANNEL = "develop"
           "@ | Out-File -FilePath src/jarvis/_version.py -Encoding utf8
-          Write-Host "Generated version file with VERSION=dev-ba4242d0, RELEASE_CHANNEL=develop"
+          Write-Host "Generated version file with VERSION=dev-9e9a9616, RELEASE_CHANNEL=develop"
 
       - name: 📦 Install dependencies
         run: |
@@ -85,7 +85,7 @@ jobs:
       - name: 📦 Build Windows installer
         if: contains(github.event.head_commit.message, '[probes]') == false
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="dev-ba4242d0" installer\windows\jarvis_setup.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="dev-9e9a9616" installer\windows\jarvis_setup.iss
 
       - name: 📦 Package installer as Jarvis-Windows-x64.zip
         if: contains(github.event.head_commit.message, '[probes]') == false
@@ -140,10 +140,10 @@ jobs:
         run: |
           cat > src/jarvis/_version.py << EOF
           # Auto-generated at build time
-          VERSION = "dev-ba4242d0"
+          VERSION = "dev-9e9a9616"
           RELEASE_CHANNEL = "develop"
           EOF
-          echo "Generated version file with VERSION=dev-ba4242d0, RELEASE_CHANNEL=develop"
+          echo "Generated version file with VERSION=dev-9e9a9616, RELEASE_CHANNEL=develop"
 
       - name: 📦 Install Python dependencies
         run: |
