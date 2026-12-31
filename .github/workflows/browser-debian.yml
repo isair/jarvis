@@ -17,11 +17,11 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           github-token: ${{ github.token }}
-          run-id: '52990652482'
+          run-id: '53007745523'
           name: Jarvis-Linux
       - uses: actions/download-artifact@v5
         with:
           github-token: ${{ github.token }}
-          run-id: '52990652482'
+          run-id: '53007745523'
           name: Checks-Linux
       - run: bash validation/debian.sh
