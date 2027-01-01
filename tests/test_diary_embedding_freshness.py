@@ -1,7 +1,7 @@
 """A delayed embedding cannot overwrite a newer diary refresh."""
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Event
 from types import SimpleNamespace
 
@@ -51,13 +51,16 @@ def assert_current_vector(db, ident):
 @pytest.mark.parametrize('operation', ['save', 'rewrite', 'topics'])
 def test_delayed_refresh_keeps_newer_vector_across_owners_and_reopen(owners, monkeypatch, operation):
     first, second = owners
-    today = datetime.now(timezone.utc).date().isoformat()
+    day = datetime.now(timezone.utc).date()
+    today = day.isoformat()
     original = 'The user likes coffee.'
     if operation == 'rewrite':
         original += ' The assistant could not help.'
     ident = first.upsert_conversation_summary(today, original, 'drinks')
     first.upsert_summary_embedding(ident, [0., 1.], first.get_summary_embedding_text(ident))
-    competitor = first.upsert_conversation_summary('2027-01-01', 'Unrelated cycling.', 'sports')
+    tomorrow = (day + timedelta(days=1)).isoformat()
+    competitor = first.upsert_conversation_summary(tomorrow, 'Unrelated cycling.', 'sports')
+    assert competitor != ident
     first.upsert_summary_embedding(competitor, [0.6, 0.8], first.get_summary_embedding_text(competitor))
     old_reply = {'save': 'SUMMARY: The user likes coffee.\nTOPICS: drinks',
                  'rewrite': 'The user likes coffee.', 'topics': '{"drinks": "beverages"}'}[operation]
