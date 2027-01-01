@@ -2182,3 +2182,43 @@ def test_mcp_quick_pick_does_not_replace_unreadable_settings(qapp, tmp_path, mon
     path.write_text('{"mcps":')
     assert not page.validatePage()
     assert path.read_text() == '{"mcps":'
+
+
+@pytest.mark.unit
+class TestBrowserOffer:
+    def test_finish_requires_explicit_consent(self, qapp, tmp_path, monkeypatch):
+        path = tmp_path / "config.json"
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+        page = setup_wizard.CompletePage()
+        assert not page.browser_check.isChecked()
+        assert "chrome-devtools" not in {entry.name for entry in get_wizard_entries()}
+        assert page.validatePage()
+        assert not path.exists()
+        page.browser_check.setChecked(True)
+        assert not path.exists()
+        other = {"mcps": {"custom": {"command": "custom"}}, "unknown": 3}
+        path.write_text(json.dumps(other))
+        assert page.validatePage()
+        assert json.loads(path.read_text()) == {**other, "browser_enabled": True}
+
+    def test_preserves_existing_consent_until_revoked(self, qapp, tmp_path, monkeypatch):
+        path = tmp_path / "config.json"
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+        path.write_text('{"browser_enabled": true}')
+        page = setup_wizard.CompletePage()
+        assert page.browser_check.isChecked()
+        page.browser_check.setChecked(False)
+        assert page.validatePage()
+        assert not json.loads(path.read_text()).get("browser_enabled")
+
+    def test_invalid_config_blocks_consent(self, qapp, tmp_path, monkeypatch):
+        path = tmp_path / "config.json"
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+        path.write_text('{"browser_enabled": "false"}')
+        page = setup_wizard.CompletePage()
+        assert not page.browser_check.isChecked()
+        page.browser_check.setChecked(True)
+        path.write_text("{")
+        with patch.object(setup_wizard.QMessageBox, "warning"):
+            assert not page.validatePage()
+        assert path.read_text() == "{"

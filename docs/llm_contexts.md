@@ -794,6 +794,7 @@ comparison has no runtime caller, tool routing, user history or model judge.
 
 ## Attached Chromium page
 
+Desktop setup offers browsing on its final page. It stays off until accepted in setup or Settings.
 Desktop voice and chat can attach a visible page when `browser_enabled` is
 true and the chat endpoint is on loopback. Both FAST and CHAT must resolve
 to non-empty model names without cloud tags. Browser discovery and attached

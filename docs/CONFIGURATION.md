@@ -374,6 +374,13 @@ Localdive reads the front window through the operating system's accessibility in
 
 Each desktop question is read-only. Jarvis cannot use this connection for clicks, typing, screenshots, audio capture or background tasks. Some applications expose few controls or omit details such as which tab is selected. Keyboard focus alone cannot identify the selected tab. If an answer is incomplete, check that the intended window is in front and that accessibility access is available.
 
+## Desktop browsing
+
+Set `browser_enabled` to `true` in desktop setup or Settings to use
+[Chromium with voice and chat](../README.md#chromium-browser). It defaults to
+`false`. The first download requires separate approval. Independent MCP
+servers have their own permissions.
+
 ## MCP Integrations
 
 > **Session persistence:** each MCP server is launched once and its stdio session is kept open across tool calls. Stateful servers (e.g. browser automation, where the server owns a long-running Chrome process) work correctly. If you have a server you'd rather not keep resident, set `"idle_timeout_sec": 300` on its config entry and Jarvis will free it after that long without activity. If a server's tools legitimately run long (e.g. delegating a task to an external CLI agent), set `"timeout_sec": 600` to raise its 120-second default call timeout.
