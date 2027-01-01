@@ -1048,3 +1048,49 @@ def test_input_access_failure_cannot_trigger_a_microphone_switch():
 
     with pytest.raises(ValueError, match='Settings'):
         audio_capture.resolve_input_device(SimpleNamespace(query_devices=query), '0')
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+def test_whisper_input_does_not_fold_high_frequencies_into_speech(rate):
+    # A 14 kHz component aliases to 2 kHz on unfiltered 16 kHz capture.
+    t = np.arange(rate // 5) / rate
+    signal = 0.2 * (np.sin(2 * np.pi * 1000 * t) + np.sin(2 * np.pi * 14000 * t))
+    obj = listener(rate)
+    obj.cfg.whisper_min_audio_duration = 0
+    obj._utterance_frames = list(signal.astype(np.float32).reshape(-1, obj._frame_samples))
+    obj._transcription_jobs_q = queue.Queue()
+    obj.echo_detector = SimpleNamespace(_utterance_start_time=1.0, _tts_start_time=0)
+    obj.tts = None
+    obj._finalize_utterance()
+    converted = obj._transcription_jobs_q.get_nowait().audio
+    assert len(converted) == 3200
+    spectrum = 2 * abs(np.fft.rfft(converted)) / len(converted)
+    assert spectrum[200] == pytest.approx(0.2, abs=0.005)
+    assert spectrum[400] < 0.002
+
+
+@pytest.mark.parametrize("rate", [44100, 48000])
+def test_vad_input_suppresses_out_of_band_tone_without_masking_voice(rate):
+    obj = listener(rate)
+
+    class ToneDetector:
+        def is_speech(self, pcm, sample_rate):
+            samples = np.frombuffer(pcm, dtype=np.int16).astype(float)
+            return np.std(samples) > 0.02 * 32768
+
+    obj._vad = ToneDetector()
+    t = np.arange(obj._frame_samples) / rate
+    tone = 0.2 * np.sin(2 * np.pi * 14000 * t)
+    assert not obj._is_speech_frame(tone.astype(np.float32))
+    assert obj._is_speech_frame((tone + 0.1 * np.sin(2 * np.pi * 600 * t)).astype(np.float32))
+    assert not obj._vad_error_logged
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+@pytest.mark.parametrize("length", [0, 1, 7, 479, 2205])
+def test_downsampling_preserves_duration_and_constant_levels(rate, length):
+    block = np.full(length, 0.25, dtype=np.float32)
+    result = capture._resample(block, rate, 16000)
+    assert result.shape == (length * 16000 // rate,)
+    assert result.dtype == np.float32
+    np.testing.assert_allclose(result, 0.25, atol=1e-6)

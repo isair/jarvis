@@ -163,16 +163,33 @@ def _get_mic_permission_hint() -> str:
     else:
         return "`pactl list sources` or audio settings for your desktop environment"
 
-def _resample(audio, src_rate: int, dst_rate: int):
-    """Resample a 1-D float32 numpy array from *src_rate* to *dst_rate*.
 
-    Uses linear interpolation — fast and good enough for speech going into Whisper.
-    """
+@functools.lru_cache(maxsize=8)
+def _downsampling_kernel(src_rate: int, dst_rate: int):
+    """Windowed sinc with a transition band below the output Nyquist limit."""
+    # Twelve output samples on each side, bounded for unusual device rates.
+    half = min(192, int(np.ceil(12 * src_rate / dst_rate)))
+    cutoff = 0.9 * dst_rate / src_rate
+    taps = np.sinc(cutoff * np.arange(-half, half + 1)) * np.hamming(2 * half + 1)
+    return (taps / taps.sum()).astype(np.float32)
+
+
+def _resample(audio, src_rate: int, dst_rate: int):
+    """Convert mono audio for VAD and recognition without shifting its timing."""
     if src_rate == dst_rate or np is None:
         return audio
-    ratio = dst_rate / src_rate
-    n_out = int(len(audio) * ratio)
-    indices = np.arange(n_out) / ratio
+    n_out = int(len(audio) * dst_rate // src_rate)
+    if not n_out:
+        return np.empty(0, dtype=np.float32)
+    if src_rate > dst_rate:
+        kernel = _downsampling_kernel(src_rate, dst_rate)
+        # Centre the filter and extend the edges to preserve constant levels.
+        padded = np.pad(audio, len(kernel) // 2, mode="edge")
+        audio = np.convolve(padded, kernel, mode="valid")
+        if src_rate % dst_rate == 0:
+            step = int(src_rate // dst_rate)
+            return audio[:n_out * step:step].astype(np.float32)
+    indices = np.arange(n_out) * (src_rate / dst_rate)
     return np.interp(indices, np.arange(len(audio)), audio).astype(np.float32)
 
 
