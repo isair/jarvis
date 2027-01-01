@@ -143,3 +143,84 @@ def test_source_requires_verified_selection_permission(
     else:
         with pytest.raises(InterruptedError):
             window.read()
+
+
+@pytest.mark.parametrize(
+    "fault", ["duplicate", "disabled", "replaced", "permission", "changed", "unknown"]
+)
+def test_dispatch_rejects_untrusted_controls(monkeypatch, fault):
+    from evals.computer import mac_dispatch as md
+    from evals.computer.dispatch import DOCS
+
+    text = DOCS["Console"].text(False)
+    area = {"Role": "AXTextArea", "Value": text, "SelectedText": "", "Enabled": True}
+    controls = [area]
+    win = md.DispatchWindow(None, None, None, text, ())
+    monkeypatch.setattr(win, "guard", lambda: None)
+    monkeypatch.setattr(md, "nodes", lambda w: controls)
+    monkeypatch.setattr(md, "get", lambda obj, key: obj.get(key))
+    monkeypatch.setattr(
+        md.ax, "AXUIElementIsAttributeSettable", lambda *_: (0, fault != "permission")
+    )
+    monkeypatch.setattr(
+        md.ax,
+        "AXUIElementSetAttributeValue",
+        lambda *_: pytest.fail("unsafe selection"),
+    )
+    if fault == "duplicate":
+        controls.append(area.copy())
+    if fault == "disabled":
+        area["Enabled"] = False
+    if fault == "changed":
+        area["Value"] = "different"
+    if fault == "replaced":
+        controls[0] = {**area, "replacement": True}
+    with pytest.raises((InterruptedError, ValueError)):
+        win.select(
+            "arbitrary text" if fault == "unknown" else DOCS["Console"].rows[0], area
+        )
+
+
+def test_empty_markdown_selection_must_have_zero_length(monkeypatch, tmp_path):
+    from evals.computer import mac_dispatch as md
+    from evals.computer.dispatch import DOCS
+
+    text = DOCS["MarkEdit"].text(False)
+    area = {"Role": "AXTextArea", "Value": text + "\n", "SelectedTextRange": (0, 0)}
+    win = md.DispatchWindow(None, None, tmp_path / "Trial.md", text, ())
+    monkeypatch.setattr(win, "guard", lambda: None)
+    monkeypatch.setattr(md, "nodes", lambda w: [area])
+    monkeypatch.setattr(md, "get", lambda obj, key: obj.get(key))
+    monkeypatch.setattr(md.ax, "AXUIElementIsAttributeSettable", lambda *_: (0, True))
+    monkeypatch.setattr(md.ax, "AXValueGetValue", lambda span, *_: (True, span))
+    assert win.read() == (text, "", area)
+    area["SelectedTextRange"] = (3, 5)
+    with pytest.raises(InterruptedError):
+        win.read()
+
+
+@pytest.mark.parametrize("gate", ["spctl", "codesign", "input"])
+def test_dispatch_never_launches_after_trust_failure_or_input(
+    monkeypatch, tmp_path, gate
+):
+    import subprocess
+
+    from evals.computer import mac_dispatch as md
+
+    def reject(args, **kwargs):
+        if args[0].endswith(gate):
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(md.ax, "AXIsProcessTrusted", lambda: True)
+    monkeypatch.setattr(md.subprocess, "run", reject)
+    monkeypatch.setattr(md, "inputs", lambda: (2,) if gate == "input" else (1,))
+    monkeypatch.setattr(
+        md, "launch_document", lambda *_: pytest.fail("unexpected launch")
+    )
+    with (
+        pytest.raises(
+            InterruptedError if gate == "input" else subprocess.CalledProcessError
+        ),
+        md.desktop(tmp_path)("CotEditor", False, (1,)),
+    ):
+        pytest.fail("unexpected document")

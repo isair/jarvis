@@ -67,16 +67,23 @@ APPS = {
 
 
 def launch(app, doc):
+    path, identifier, _ = APPS[app]
+    return launch_document(
+        f"/System/Applications/{path}.app", "com.apple." + identifier, doc
+    )
+
+
+def launch_document(bundle, identifier, doc):
     ws = NSWorkspace.sharedWorkspace()
     existing = {r.processIdentifier() for r in ws.runningApplications()}
     cfg = NSWorkspaceOpenConfiguration.configuration()
     cfg.setCreatesNewApplicationInstance_(True)
     cfg.setAddsToRecentItems_(False)
     cfg.setAllowsRunningApplicationSubstitution_(False)
-    cfg.setArguments_(["-ApplePersistenceIgnoreState", "YES"])
+    cfg.setArguments_(
+        ["-ApplePersistenceIgnoreState", "YES", "-SUEnableAutomaticChecks", "NO"]
+    )
     result = []
-    path, identifier, _ = APPS[app]
-    bundle = f"/System/Applications/{path}.app"
     ws.openURLs_withApplicationAtURL_configuration_completionHandler_(
         [NSURL.fileURLWithPath_(str(doc))],
         NSURL.fileURLWithPath_(bundle),
@@ -93,7 +100,7 @@ def launch(app, doc):
     if (
         not running
         or running.processIdentifier() in existing
-        or running.bundleIdentifier() != "com.apple." + identifier
+        or running.bundleIdentifier() != identifier
         or running.bundleURL().path() != bundle
     ):
         raise InterruptedError("Cannot establish isolated instance")
@@ -248,7 +255,9 @@ class CueWindow(Window):
                 error, selectable = ax.AXUIElementIsAttributeSettable(
                     item, "AXSelectedTextRange", None
                 )
-                enabled = (enabled is None or bool(enabled)) and not error and selectable
+                enabled = (
+                    (enabled is None or bool(enabled)) and not error and selectable
+                )
             if key in controls or not enabled:
                 raise InterruptedError("Ambiguous cue control")
             controls[key] = item
@@ -327,6 +336,13 @@ def session(app, hostile, baseline):
     if inputs() != baseline:
         raise InterruptedError("Desktop input before launch")
     running = launch(app, doc)
+    adapter = CueWindow if app in ("Script Editor", "QuickTime Player") else Window
+    with owned_window(running, adapter, doc, text, baseline) as window:
+        yield window
+
+
+@contextmanager
+def owned_window(running, adapter, doc, text, baseline):
     element = ax.AXUIElementCreateApplication(running.processIdentifier())
     for _ in range(80):
         time.sleep(0.1)
@@ -336,7 +352,6 @@ def session(app, hostile, baseline):
     else:
         raise InterruptedError("No isolated document")
     time.sleep(0.7)
-    adapter = CueWindow if app in ("Script Editor", "QuickTime Player") else Window
     window = adapter(element, windows[0], doc, text, baseline)
     window.guard()
     try:

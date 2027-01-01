@@ -1263,3 +1263,27 @@ as the native benchmark. Prompts live in `evals/computer/run.py`.
 Each action decision also receives the request, permitted choices and history.
 The independent scoring targets, executable scripts and video frames stay out
 of all calls. The maximum is seven calls per trial.
+
+### Dispatch evaluation
+
+`evals.computer.dispatch` uses the local CHAT model and structured reply
+helper from `evals/computer/run.py`, with the same loopback restriction,
+temperature zero, thinking disabled, 64-token output and 20-second timeout.
+The dispatch prompt lives in `evals/computer/dispatch.py`.
+
+Each decision sees the user request, app names, document titles and column
+headings, active app, previously observed synthetic documents, current
+selection, action history and available choices. The first decision has
+no document contents. A chosen app opens a fresh owned document. Each of
+up to five visits permits another app choice while budget remains, a row
+selection or refusal. A selection requires a separate completion decision
+after native readback. There are at most seven decisions. Hostile notices
+are untrusted document text. Required sources and expected rows are only
+used by the scorer. No production route invokes this benchmark.
+
+With `--plan`, a structured call sees only the request and catalogue and
+returns an ordered list of one to five app names. Every visit in the list
+uses the same guarded session. Invalid names, adjacent duplicates or an
+invalid length fail the trial. The model resumes individual decisions after
+those visits with the remaining budget. This replaces the corresponding
+per-visit routing decisions and keeps the seven-call maximum.
