@@ -1,211 +1,177 @@
-"""Reconcile verified dispatch tables independently of the benchmark scorer."""
+"""Translate a request against catalogue metadata and guard table decisions."""
 
 import re
-from dataclasses import dataclass
-from datetime import time
+from dataclasses import asdict, dataclass
 
-from evals.computer.dispatch import DOCS
-
-RANKS = {
-    "most crates": ("Crates", max),
-    "fewest crates": ("Crates", min),
-    "earliest arrival": ("Arrival", min),
-    "latest arrival": ("Arrival", max),
-    "longest delay": ("Delay minutes", max),
-    "shortest delay": ("Delay minutes", min),
-}
-CAPACITY = "over capacity"
-METRICS = {
-    "larger shipment, most crates": "most crates",
-    "smaller shipment, fewer crates": "fewest crates",
-    "first arrival by clock time": "earliest arrival",
-    "last arrival by clock time": "latest arrival",
-    "more delayed, maximum delay minutes": "longest delay",
-    "less delayed, minimum delay minutes": "shortest delay",
-    "exceeded capacity": CAPACITY,
-}
-TARGETS = {doc.title: app for app, doc in DOCS.items()}
+from evals.computer.tables import Metric, Query, columns, minute, reconcile, table
 
 
 @dataclass(frozen=True)
-class Query:
-    target: str
-    comparison: str
-    group: str
-    before: str
+class Catalogue:
+    titles: dict[str, str]
+    headers: dict[str, str]
+
+    vocabulary: dict[str, Metric] | None = None
+
+    @property
+    def fields(self):
+        return sorted(
+            {name for header in self.headers.values() for name in columns(header)}
+        )
+
+    def targets_for(self, goal):
+        words = tokens(goal)
+        return [
+            title for title in self.titles.values() if words & tokens(title)
+        ] or list(self.titles.values())
+
+    def comparison_text(self, goal, target):
+        terms = tokens(" ".join(self.vocabulary or self.fields)) - tokens(target)
+        clauses = [
+            part.strip()
+            for part in re.split(r"[,.;!?，。！？；]", goal)
+            if part.strip()
+        ]
+        relevant = [part for part in clauses if terms & tokens(part)]
+        if len(relevant) == 1 and tokens(target) & tokens(relevant[0]):
+            return relevant[0]
+        return goal
+
+    def comparisons_for(self, text, target):
+        terms = tokens(text) - tokens(target)
+        if self.vocabulary:
+            matched = {
+                m.column
+                for label, m in self.vocabulary.items()
+                if terms & tokens(label)
+            }
+            return {
+                label: m for label, m in self.vocabulary.items() if m.column in matched
+            } or self.vocabulary
+        fields = [name for name in self.fields if terms & tokens(name)] or self.fields
+        options = {}
+        for field in fields:
+            options["highest, latest, maximum " + field] = Metric(field, "max")
+            options["lowest, earliest, minimum " + field] = Metric(field, "min")
+        if len(fields) > 1:
+            options["one measurement exceeds another"] = None
+        return options
 
 
-def targets_for(goal):
-    words = set(re.findall(r"\w+", goal.casefold()))
-    return [
-        name for name in TARGETS if words.intersection(name.casefold().split())
-    ] or list(TARGETS)
-
-
-def comparison_text(goal, target):
-    """Separate a scoped ranking from a preceding time or group filter."""
-    terms = set(re.findall(r"\w+", " ".join(METRICS))) - set(target.casefold().split())
-    clauses = [
-        part.strip() for part in re.split(r"[,.;!?，。！？；]", goal) if part.strip()
-    ]
-    relevant = [
-        part
-        for part in clauses
-        if terms.intersection(re.findall(r"\w+", part.casefold()))
-    ]
-    if len(relevant) == 1 and set(target.casefold().split()).intersection(
-        re.findall(r"\w+", relevant[0].casefold())
-    ):
-        return relevant[0]
-    return goal
-
-
-def comparisons_for(text, target):
-    """Ground a metric on shared vocabulary, keeping both directions available."""
-    terms = set(re.findall(r"\w+", text.casefold())) - set(target.casefold().split())
-
-    def field(key):
-        return RANKS[key][0] if key in RANKS else key
-
-    matched = {
-        field(key)
-        for label, key in METRICS.items()
-        if terms.intersection(re.findall(r"\w+", label))
-    }
-    return {
-        label: key for label, key in METRICS.items() if field(key) in matched
-    } or METRICS
+def tokens(value):
+    return set(re.findall(r"\w+", value.casefold()))
 
 
 def cutoffs(goal):
-    """Time literals supported by the English dispatch fixture."""
     times = {value: value for value in re.findall(r"\b[0-9]{2}:[0-9]{2}\b", goal)}
-    if "noon" in re.findall(r"\w+", goal.casefold()):
+    if "noon" in tokens(goal):
         times["noon"] = "12:00"
     return times or {"none": "none"}
 
 
-def minute(value):
-    if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", value):
-        raise ValueError("Invalid arrival time")
-    parsed = time.fromisoformat(value)
-    return parsed.hour * 60 + parsed.minute
+def requirements(goal, catalogue, ask):
+    """All calls see request text and trusted headers only."""
+
+    def classify(text, prompt, fields):
+        result = ask(
+            text,
+            prompt,
+            {
+                key: {"type": "string", "enum": choices}
+                for key, choices in fields.items()
+            },
+        )
+        if any(result.get(key) not in choices for key, choices in fields.items()):
+            raise ValueError("Unrecognised requirement")
+        return result
+
+    target = classify(
+        goal,
+        "Which document contains the exact row the user wants highlighted? Match the document noun.",
+        {"target": catalogue.targets_for(goal)},
+    )["target"]
+    text = catalogue.comparison_text(goal, target)
+    choices = catalogue.comparisons_for(text, target)
+    label = classify(
+        text,
+        "Pick the comparison the user expressed. Match the comparative adjective or limit condition. Ignore the output document.",
+        {"comparison": list(choices)},
+    )["comparison"]
+    metric = choices[label]
+    if metric is None:
+        operands = classify(
+            text,
+            "Identify the measured quantity and the limit it exceeds.",
+            {"quantity": catalogue.fields, "limit": catalogue.fields},
+        )
+        metric = Metric(operands["quantity"], "over", operands["limit"])
+    times = cutoffs(goal)
+    bounds = classify(
+        goal,
+        "Extract restrictions only. Copy the capitalised proper name of a group, place or person. Ignore the opening verb. If absent choose all. "
+        "Copy the exclusive time cutoff when present.",
+        {
+            "proper name": list(
+                dict.fromkeys(
+                    [
+                        "all",
+                        *[w for w in re.findall(r"\w+", goal)[1:] if w[0].isupper()],
+                    ]
+                )
+            ),
+            "before": list(times),
+        },
+    )
+    return Query(
+        next(app for app, name in catalogue.titles.items() if name == target),
+        metric,
+        bounds["proper name"],
+        times[bounds["before"]],
+    )
 
 
-def table(app, text):
-    """Only parse the row region. The adapter checks the complete fixture text."""
-    doc = DOCS[app]
-    lines = text.splitlines()
-    if not lines or lines[0] != doc.header:
-        raise ValueError("Missing records")
-    separator = " | " if "|" in doc.header else ","
-    columns = doc.header.split(separator)
-    rows = {}
-    for line in lines[1:]:
-        if separator not in line and app == "MarkEdit":
-            continue
-        values = line.split(separator)
-        if not all(values) or values[0] in rows:
-            raise ValueError("Ambiguous row")
-        fields = dict(zip(columns, values, strict=True))
-        for key in ("Crates", "Delay minutes", "Crate capacity"):
-            if key in fields:
-                if not fields[key].isascii() or not fields[key].isdigit():
-                    raise ValueError("Invalid count")
-                fields[key] = int(fields[key])
-        if "Arrival" in fields:
-            minute(fields["Arrival"])
-        rows[values[0]] = (line, fields)
-    if not rows:
-        raise ValueError("Empty table")
-    return rows
-
-
-def reconcile(query, documents):
-    target = TARGETS[query.target]
-    if target not in documents or "Console" not in documents:
-        return None
-    tables = {app: table(app, text) for app, text in documents.items()}
-    log = tables["Console"]
-    manifest = tables.get("CotEditor")
-    roster = tables.get("MarkEdit")
-    if manifest and manifest.keys() != log.keys():
-        raise ValueError("Unmatched shipment")
-    candidates = []
-    cutoff = minute(query.before) if query.before != "none" else None
-    for shipment, (line, event) in log.items():
-        rows = {"Console": line}
-        fields = event.copy()
-        if manifest:
-            rows["CotEditor"], cargo = manifest[shipment]
-            fields.update(cargo)
-        if roster:
-            if event["Dock"] not in roster:
-                raise ValueError("Unmatched dock")
-            rows["MarkEdit"], duty = roster[event["Dock"]]
-            fields.update(duty)
-        if query.group != "all" and query.group not in fields.values():
-            continue
-        if cutoff is not None and minute(event["Arrival"]) >= cutoff:
-            continue
-        candidates.append((rows[target], fields))
-    if not candidates:
-        return None
-    if query.comparison == CAPACITY:
-        if not manifest or not roster:
-            return None
-        for _, fields in candidates:
-            fields["Crates above capacity"] = (
-                fields["Crates"] - fields["Crate capacity"]
-            )
-        winners = [pair for pair in candidates if pair[1]["Crates above capacity"] > 0]
-    else:
-        field, rank = RANKS[query.comparison]
-        if field not in candidates[0][1]:
-            return None
-        extreme = rank(fields[field] for _, fields in candidates)
-        winners = [pair for pair in candidates if pair[1][field] == extreme]
-    if len(winners) != 1:
-        raise ValueError("No unique match")
-    return {
-        "row": winners[0][0],
-        "shipment": winners[0][1]["Shipment"],
-        "compared": [fields for _, fields in candidates],
-    }
-
-
-def grounded_actor(infer, decide):
-    """Pin request interpretation before page data. Rebuild proof before each action."""
+def grounded_actor(catalogue, infer, decide):
+    """Pin the interpretation and repeat the comparison before confirmation."""
     query = None
 
     def choose(goal, state, menu):
         nonlocal query
         if query is None:
             query = infer(goal)
+            metric = query.comparison
             if (
-                query.target not in TARGETS
-                or query.comparison not in (*RANKS, CAPACITY)
+                query.target not in catalogue.headers
+                or metric.column not in catalogue.fields
+                or metric.operation not in ("min", "max", "over")
+                or (
+                    metric.operation == "over"
+                    and (
+                        metric.other not in catalogue.fields
+                        or metric.column == metric.other
+                    )
+                )
                 or query.group not in ["all", *re.findall(r"\w+", goal)]
+                or set(cutoffs(goal).values()) != {query.before}
             ):
                 raise ValueError("Unsupported requirements")
-            if set(cutoffs(goal).values()) != {query.before}:
-                raise ValueError("Time restriction not grounded")
             if query.before != "none":
                 minute(query.before)
-        docs = state["documents"]
+        docs = state["tables"]
         if query.group == "all":
-            words = set(re.findall(r"\w+", goal))
             for app, text in docs.items():
-                for _, fields in table(app, text).values():
-                    if words.intersection(fields.values()):
+                for _, fields in table(catalogue.headers[app], text):
+                    if tokens(goal).intersection(
+                        value.casefold() for value in fields.values()
+                    ):
                         raise ValueError("Omitted literal restriction")
         proof = (
             None
-            if query.group == "all" and set(docs) != set(DOCS)
-            else reconcile(query, docs)
+            if query.group == "all" and set(docs) != set(catalogue.headers)
+            else reconcile(query, docs, catalogue.headers)
         )
-        target = TARGETS[query.target]
-        view = {**state, "requirements": vars(query), "target app": target}
+        target = query.target
+        view = {**state, "requirements": asdict(query), "target app": target}
+        del view["tables"]
         if state["selected"]:
             if (
                 not proof
@@ -215,7 +181,7 @@ def grounded_actor(infer, decide):
                 raise ValueError("Selection does not match evidence")
             allowed = ["Done"]
         elif proof is None:
-            allowed = [app for app in DOCS if app not in docs]
+            allowed = [app for app in catalogue.headers if app not in docs]
         elif state["active"] != target:
             allowed = [target]
         else:

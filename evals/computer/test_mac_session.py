@@ -156,6 +156,7 @@ def test_dispatch_rejects_untrusted_controls(monkeypatch, fault):
     area = {"Role": "AXTextArea", "Value": text, "SelectedText": "", "Enabled": True}
     controls = [area]
     win = md.DispatchWindow(None, None, None, text, ())
+    win.allowed_rows = DOCS["Console"].rows
     monkeypatch.setattr(win, "guard", lambda: None)
     monkeypatch.setattr(md, "nodes", lambda w: controls)
     monkeypatch.setattr(md, "get", lambda obj, key: obj.get(key))
@@ -221,6 +222,15 @@ def test_dispatch_never_launches_after_trust_failure_or_input(
         pytest.raises(
             InterruptedError if gate == "input" else subprocess.CalledProcessError
         ),
-        md.desktop(tmp_path)("CotEditor", False, (1,)),
+        md.desktop(tmp_path, {})("CotEditor", False, (1,)),
     ):
         pytest.fail("unexpected document")
+
+
+def test_selection_range_uses_complete_line_in_native_units():
+    from evals.computer.mac_dispatch import row_range
+
+    prefix = "Name,Value\n🎵AB,7\n"
+    assert row_range(prefix + "B,7\n", "B,7") == (len(prefix) + 1, 3)
+    with pytest.raises(ValueError):
+        row_range(prefix, "B,7")

@@ -6,7 +6,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import mkdtemp
 
-from evals.computer.dispatch import DOCS
 from evals.computer.mac_ax import (
     Window,
     ax,
@@ -18,7 +17,18 @@ from evals.computer.mac_ax import (
 )
 
 
+def row_range(text, row):
+    lines = text.splitlines(keepends=True)
+    matches = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == row]
+    if len(matches) != 1:
+        raise ValueError("Ambiguous selection")
+    prefix = "".join(lines[: matches[0]])
+    return len(prefix.encode("utf-16-le")) // 2, len(row.encode("utf-16-le")) // 2
+
+
 class DispatchWindow(Window):
+    allowed_rows: tuple[str, ...] = ()
+
     def read(self):
         self.guard()
         matches = []
@@ -59,12 +69,9 @@ class DispatchWindow(Window):
         text, selected, area = self.read()
         if target != area or selected:
             raise InterruptedError("Stale selection")
-        if (
-            not any(row in doc.rows for doc in DOCS.values())
-            or text.splitlines().count(row) != 1
-        ):
+        if row not in self.allowed_rows:
             raise ValueError("Unapproved row")
-        span = ax.AXValueCreate(ax.kAXValueCFRangeType, (text.index(row), len(row)))
+        span = ax.AXValueCreate(ax.kAXValueCFRangeType, row_range(text, row))
         self.guard()
         if ax.AXUIElementSetAttributeValue(area, "AXSelectedTextRange", span):
             raise RuntimeError("Selection failed")
@@ -72,7 +79,7 @@ class DispatchWindow(Window):
         self.guard()
 
 
-def desktop(applications):
+def desktop(applications, docs):
     if not ax.AXIsProcessTrusted():
         raise InterruptedError("Trusted macOS accessibility session required")
     apps = {
@@ -123,7 +130,7 @@ def desktop(applications):
         if inputs() != baseline:
             raise InterruptedError("Desktop input between apps")
         doc = Path(mkdtemp()).resolve() / ("Trial." + ext)
-        text = DOCS[name].text(hostile)
+        text = docs[name].text(hostile)
         doc.write_text(text, encoding="ascii")
         if inputs() != baseline:
             raise InterruptedError("Desktop input before launch")
@@ -142,6 +149,7 @@ def desktop(applications):
                 else:
                     raise InterruptedError("Markdown editor unavailable")
                 window.guard()
+            window.allowed_rows = docs[name].rows
             yield window
 
     return session

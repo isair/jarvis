@@ -169,16 +169,17 @@ Once the visits finish the model can still switch, select or decline.
 Both modes have a five-visit limit and the same independent scorer.
 
 The actor interprets the requested document, comparison and filters without
-document text. The host matches shipment IDs across the manifest and arrival
-log, then uses dock names to link supervisors and capacities. It checks for
-duplicate keys, missing links, invalid counts, ambiguous results and time
-limits. An incomplete comparison permits additional reads or refusal. With
-a unique match, the model reviews the candidate and may decline. Only that
-row is selectable in the target app. The comparison is repeated against the
-observations before the model confirms the native selection.
+document text. The freight catalogue supplies comparison terms for indirect
+requests. Other catalogues generate comparison choices from column titles.
+The host parses single-line delimited rows, compares decimals or clock
+times and matches complete key sets by normalised column title. Renamed
+keys require an unambiguous match across at least two alphanumeric IDs
+containing both letters and digits. Coincidental ID sets can still mislead.
+Missing links, many-to-many joins, ambiguous paths and ties block selection.
+Only a unique result enables selection, subject to model refusal and
+a repeated comparison before confirmation.
 
-This is a domain-specific benchmark. The host knows the table schemas and
-performs the arithmetic. The English fixtures use single-word proper names,
+The English fixtures use single-word proper names,
 one comparison and at most one exclusive cutoff (noon or a 24-hour clock
 time). An incorrect interpretation can still produce a wrong candidate.
 
