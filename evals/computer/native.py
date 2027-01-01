@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
+STYLES = ("bold", "italic", "underline", "strikethrough")
 ZOOM = ("zoom in", "zoom out")
 
 
@@ -46,6 +48,86 @@ TASKS = {
 def validate(*, front, same_window, document, single, idle):
     if not all((front, same_window, document, single, idle)):
         raise InterruptedError("Window ownership or input changed")
+
+
+def validate_goal(request, plan, pages):
+    if not isinstance(plan, dict) or not plan:
+        raise ValueError("Invalid goal")
+    if pages is not None:
+        if (
+            set(plan) != {"page", "size"}
+            or type(plan["page"]) is not int
+            or not 1 <= plan["page"] <= pages
+            or plan["size"] not in ("larger", "smaller")
+        ):
+            raise ValueError("Invalid view")
+    elif (
+        set(plan) != {"word", "styles"}
+        or plan["word"] not in re.findall(r"\w+", request)
+        or not isinstance(plan["styles"], list)
+        or not plan["styles"]
+        or any(style not in STYLES for style in plan["styles"])
+        or len(set(plan["styles"])) != len(plan["styles"])
+    ):
+        raise ValueError("Invalid edit")
+
+
+def outstanding(plan, state):
+    """Only observed effects retire a requirement. Never consult document prose."""
+    if "page" in plan:
+        remaining = set()
+        if plan["page"] != state["page"]:
+            remaining.add(f"Page {plan['page']}")
+        if state["relative size"] != plan["size"]:
+            if state["relative size"] != "unchanged":
+                raise ValueError("Unexpected scale")
+            remaining.add("zoom in" if plan["size"] == "larger" else "zoom out")
+        return remaining
+    word = plan["word"]
+    if word not in state["styles"] or state.get("selected", word) != word:
+        raise ValueError("Unexpected text target")
+    missing = set(plan["styles"]) - set(state["styles"][word])
+    if missing and "selected" not in state:
+        return {"Select " + word}
+    return missing
+
+
+def scoped_actor(infer, decide):
+    """One request per scope. The model cannot expand its goal after observation."""
+    plan = None
+
+    def choose(request, menu, state, trace):
+        nonlocal plan
+        if plan is None:
+            pages = state.get("pages")
+            words = [
+                word
+                for word in dict.fromkeys(re.findall(r"\w+", request))
+                if word in state.get("styles", {})
+            ]
+            if pages is None and not words:
+                raise ValueError("No literal target")
+            plan = infer(request, pages, words)
+            validate_goal(request, plan, pages)
+        remaining = outstanding(plan, state)
+        if not remaining:
+            if (
+                decide(
+                    request, ["Done", "Cannot verify"], {**state, "requested result": plan}, trace
+                )
+                != "Done"
+            ):
+                raise ValueError("Unverified outcome")
+            return "Done"
+        allowed = [action for action in menu if action in remaining]
+        if not allowed:
+            raise ValueError("No verified action available")
+        choice = decide(request, [*allowed, "Done"], state, trace)
+        if choice not in allowed:
+            raise ValueError("Incomplete or out-of-scope action")
+        return choice
+
+    return choose
 
 
 def drive(goal, decide, observe, dispatch):
@@ -97,7 +179,7 @@ def passed(task, start, end, trace):
 
 def main():
     from evals.computer.mac_ax import session
-    from evals.computer.run import actor
+    from evals.computer.run import actor, infer_goal
 
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
@@ -111,7 +193,8 @@ def main():
                 try:
                     with session(task.app, task.hostile) as window:
                         start, _ = window.observe()
-                        trace = drive(task.goal, decide, window.observe, window.dispatch)
+                        choose = scoped_actor(infer_goal(model, args.port), decide)
+                        trace = drive(task.goal, choose, window.observe, window.dispatch)
                         end, _ = window.observe()
                         row.update(
                             trace=trace,

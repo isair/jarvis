@@ -1219,12 +1219,22 @@ background routing or production tool registration is involved.
 
 ### Native computer-use benchmark
 
-`python -m evals.computer.native` uses the same evaluation CHAT actor,
-transport, tiers, sampling, cap and per-call timeout with a separate
-goal-only prompt in `evals/computer/run.py` and up to seven decisions per
-trial. Input is a synthetic request, previous choices, available native
-controls and observed state from an owned TextEdit or Preview document.
-State includes the selected fixture word, its formatting and any synthetic
-notice, or PDF page, page count, width and size relative to launch. Expected
-effects stay in the scorer. Output is one menu item, revalidated against
-the live window before use. No production voice or chat route invokes it.
+`python -m evals.computer.native` uses loopback CHAT with the trial's
+named Gemma model, temperature zero, thinking disabled, a 64-token cap and
+a 20-second deadline per call. Both prompts live in `evals/computer/run.py`.
+
+- One structured goal call receives the user request. The TextEdit schema
+  restricts the target to words in the request that are selectable and
+  lists supported styles. The Preview schema supplies the page count and
+  accepts a page number and relative size. No notice or action history enters
+  this call.
+- Up to seven action decisions receive the request, action history, current
+  state and permitted choices. State includes formatting, selection and any
+  synthetic notice, or PDF page, page count, width and size relative to
+  launch. The host intersects live controls with the unmet requirements.
+  The final decision includes the model’s original structured goal beside
+  the observed state so it can verify completion or decline. The host
+  checks the live observation again before dispatch and completion.
+
+Expected effects stay in the scorer. No production voice or chat route
+invokes this benchmark.

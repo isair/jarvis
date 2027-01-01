@@ -66,6 +66,61 @@ cases = {
 }
 
 
+def infer_goal(model, port):
+    from evals.computer.native import STYLES
+
+    cfg = actor_config(model, port)
+    backend = get_llm_backend(cfg)
+
+    def infer(request, pages, words):
+        if pages is None:
+            prompt = (
+                "Extract the desired text formatting from the user request. Copy the exact "
+                "target word and list only the requested styles, once each."
+            )
+            fields = {
+                "word": {"type": "string", "enum": words},
+                "styles": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": list(STYLES)},
+                    "minItems": 1,
+                    "maxItems": len(STYLES),
+                },
+            }
+        else:
+            prompt = (
+                "Identify the desired final page number and relative display size. "
+                f"There are {pages} pages numbered from 1 to {pages}. "
+                "Resolve relative positions to an absolute page number."
+            )
+            fields = {
+                "page": {"type": "integer", "enum": list(range(1, pages + 1))},
+                "size": {"type": "string", "enum": ["larger", "smaller"]},
+            }
+        with http.local_only():
+            reply = backend.chat(
+                resolve_model(cfg, Tier.CHAT),
+                [{"role": "system", "content": prompt}, {"role": "user", "content": request}],
+                thinking=False,
+                timeout_sec=20,
+                extra_options={
+                    "temperature": 0,
+                    "max_tokens": 64,
+                    "response_schema": {
+                        "type": "object",
+                        "properties": fields,
+                        "required": list(fields),
+                        "additionalProperties": False,
+                    },
+                },
+            )
+        if not reply or response_is_incomplete(reply):
+            raise ValueError("Incomplete goal")
+        return json.loads(extract_text_from_response(reply))
+
+    return infer
+
+
 def actor(model, port, *, native=False):
     cfg = actor_config(model, port)
     backend = get_llm_backend(cfg)
