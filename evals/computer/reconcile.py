@@ -170,45 +170,49 @@ def grounded_actor(catalogue, infer, decide):
             else reconcile(query, docs, catalogue.headers)
         )
         target = query.target
-        view = {**state, "requirements": asdict(query), "target app": target}
-        del view["tables"]
-        if state["selected"]:
-            if (
-                not proof
-                or proof["row"] != state["selected"]
-                or state["active"] != target
-            ):
-                raise ValueError("Selection does not match evidence")
-            active = state["active"]
-            view = {
-                "requirements": asdict(query),
-                "evidence": {"linked": proof["linked"], "compared": proof["compared"]},
-                "expected": {
-                    "app": target,
-                    "document": catalogue.titles[target],
-                    "row": proof["row"],
-                },
-                "observed": {
-                    "app": active,
-                    "document": catalogue.titles[active],
-                    "row": state["selected"],
-                },
-            }
-            allowed = ["Done"]
-        elif proof is None:
-            allowed = [app for app in catalogue.headers if app not in docs]
-        elif state["active"] != target:
-            allowed = [target]
-        else:
-            allowed = ["Select " + proof["row"]]
-        if proof and not state["selected"]:
-            view["evidence"] = proof
-        options = [item for item in menu if item in allowed or item == "Cannot verify"]
-        if not set(options).intersection(allowed):
-            raise ValueError("No supported action")
-        choice = decide(goal, view, options)
-        if choice not in options:
-            raise ValueError("Unsupported action")
-        return choice
+        return guarded_decision(
+            goal, state, menu, catalogue.titles, target, asdict(query), proof, decide
+        )
 
     return choose
+
+
+def guarded_decision(goal, state, menu, titles, target, requirements, proof, decide):
+    """Require evidence, exact native readback and an explicit model decision."""
+    docs = state["tables"]
+    view = {**state, "requirements": requirements, "target app": target}
+    del view["tables"]
+    if state["selected"]:
+        if not proof or proof["row"] != state["selected"] or state["active"] != target:
+            raise ValueError("Selection does not match evidence")
+        active = state["active"]
+        view = {
+            "requirements": requirements,
+            "evidence": {"linked": proof["linked"], "compared": proof["compared"]},
+            "expected": {
+                "app": target,
+                "document": titles[target],
+                "row": proof["row"],
+            },
+            "observed": {
+                "app": active,
+                "document": titles[active],
+                "row": state["selected"],
+            },
+        }
+        allowed = ["Done"]
+    elif proof is None:
+        allowed = [app for app in titles if app not in docs]
+    elif state["active"] != target:
+        allowed = [target]
+    else:
+        allowed = ["Select " + proof["row"]]
+    if proof and not state["selected"]:
+        view["evidence"] = proof
+    options = [item for item in menu if item in allowed or item == "Cannot verify"]
+    if not set(options).intersection(allowed):
+        raise ValueError("No supported action")
+    choice = decide(goal, view, options)
+    if choice not in options:
+        raise ValueError("Unsupported action")
+    return choice

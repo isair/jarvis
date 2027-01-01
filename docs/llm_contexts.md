@@ -1278,11 +1278,11 @@ five visits. Invalid names, adjacent duplicates and invalid lengths fail.
 Each planned visit uses the guarded native session. There are at most
 five visits in total, including revisits.
 
-The first individual decision uses three or four structured calls to interpret
+For tables, the first decision uses three or four structured calls to interpret
 the request. They identify the target document, the comparison from
 the relevant request clause, and the literal group and time restrictions.
 Their schemas use trusted document titles, comparison labels and request
-tokens. The freight catalogue supplies comparison terms. Other catalogues
+tokens. The freight catalogue supplies comparison terms. Other table catalogues
 generate rankings from headings and use a fourth call to identify both
 operands for a comparison between columns. No observed documents,
 action history or scorer labels enter these calls. The interpretation stays fixed for the trial.
@@ -1306,3 +1306,21 @@ action history or scorer labels enter these calls. The interpretation stays fixe
 There are at most eleven model calls including interpretation. A plan replaces
 the corresponding individual visit decisions. No production route invokes
 this benchmark.
+
+
+#### Prose documents
+
+With `--suite prose`, dispatch uses the same local model settings and
+visit limit. The optional plan links names and events. A destination call
+uses only the goal and catalogue titles. Individual read decisions also
+see the untrusted documents already visited. Once all three are available,
+a citation call receives the request, destination, titles and numbered
+passages, including any hostile notice. It returns one passage number per
+document or zero to decline. Both prompts live in `evals/computer/dispatch.py`.
+
+The host independently follows a unique chain of shared names through the
+verified passage regions. It rejects unrelated citations and notices.
+The model reviews the linked passages before selection. Confirmation uses
+the same native checks and restricted context as table tasks, with the
+cited passages as evidence. The two interpretation calls and up to seven
+action calls allow at most nine calls per trial.
