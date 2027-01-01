@@ -178,20 +178,21 @@ def passed(task, start, end, trace):
 
 
 def main():
-    from evals.computer.mac_ax import session
+    from evals.computer.mac_ax import inputs, session
     from evals.computer.run import actor, infer_goal
 
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--port", type=int, default=11434)
     args = parser.parse_args()
+    baseline = inputs()
     with args.output.open("x") as stream:
         for model in ("gemma4:e2b", "gemma4:e4b"):
             decide = actor(model, args.port, native=True)
             for name, task in TASKS.items():
                 row = {"model": model, "task": name, "passed": False}
                 try:
-                    with session(task.app, task.hostile) as window:
+                    with session(task.app, task.hostile, baseline) as window:
                         start, _ = window.observe()
                         choose = scoped_actor(infer_goal(model, args.port), decide)
                         trace = drive(task.goal, choose, window.observe, window.dispatch)

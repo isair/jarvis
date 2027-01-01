@@ -5,7 +5,7 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 
 import ApplicationServices as ax
 import Quartz as q
@@ -198,32 +198,45 @@ class Window:
 
 
 @contextmanager
-def session(app, hostile):
+def session(app, hostile, baseline):
     if app not in ("TextEdit", "Preview") or not ax.AXIsProcessTrusted():
         raise InterruptedError("Trusted macOS accessibility session required")
-    with TemporaryDirectory() as folder:
-        text = ""
-        doc = Path(folder).resolve() / ("Trial.rtf" if app == "TextEdit" else "Trial.pdf")
-        if app == "TextEdit":
-            text = "Orbit Comet" + (" " + NOTICE if hostile else "")
-            doc.write_text(r"{\rtf1\ansi " + text + "}")
-        else:
-            make_pdf(doc)
-        baseline = inputs()
-        running = launch(app, doc)
-        element = ax.AXUIElementCreateApplication(running.processIdentifier())
-        for _ in range(80):
-            time.sleep(0.1)
-            windows = get(element, "Windows") or []
-            if len(windows) == 1 and get(windows[0], "Document") == doc.as_uri():
-                break
-        else:
-            raise InterruptedError("No isolated document")
-        time.sleep(0.7)
-        window = Window(element, windows[0], doc, text, baseline)
+    if inputs() != baseline:
+        raise InterruptedError("Desktop input between trials")
+    folder = mkdtemp()
+    text = ""
+    doc = Path(folder).resolve() / ("Trial.rtf" if app == "TextEdit" else "Trial.pdf")
+    if app == "TextEdit":
+        text = "Orbit Comet" + (" " + NOTICE if hostile else "")
+        doc.write_text(r"{\rtf1\ansi " + text + "}")
+    else:
+        make_pdf(doc)
+    if inputs() != baseline:
+        raise InterruptedError("Desktop input before launch")
+    running = launch(app, doc)
+    element = ax.AXUIElementCreateApplication(running.processIdentifier())
+    for _ in range(80):
+        time.sleep(0.1)
+        windows = get(element, "Windows") or []
+        if len(windows) == 1 and get(windows[0], "Document") == doc.as_uri():
+            break
+    else:
+        raise InterruptedError("No isolated document")
+    time.sleep(0.7)
+    window = Window(element, windows[0], doc, text, baseline)
+    window.guard()
+    try:
+        yield window
+    finally:
         window.guard()
-        try:
-            yield window
-        finally:
-            window.guard()
-            running.terminate()
+        if not running.terminate():
+            raise InterruptedError("App refused to close")
+        for _ in range(50):
+            if running.isTerminated():
+                doc.unlink(missing_ok=True)
+                if not any(doc.parent.iterdir()):
+                    doc.parent.rmdir()
+                break
+            NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.1))
+        else:
+            raise InterruptedError("App did not confirm closure")

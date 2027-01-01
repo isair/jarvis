@@ -45,9 +45,10 @@ Gemma 4 E2B and E4B and accepts `--port`. Use a new output filename.
 Each trial opens a new TextEdit or Preview process through NSWorkspace
 with a generated RTF or PDF. The runner checks the system app bundle,
 new process, single focused window and exact temporary document URL.
-Keyboard or pointer activity, focus loss and unexpected window changes
+Keyboard or pointer activity across the run, focus loss and unexpected window changes
 stop the run. A native operation already dispatched can finish. If the
-runner loses ownership it will leave the app alone. The OS may retain
+runner loses ownership it leaves the app alone. The runner removes the
+trial document only after confirming the owned instance has exited. The OS may retain
 application state. Do not use the trial windows for personal work.
 
 The local model first interprets the user's requested result without
