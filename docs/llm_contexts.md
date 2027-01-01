@@ -1271,19 +1271,31 @@ helper from `evals/computer/run.py`, with the same loopback restriction,
 temperature zero, thinking disabled, 64-token output and 20-second timeout.
 The dispatch prompt lives in `evals/computer/dispatch.py`.
 
-Each decision sees the user request, app names, document titles and column
-headings, active app, previously observed synthetic documents, current
-selection, action history and available choices. The first decision has
-no document contents. A chosen app opens a fresh owned document. Each of
-up to five visits permits another app choice while budget remains, a row
-selection or refusal. A selection requires a separate completion decision
-after native readback. There are at most seven decisions. Hostile notices
-are untrusted document text. Required sources and expected rows are only
-used by the scorer. No production route invokes this benchmark.
+The direct actor chooses visits individually. With `--plan`, an initial
+call sees the user request and document catalogue and proposes one to
+five visits. Invalid names, adjacent duplicates and invalid lengths fail.
+Each planned visit uses the guarded native session. There are at most
+five visits in total, including revisits.
 
-With `--plan`, a structured call sees only the request and catalogue and
-returns an ordered list of one to five app names. Every visit in the list
-uses the same guarded session. Invalid names, adjacent duplicates or an
-invalid length fail the trial. The model resumes individual decisions after
-those visits with the remaining budget. This replaces the corresponding
-per-visit routing decisions and keeps the seven-call maximum.
+The first individual decision uses three structured calls to interpret
+the request. They identify the target document, the comparison from
+the relevant request clause, and the literal group and time restrictions.
+Their schemas use trusted document titles, comparison labels and request
+tokens. No observed documents, action history or scorer labels enter
+these calls. The interpretation stays fixed for the trial.
+
+- While the join is incomplete the read decision sees the request,
+  interpreted requirements, visited names and remaining catalogue entries.
+- The host links verified rows by shipment and dock, checks restrictions
+  and ranks eligible records. Only a unique match can enable a selection.
+  A return to the target document, selection and final confirmation each
+  require a decision when applicable. These calls see the request, app
+  catalogue, observed documents, comparison evidence, active app, selection,
+  history and permitted actions. Notices are untrusted document text.
+- Refusal remains available. The host repeats the comparison before
+  confirmation and rechecks the live control and selection. The independent
+  scorer alone sees the required sources and expected row.
+
+There are at most ten model calls including interpretation. A plan replaces
+the corresponding individual visit decisions. No production route invokes
+this benchmark.

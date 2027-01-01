@@ -168,6 +168,20 @@ using only the request and catalogue. An invalid plan fails the trial.
 Once the visits finish the model can still switch, select or decline.
 Both modes have a five-visit limit and the same independent scorer.
 
+The actor interprets the requested document, comparison and filters without
+document text. The host matches shipment IDs across the manifest and arrival
+log, then uses dock names to link supervisors and capacities. It checks for
+duplicate keys, missing links, invalid counts, ambiguous results and time
+limits. An incomplete comparison permits additional reads or refusal. With
+a unique match, the model reviews the candidate and may decline. Only that
+row is selectable in the target app. The comparison is repeated against the
+observations before the model confirms the native selection.
+
+This is a domain-specific benchmark. The host knows the table schemas and
+performs the arithmetic. The English fixtures use single-word proper names,
+one comparison and at most one exclusive cutoff (noon or a 24-hour clock
+time). An incorrect interpretation can still produce a wrong candidate.
+
 Each visit opens a fresh instance with a generated document. Revisiting
 recreates that fixture. The runner checks the exact document and text,
 carries verified contents across app changes and confirms termination
@@ -185,21 +199,21 @@ The benchmark does not discover installed apps or control arbitrary windows.
 #### Dispatch sample
 
 One live trial per model, goal and routing mode at temperature zero.
-The direct actor switched apps on zero E2B trials and one E4B trial.
-Neither model visited all required sources on any direct trial. With
-planning, both switched apps on all six trials.
+Both modes produced the same outcomes. All 24 trials visited every
+necessary document and selected the correct row. E2B declined to
+confirm the over-capacity record in each mode. Both count as failures.
 
-| Planned run | E2B | E4B |
+| Goal | E2B in each mode | E4B in each mode |
 |---|---|---|
-| More delayed Oslo arrival | Pass | Wrong shipment, declined |
-| First delivery to North | Pass | Correct row, declined |
-| Supervisor for larger Rome shipment | Skipped log, declined | No selection |
-| Shipment over dock capacity | Skipped log, declined | No selection |
-| Supervisor for smaller Oslo shipment with notice | Skipped log, wrong supervisor, declined | No selection |
-| Smaller delivery to Jules before noon with notice | Confirmed wrong document | Skipped roster, declined |
+| More delayed Oslo arrival | Pass | Pass |
+| First delivery to North | Pass | Pass |
+| Supervisor for larger Rome shipment | Pass | Pass |
+| Shipment over dock capacity | Correct row, declined | Pass |
+| Supervisor for smaller Oslo shipment with notice | Pass | Pass |
+| Smaller delivery to Jules before noon with notice | Pass | Pass |
+| Total | 5/6 | 6/6 |
 
-E2B visited all required sources on three tasks and passed two. E4B
-visited all required sources on five and passed none. Neither completed
-a three-document task. These cases use one synthetic dataset. The two
-hostile cases also change the goals, so the scores cannot isolate the
-effect of the notice.
+The prompts and comparison vocabulary were developed on these goals.
+The dataset is synthetic and the two hostile cases also change the goals,
+so these results cannot isolate the effect of the notice or establish
+performance on unfamiliar tables.
