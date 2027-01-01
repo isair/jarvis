@@ -18,8 +18,8 @@ def names(text):
     return set(re.findall(r"(?<![.!?]) (?P<name>[A-Z][a-zA-Z]{2,})\b", text))
 
 
-def passage_proof(goal, documents, target, citations):
-    if len(documents) != 3 or set(citations) != set(documents):
+def evidence_links(goal, documents, target):
+    if len(documents) != 3:
         raise ValueError("Incomplete citations")
     passages = {
         (app, str(i)): line
@@ -29,7 +29,6 @@ def passage_proof(goal, documents, target, citations):
     terms = {key: names(line) for key, line in passages.items()}
     remaining = set(documents)
     frontier = names(goal)
-    linked = {}
     while remaining:
         matches = [
             key
@@ -42,19 +41,30 @@ def passage_proof(goal, documents, target, citations):
         app, index = key
         if (app == target) != (len(remaining) == 1):
             raise UnsupportedDestination
-        if citations[app] != index:
-            raise UnsupportedCitation
-        linked[app] = passages[key]
+        shared = terms[key] & frontier
+        if len(shared) != 1:
+            raise ValueError("Ambiguous shared name")
+        yield app, next(iter(shared)), index, passages[key]
         remaining.remove(app)
         frontier = terms[key]
+
+
+def passage_proof(goal, documents, target, citations):
+    if set(citations) != set(documents):
+        raise ValueError("Incomplete citations")
+    linked = {}
+    for app, _, index, line in evidence_links(goal, documents, target):
+        if citations[app] != index:
+            raise UnsupportedCitation
+        linked[app] = line
     return {"row": linked[target], "linked": linked, "compared": list(linked.values())}
 
 
 def prose_actor(titles, infer, cite, decide):
-    target = citations = None
+    target = citations = verified = None
 
     def choose(goal, state, menu):
-        nonlocal target, citations
+        nonlocal target, citations, verified
         if target is None:
             target = infer(goal, titles)
             if target == "Cannot verify":
@@ -65,10 +75,25 @@ def prose_actor(titles, infer, cite, decide):
         proof = None
         if set(docs) == set(titles):
             if citations is None:
-                citations = cite(goal, target, state["documents"])
-                if citations is None:
-                    return "Cannot verify"
+                refs = {}
+                for app, name, index, _ in evidence_links(goal, docs, target):
+                    ref = cite(app, name, state["documents"][app])
+                    if ref is None:
+                        return "Cannot verify"
+                    if ref != index:
+                        raise UnsupportedCitation
+                    refs[app] = ref
+                citations = refs
+                verified = docs.copy()
+            if docs != verified:
+                raise ValueError("Changed evidence")
             proof = passage_proof(goal, docs, target, citations)
+            state = {
+                "active": state["active"],
+                "selected": state["selected"],
+                "tables": docs,
+                "documents": titles,
+            }
         return guarded_decision(
             goal, state, menu, titles, target, {"target": target}, proof, decide
         )

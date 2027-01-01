@@ -1314,13 +1314,21 @@ With `--suite prose`, dispatch uses the same local model settings and
 visit limit. The optional plan links names and events. A destination call
 uses only the goal and catalogue titles. Individual read decisions also
 see the untrusted documents already visited. Once all three are available,
-a citation call receives the request, destination, titles and numbered
-passages, including any hostile notice. It returns one passage number per
-document or zero to decline. Both prompts live in `evals/computer/dispatch.py`.
+the host follows shared names from the request through the verified
+passage regions. Each link requires exactly one matching passage and
+one shared name. A local citation call sees that name, the document title
+and all its passages including any hostile notice. Its choices are the
+exact passages and a refusal. It receives no paragraph index, expected
+quote or scorer data. The host checks the returned quote against the
+unique match before using its names to look for the next link. A refusal,
+unrelated quotation or notice stops the chain. The prompts live in
+`evals/computer/dispatch.py`.
 
-The host independently follows a unique chain of shared names through the
-verified passage regions. It rejects unrelated citations and notices.
-The model reviews the linked passages before selection. Confirmation uses
-the same native checks and restricted context as table tasks, with the
-cited passages as evidence. The two interpretation calls and up to seven
-action calls allow at most nine calls per trial.
+The host pins the cited documents, rejects changed evidence and checks
+the chain again before confirmation. Return and selection decisions see
+the request, destination, active app, titles and verified quotations in
+chain order. The original documents and visit history stay out of these
+decisions. Confirmation uses the same native checks and restricted
+context as table tasks, with the cited passages as evidence. One destination
+call, three citation calls and up to seven action calls allow at most
+eleven calls per trial.

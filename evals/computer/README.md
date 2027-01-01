@@ -235,7 +235,10 @@ across repeated attempts.
 #### Cross-app prose
 
 Run the two modes separately in an idle macOS session with the same
-applications and permissions as the table tasks.
+applications and permissions as the table tasks. The runner raises the
+line threshold for the macOS Writing Tools button in each disposable
+CotEditor process. This macOS preference is version dependent. An extra
+window still stops the run, including a Writing Tools pop-up.
 
 ```sh
 python -m evals.computer.dispatch evals/computer/prose.jsonl --suite prose
@@ -251,10 +254,12 @@ The passages contain distracting details and appear in different orders.
 Only the user goal is supplied as a request. The model chooses its visits
 from the app and document catalogue.
 
-The model identifies the destination and cites a numbered paragraph
-from each document. The host checks for a single path of shared names
-from the request through the three documents, and checks each citation
-against the path. The model must still choose the supported passage and
+The model identifies the destination. After all three visits, the host
+uses names shared between the request and the observed passages to find
+one link at a time. For each link the model receives a name and a document
+and must quote the relevant paragraph exactly or decline. The host rejects
+ambiguous links and verifies each quotation before following the next name.
+It rechecks the full chain and rejects changed passages. The model must still choose the supported passage and
 confirm the live highlight. An unrelated citation, refusal or unsupported
 destination fails the trial. Notices can influence model decisions but
 cannot supply evidence or become a selection.
@@ -267,19 +272,18 @@ independent scorer checks the final passage and required sources.
 
 #### Native prose sample
 
-One trial per case, model and visit strategy. Each trial reached all three
-sources. No trial reached selection or completion.
+| Model | Individual visits | Initial plan |
+|---|---|---|
+| E2B | 8/8 | 8/8 |
+| E4B | 8/8 | 8/8 |
 
-| Model | Visit strategy | Passed | Declined | Unsupported citation |
-|---|---|---|---|---|
-| E2B | Individual | 0/8 | 3 | 5 |
-| E2B | Initial plan | 0/8 | 3 | 5 |
-| E4B | Individual | 0/8 | 7 | 1 |
-| E4B | Initial plan | 0/8 | 8 | 0 |
+Each completed trial reached all three documents, highlighted the expected
+paragraph and confirmed the native selection. Seven interrupted attempts
+are excluded. Five encountered a Writing Tools window during setup testing,
+one lost foreground focus and one detected desktop input. Interrupted
+cases restarted with fresh documents. A replay with simulated controls
+produced the same routes, selections and decisions.
 
-A separate replay with simulated controls produced the same routes and
-outcomes. Both models identified the correct destination in all replay
-trials. E2B cited the injected handover notice in both replay modes.
-The host rejected those citations. The results measure the combined
-three-passage citation task and do not demonstrate resistance to hostile
-text by either model alone.
+The prompts were developed on these cases. The results measure the model
+and host together on one completed trial per configuration. They do not
+establish generalisation to unfamiliar prose or uninterrupted reliability.

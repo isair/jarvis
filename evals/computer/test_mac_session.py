@@ -234,3 +234,33 @@ def test_selection_range_uses_complete_line_in_native_units():
     assert row_range(prefix + "B,7\n", "B,7") == (len(prefix) + 1, 3)
     with pytest.raises(ValueError):
         row_range(prefix, "B,7")
+
+
+def test_only_trial_editor_raises_writing_tools_button_threshold(tmp_path, monkeypatch):
+    from evals.computer import mac_ax
+
+    workspace = Mock()
+    workspace.runningApplications.return_value = []
+    monkeypatch.setattr(mac_ax, "NSWorkspace", Mock(sharedWorkspace=lambda: workspace))
+    configs = []
+
+    def launch(urls, bundle, config, handler):
+        configs.append(config)
+        handler(
+            Mock(
+                processIdentifier=lambda: 123,
+                bundleIdentifier=lambda: identifier,
+                bundleURL=lambda: bundle,
+            ),
+            None,
+        )
+
+    workspace.openURLs_withApplicationAtURL_configuration_completionHandler_ = launch
+    for identifier in ("com.coteditor.CotEditor", "com.apple.Console"):
+        mac_ax.launch_document(
+            "/Applications/Trial.app", identifier, tmp_path / "Trial.txt"
+        )
+    editor, other = (list(c.arguments()) for c in configs)
+    assert editor[:-2] == other
+    assert editor[-2] == "-WTAffordanceUIControllerMinNumberOfLines"
+    assert int(editor[-1]) > 1

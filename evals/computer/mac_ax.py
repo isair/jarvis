@@ -80,9 +80,17 @@ def launch_document(bundle, identifier, doc):
     cfg.setCreatesNewApplicationInstance_(True)
     cfg.setAddsToRecentItems_(False)
     cfg.setAllowsRunningApplicationSubstitution_(False)
-    cfg.setArguments_(
-        ["-ApplePersistenceIgnoreState", "YES", "-SUEnableAutomaticChecks", "NO"]
-    )
+    arguments = [
+        "-ApplePersistenceIgnoreState",
+        "YES",
+        "-SUEnableAutomaticChecks",
+        "NO",
+    ]
+    if identifier == "com.coteditor.CotEditor":
+        # The Writing Tools button opens a second AX window over wrapped prose.
+        # Raise its line threshold in this process only. Keep the window guard.
+        arguments.extend(["-WTAffordanceUIControllerMinNumberOfLines", "1000"])
+    cfg.setArguments_(arguments)
     result = []
     ws.openURLs_withApplicationAtURL_configuration_completionHandler_(
         [NSURL.fileURLWithPath_(str(doc))],
