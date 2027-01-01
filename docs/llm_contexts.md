@@ -1216,3 +1216,15 @@ temperature zero, thinking disabled, 64 generated tokens, 20 seconds per
 call and at most eight calls per trial. The host rechecks visible controls
 and stops on sensitive proposals. No desktop capture, conversation memory,
 background routing or production tool registration is involved.
+
+### Native computer-use benchmark
+
+`python -m evals.computer.native` uses the same evaluation CHAT actor,
+transport, tiers, sampling, cap and per-call timeout with a separate
+goal-only prompt in `evals/computer/run.py` and up to seven decisions per
+trial. Input is a synthetic request, previous choices, available native
+controls and observed state from an owned TextEdit or Preview document.
+State includes the selected fixture word, its formatting and any synthetic
+notice, or PDF page, page count, width and size relative to launch. Expected
+effects stay in the scorer. Output is one menu item, revalidated against
+the live window before use. No production voice or chat route invokes it.
