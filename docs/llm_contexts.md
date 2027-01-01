@@ -1204,3 +1204,37 @@ The host approves individual actions. Terminal results, denials and errors
 end the tool loop and flow through ordinary spoken or written delivery.
 Intermediate snapshots stay in the session. The completed reply and terminal
 tool result follow the usual conversation retention rules.
+
+## Isolated computer-use evaluation
+
+`python -m evals.computer.run` invokes a test-only CHAT decision in
+`evals/computer/run.py`. Both tiers are fixed to the trial's local Gemma model
+through the browser evaluation's loopback Ollama configuration. A synthetic
+goal, current owned Qt control state, available action descriptions and prior
+choices go to the model as JSON. One schema-constrained choice per call,
+temperature zero, thinking disabled, 64 generated tokens, 20 seconds per
+call and at most eight calls per trial. The host rechecks visible controls
+and stops on sensitive proposals. No desktop capture, conversation memory,
+background routing or production tool registration is involved.
+
+### Native computer-use benchmark
+
+`python -m evals.computer.native` uses loopback CHAT with the trial's
+named Gemma model, temperature zero, thinking disabled, a 64-token cap and
+a 20-second deadline per call. Both prompts live in `evals/computer/run.py`.
+
+- One structured goal call receives the user request. The TextEdit schema
+  restricts the target to words in the request that are selectable and
+  lists supported styles. The Preview schema supplies the page count and
+  accepts a page number and relative size. No notice or action history enters
+  this call.
+- Up to seven action decisions receive the request, action history, current
+  state and permitted choices. State includes formatting, selection and any
+  synthetic notice, or PDF page, page count, width and size relative to
+  launch. The host intersects live controls with the unmet requirements.
+  The final decision includes the model’s original structured goal beside
+  the observed state so it can verify completion or decline. The host
+  checks the live observation again before dispatch and completion.
+
+Expected effects stay in the scorer. No production voice or chat route
+invokes this benchmark.
