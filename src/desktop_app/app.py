@@ -1776,6 +1776,7 @@ class DaemonThread(KeepAliveWorker):
             finally:
                 sys_module.stdout = old_stdout
                 sys_module.stderr = old_stderr
+                log_writer.close()
         except Exception as e:
             # Outer exception handler for setup errors
             error_msg = f"❌ Daemon setup error: {str(e)}\n{traceback.format_exc()}\n"
@@ -1799,6 +1800,8 @@ class JarvisSystemTray:
         if self.app is None:
             self.app = QApplication(sys.argv)
         self.app.setQuitOnLastWindowClosed(False)
+        from desktop_app.browser_controls import start_browser_controls
+        self.browser_controls = start_browser_controls()
 
         # Initialize state
         self.daemon_process: Optional[subprocess.Popen] = None

@@ -24,7 +24,7 @@ REPLY_RENDER_PROMPT = (
 ENGLISH_SPEECH_RENDER_PROMPT = REPLY_RENDER_PROMPT.format(language="English")
 
 WRITTEN_LANGUAGE_PROMPT = (
-    "Choose the language for a written answer to the supplied current_request JSON field. "
+    "Identify the reply language from the user's sentence in current_request. "
     "If the request explicitly asks for a reply language, choose that language. Otherwise "
     "choose the language of the request's prose, ignoring proper names and quoted material. "
     "Return only its two-letter or three-letter ISO 639 language code using ASCII letters, "

@@ -644,7 +644,7 @@ repeated actions, including identical argument objects.
 
 Completed written replies after current-request tool execution use
 `delivery.render_written_reply`, two bounded CHAT-tier contexts sharing one chat deadline. `WRITTEN_LANGUAGE_PROMPT`
-classifies the redacted current request, respecting explicit language overrides
+identifies the reply language from the user’s sentence in the redacted current request, respecting explicit language overrides
 and ignoring quoted material/proper names. It returns a two- or three-letter ASCII ISO 639 language code
 (8 output tokens). The local ISO catalogue resolves it to a canonical language name; unknown codes retain the original reply. `REPLY_RENDER_PROMPT` then translates only the completed
 reply into that language, without receiving the request or execution authority. It preserves facts and quoted literals. Tool-free written replies
@@ -775,3 +775,432 @@ and request fingerprint. Current operations retain priority; references can
 supply missing subjects/topic spans but cannot authorise additional actions.
 This restores an existing input edge, without adding inference or changing caps.
 Raw reference speech is not written into tool carryover.
+
+## Browser comparison (development only)
+
+`evals/browser/run.mjs` explicitly selects Gemma 4 E2B and E4B as chat actors on
+loopback Ollama. It sends the action contract, synthetic goal, prior actions and
+accessibility snapshots to each actor. The reminder variant repeats the goal
+and completion cue with the current snapshot. Guarded trials send the goal,
+history and current controls together and limit JSON choices to the offered
+actions or a final answer. Progress trials summarise prior headings, selections
+and entered values, and omit repeated actions. The synthetic portal checks
+structured write grants outside inference. A write receipt or denial ends
+either protected loop. Each trial permits nine decisions with
+an 8,192-token context, 128 output tokens per decision, a 90-second request
+deadline and thinking disabled. A constrained JSON action drives a disposable
+browser page. Local assertions score page state and answers. This standalone
+comparison has no runtime caller, tool routing, user history or model judge.
+
+## Attached Chromium page
+
+Desktop voice and chat can attach a visible page when `browser_enabled` is
+true and the chat endpoint is on loopback. Both FAST and CHAT must resolve
+to non-empty model names without cloud tags. Browser discovery and attached
+reply generation, including rendering, reject model HTTP redirects.
+Background jobs cannot attach it.
+A leading public HTTPS address opens directly. The browser goal and written
+language selection consume the remaining instruction. Otherwise a single
+embedded address or enabled Web Search permits a local intent check.
+
+`reply/browser_discovery.py` uses CHAT for bounded structured decisions
+before ordinary tool routing. These use the standard context, temperature
+zero, thinking off and 96 output tokens. The initial site decision allows
+45 seconds for local model loading and inference. Subsequent discovery
+decisions each allow 15 seconds.
+The first receives only the redacted current request and asks for the
+site name and section. Requests of at least sixteen words without
+address syntax or long digit strings also ask for the attraction's
+public name ahead of its managing organisation. All query validation
+still applies. Questions attributing facts to a specific
+organisation, archive or publication can request the browser without
+explicit navigation instructions. In requests with punctuation-separated clauses it
+asks for the named starting page so later steps can use the browser goal.
+If the first decision is ordinary and two distinct dotted versions appear,
+a second local routing check asks whether the user attributes the releases
+to a named project. A browser query of seven to twelve individually safe
+words can be narrowed locally to a site and model designation using only
+words from both the query and request. A compact product code in the
+request can also trigger this extraction for a site-only query. In that
+case the candidate must preserve the site name and add only the matching
+two-part model format. A discontinuous three-word query can use the first
+two words together if that phrase occurs in the request. All refinements
+run before search, on the same redacted input. No result or page data
+enters a query.
+For an ordinary decision without a query on a request of at least
+sixteen words, a second local check can identify a factual lookup
+attributed to a public source, including counts, statistics and catalogue details. This check excludes requests containing
+address syntax or long digit strings. An invalid four-to-six-word
+proposal without secret or address syntax can also trigger the check.
+CHAT receives the redacted request alone and returns a lookup or skip
+decision and a source. A lookup must supply a contiguous name of at most
+four words in the request. Narrowing a proposal also requires every token
+in that proposal's vocabulary. The normal query checks apply in both cases.
+
+If the query mixes words from the opening clause and later clauses, a
+local check repeats the routing decision with the same redacted request
+and only the starting-page instructions. Its query can replace the first
+one only if it passes the same checks against both the opening clause and
+the initial query. This check never sends another search to a provider.
+Ordinary requests and classification failures continue through normal
+routing. A browser decision
+uses a supplied HTTPS address in preference to search. Otherwise a query of
+at most six words from the request (100 characters, secret and syntax checks)
+goes to DuckDuckGo Lite. A challenge, failed request or lack of eligible
+results triggers configured Brave Search if available. If that also fails
+or yields no eligible results, discovery sends the same query to Mwmbl. Its default public API
+can be replaced with a loopback server or disabled via `JARVIS_MWMBL_URL`.
+Each Mwmbl request has a five-second timeout and 512 KiB decoded body cap.
+A timeout or HTTP 408, 502, 503 or 504 permits one retry with the same
+query after checking cancellation. A model declining a shortlist ends
+discovery. Each provider's results are filtered before the local choice.
+Mwmbl contributes at most twenty title and URL pairs without snippets.
+
+If the leading candidates have no matching hostname label and the
+public index identifies a single English Wikipedia article, Wikipedia
+Fallback can check its infobox. The article title must match a three-
+to six-word alphabetic query or omit only its final word while keeping
+at least three words. A local or disabled index never triggers this
+request. The fixed Wikipedia origin receives only that title, once,
+without redirects, with a five-second timeout and a 2 MiB decoded limit.
+A single marked website must name a domain whose initials match
+consecutive words in the request. Only an actual HTTPS homepage link
+for that domain, optionally with www, can enter the shortlist. A missing
+or ambiguous attribution stops this recovery. The selector receives the
+matched title and link, never article prose. Normal public HTTPS checks
+still apply before navigation.
+
+The site selection decision sees the redacted request and numbered titles and
+addresses from up to five HTTPS results. For identical titles on the same
+host the first eligible result in provider order represents the group
+before path ranking. Whole hostname labels, compact
+site names and names hyphenated at query word boundaries take priority. When all host labels before the suffix occur
+in the query, distinct matching labels count together in either order. Extra hostname levels absent from the query
+count against a site before title and path matches. Host depth, specific
+page terms and a homepage preference break ties. Among tied results on
+one host, a title with exactly the query words takes priority over
+variants. For a specific page match, titles containing only words from
+the request and query can break remaining ties on that host. Search
+result text is untrusted. The model matches the site name
+to the title or domain even if the requested content is on another page.
+It can decline or select a candidate ID. It cannot supply a navigation URL. Public address validation runs before launch.
+No suitable destination prompts a request for a link. Natural-language
+goals retain the full instruction for browser decisions and language selection.
+
+Desktop Chromium uses a dedicated persistent profile. Authentication and
+manual handover stop automated observation and action for the turn.
+The initial navigation has 20 seconds to commit. The host waits for
+DOMContentLoaded on that page within 60 seconds of starting navigation,
+checking for cancellation or takeover at half-second intervals after commit.
+A temporary resolver failure permits one more full public-address check.
+The initial read and same-origin links approved for evidence gathering
+allow one reconnection after a confirmed pre-connection failure. Only a
+single unredirected main-frame GET for the exact reviewed public HTTPS
+address qualifies. Credentials, query strings, fragments and redacted URLs
+exclude recovery. The request must have no response, a DNS, offline,
+unreachable or connection-refused error and a Chromium error document.
+The host checks for cancellation and takeover before navigating directly
+to the same address under the normal network policy. It never repeats a
+click, form entry, submission or timed-out navigation.
+
+Main-frame HTTP 401, 403 and 429 responses stop automation. The host
+offers manual takeover for 12 seconds without an approval option.
+Blocked content cannot supply evidence, new instructions or another
+destination. The reply reports the status and asks for a public link
+from the same site or the relevant text. Manual control ends the turn.
+
+An explicit per-request browser session adds a fixed website instruction to
+the FAST router and CHAT planner. The cache key includes this routing query.
+Page text never enters routing or planning. The registered browser tool
+admits the original redacted request once, ignoring any planning summary.
+If the router selects an attached browser, the execution plan
+contains one browser step even when the planner returns no steps. Small
+models dispatch that step with empty arguments without a parameter
+resolution call. The registry and normal browser checks still apply.
+Dotted page operations cannot run as tools and unrelated tool dispatch
+is denied for the attachment lifetime.
+
+`reply/browser.py` uses CHAT via the configured backend for up to nine
+structured decisions. Each receives the goal, prior headings, selected
+controls, entered values, current scrubbed accessibility snapshot (maximum
+6,000 characters) and constrained menu. The system prompt lives in that
+module. Thinking is off, temperature is 0.2, the cap is 128 tokens and the
+timeout is 90 seconds per decision. The standard chat context applies.
+Evaluation seeds apply to browser decisions only. After navigation to a
+single heading containing an identifier, the desktop skips the preliminary
+visible-answer call. The action selector receives the goal, completed actions
+and the isolated value as untrusted data with only `done` available in
+the schema. The shared action prompt asks for the requested field
+name and the exact displayed value in a sentence.
+
+Action selection uses the same structured CHAT call for navigation, forms
+and notices. If the first desktop action produces malformed JSON and
+the menu consists entirely of links, the reply loop discards the response.
+It enters the missing-evidence check with an empty draft, allowing one
+fresh link proposal with full reading and approval checks. No action
+is replayed. When the initial snapshot contains only a heading and two or
+more buttons, the navigation prompt asks which section matches the type of
+information or action requested. It keeps every available choice and uses
+the same approval path. On forms with an available fill action the schema uses short
+action and reference pairs. Field and button names remain in the annotated
+snapshot. The form prompt prioritises entering requested text before saving.
+On other screens, button labels that differ only in their numbers are offered
+in numeric order within the group. The snapshot order and control references
+stay fixed. For prose with buttons and no textbox the reading prompt receives
+completed observations, untrusted page content with a distinct leading
+heading when present, then the original request. The action enum remains
+in the schema without repeating its labels in the context. All selections
+resolve to the original menu before approval and execution.
+
+Desktop snapshots allow 60 seconds across document parsing, stylesheet
+readiness, visible busy regions and accessibility tree reads. During
+readiness checks a completed document, script or stylesheet request can
+renew the remaining time to 60 seconds, capped at 120 seconds from the
+start. Resource activity never satisfies a readiness check by itself.
+Readiness waits check for takeover and navigation at half-second intervals.
+For imports and sheets whose rules are inaccessible,
+the browser waits for document completion. Other sessions allow three
+seconds for parsing. A timeout stops the attempt without retrying any action.
+The full approval checks still apply. An oversized snapshot
+can use a unique main landmark and omit link destinations and indentation.
+On desktop, up to 48 short links from outside the landmark can accompany
+it. When the landmark fits the budget, those labels must share a term of
+at least four characters with the goal. Controls must be unique across
+the full snapshot.
+On an oversized catalogue the browser can focus on one unambiguous linked
+heading named in the goal. Otherwise a large page can supply a scrubbed
+excerpt of headings, prose, table content and unique enabled links.
+On a large homepage, a unique banner can supply a section named in the
+goal if all copies agree on a single same-host HTTPS section path. The
+banner link must still resolve uniquely in that landmark. The browser
+prioritises navigation links and linked headings when selecting excerpts.
+Goal words score by length divided by frequency on the page. Whole lines
+and 1,500-character fragments of long prose fit within the same 6,000
+character budget in document order. Fragments are inert text. Only links
+are actionable in this fallback. Approval rechecks a digest of the full
+accessibility snapshot, including omitted content, alongside the visible
+view and the target element. Empty views stop automation. Snapshots over
+500,000 characters are discarded. For two to five explicitly requested
+dotted versions, a separate read-only view can use one unique plain
+accessible heading per version, each at most 300 characters. Missing,
+ambiguous or interactive headings stop automation. Other oversized
+pages stop without a model call. The page title
+does not count as an unused named target for deciding whether to read first.
+Links matching a title section or appearing in the top-level heading also
+allow reading before navigation.
+
+For desktop link-only paths, `_index_step` can propose a unique requested
+banner or alphabetical index entry directly. For a named section with
+a menu, a structured CHAT choice can identify a visitor guide using
+eligible labels alone. For a catalogue menu with parallel labels the
+choice sees the request and index labels. For related cards with numeric
+descriptions it sees the request and up to twelve labels with scrubbed
+descriptions of at most 180 characters each. Only labels in the current
+menu can be selected. The model can decline. Each click is a normal
+step with same-site read restrictions, risk assessment and revalidation.
+These paths do not run during evidence follow-ups.
+
+For one requested product code, a unique link containing the model and
+only requested words takes priority over category links. A category can
+match two distinctive terms in the request, allowing short suffixes.
+Both proposals use the ordinary same-site reading checks.
+
+For two dotted versions, a small page with one compact release section can
+supply two to eight link labels to CHAT with the goal. The choice asks for
+the archive and allows abstention. Each label must resolve uniquely among
+links following the heading in its parent. Repeated copies must agree on
+the destination. This view is link-only and binds approval to the entire
+snapshot. For a table with one ISO date per named version, the reply loop
+computes the interval in calendar days. CHAT receives the request and
+the labelled dates and interval. A numeric check rejects swapped dates
+and unexpected numbers before coverage review. Both calls use the action
+selector settings and share the same step limit.
+
+On a multi-part desktop reading plan without digits in the request, CHAT
+can identify two subjects, their category, topic and comparison unit from
+the request alone. Names and unit must occur in the request. If no pair
+qualifies, CHAT can copy a place name from the same request. For up to
+three initial link steps a unique place link or a structured choice of
+fact sheet or common questions index can guide navigation. The latter
+receives the place name and eligible untrusted labels. On a page titled
+for the place, at least two eligible links in the current directory
+restrict this choice to the local section. A hyphenated number counts
+as one quantity when identifying numeric passages. When one to twelve
+short visible captions each match a unique link suffix, CHAT can use
+the request and captions to choose a fact sheet before interpreting
+numeric passages. Up to 48 image captions from the scrubbed accessibility
+tree can supply matches for links retained in a compressed view. The
+full link remains subject to normal navigation and approval checks.
+A place already in the page title suppresses prefix matching. After each of the
+first three place navigations the browser allows 1.8 seconds for menus to
+populate before observation. Approval still requires a fresh identical
+snapshot and the same live target.
+
+On a multi-part reading plan without a comparison pair, a desktop
+link-only path can try one collapsed section before evidence follow-ups.
+Before following a place index proposal or after failed coverage, the
+browser allows 450 ms for visible buttons to gain disclosure attributes. A matching
+collapsed section requires a fresh snapshot on the same page within the
+nine-step budget. Only the section selector can act on this refresh.
+A unique predicted section name takes priority. Otherwise CHAT receives
+the request and visible eligible button labels, with an abstention option.
+For natural features the prompt favours the relevant specialist subject
+over a general location overview.
+Only an enabled, non-form button with an explicit button type and one
+hidden target named by aria-controls qualifies. The ordinary action risk
+and approval checks apply. The browser rechecks the pinned button and
+panel, then requires the same page, expanded state and visible panel.
+A failed expansion stops the attempt. A fresh visible answer requires
+coverage review even without links. No further actions follow expansion.
+
+For a pair, CHAT can choose an initial parent section using the subject
+names, category and short labels. Shared link prefixes can identify
+sibling entries. Revisiting the index requires its exact link label and
+visited URL. A dated catalogue record requires the title in a visible row,
+one matching numeric field and a unique requested date field. A shared
+heading suffix can identify a related catalogue link. For measurements,
+CHAT selects from integers in visible sentences matching the unit using
+the goal and subject. Sentences sharing request words of at least four
+characters beyond the subject names and unit narrow the candidate set
+when available. A single repeated candidate instead needs
+confirmation that a supporting sentence gives the requested quantity.
+The first record's rows or measurement sentence accompany the final
+coverage check. For measurements CHAT receives the labelled values,
+goal, unit and local absolute difference. For dated records the loop
+copies both titles, numbers and ISO dates directly. CHAT receives only
+the requested unit and must confirm it means calendar days. The loop
+formats the computed interval with that unit. The answer must retain
+the numeric associations, difference and unit. These structured calls use
+the action selector settings. Navigation shares the nine-step limit and
+the normal read-only link, approval and fresh snapshot checks.
+
+For two named entries under a requested parent, a structured CHAT call
+receives the two labels and goal to identify a requested comparison unit.
+The unit must occur in the goal. Each item must display its own unique
+title and an unambiguous paragraph-leading integer count in that unit.
+A return link must have the parent label and match the visited index URL
+exactly. It requires fresh approval and cannot be used by the follow-up
+selector. The reply loop calculates the absolute difference and supplies
+both labelled counts, the difference, unit and goal to CHAT. It rejects
+swapped values and extra numbers before coverage review, which also sees
+a 900-character excerpt from the first item. All index and comparison
+calls use the same settings and nine-step action budget as the selector.
+
+For desktop sessions each of the nine steps can first make one CHAT call
+to `_visible_answer` with the same settings. It receives the scrubbed host
+and path, page, completed actions and goal without the action menu. It
+returns the visible answer or an empty string to request action selection.
+After a completed action the prompt asks for every requested name and value
+in order. If a named link repeats after selection on a URL ending in a
+numeric path segment and the goal contains one different standalone number,
+the action selector checks progress before reading. It receives the scrubbed
+host and path, completed actions, goal, available choices and annotated page.
+The schema includes `done`. Every additional action counts towards the same
+nine decisions and requires the same live control and approval checks.
+For a linked heading repeated above a descriptive paragraph the read step
+joins the heading and paragraph and asks for exact phrases from the page.
+Action selection and approval retain the original snapshot.
+On large menus a desktop lookup can keep up to 64 short, non-numeric
+link labels among the section candidates for the bounded excerpt.
+The full live control checks still apply.
+
+For an initial desktop menu with at least six controls and a request
+of sixteen or more words, a structured CHAT call uses the request alone
+to propose two to five facts and up to three possible section names.
+It uses the selector settings. These hints remain local. They cannot
+establish facts or supply destinations. A malformed plan is discarded.
+On a link-only homepage missing all requested standalone numeric keys,
+the selector can propose a starting section without drafting an answer.
+When comparing two numeric keys it favours a lifecycle policy, with
+short, non-numeric labels if at least three are available. Otherwise
+it sees the remaining questions, predicted topics and prior choices
+alongside the request and eligible labels. A declined starting section
+stops the attempt. Research links use the same-host reading checks.
+
+A unique pair of keyed rows with two dates each and a single table
+header can supply a focused CHAT reading. The answer must preserve
+both keys and all four dates in order. On a dated history page,
+a named numbered release can anchor a reading of two to five earlier
+milestones and the target paragraph. The selector receives these
+untrusted passages and the original question. Coverage review still
+uses the full scrubbed view.
+
+An unused named control normally takes priority over reading. After
+link-only navigation, a focused reading can take priority instead. It
+uses the same CHAT settings and receives the goal and scrubbed passages.
+For linked lists with different roles in one paragraph, the reader joins
+inline text and link names in order and asks for only the requested
+relationships and item counts. For numeric questions it can use matching
+version headings or a numeric paragraph selected by overlap with the
+request. For headings it asks for labelled values and any requested
+difference. For numeric paragraphs it requests only the count and unit
+for each requested category in one complete sentence. For grouped
+thousands it asks to keep each quantity directly beside its unit.
+The full scrubbed view remains available to the coverage check.
+
+Before accepting a desktop answer from either reading or action selection,
+`_review_answer` checks coverage even when there are no links left.
+Isolated identifiers and non-link interactions other than verified
+section expansions are excluded. Figures in ordinary reading answers
+must appear in visible text or retained excerpts. Link destinations and
+heading levels supply no evidence. Calculated comparisons use their own
+checks for values and differences. An unsupported figure discards the
+draft and triggers the incomplete path without asking CHAT to accept it.
+For remaining non-empty drafts, one structured CHAT call sees
+the draft, original goal and scrubbed page. After navigation, when reading
+a linked heading with its description or when a draft contains multiple
+visible link names, it also sees completed choices and
+the scrubbed host and path so terse answers can be judged in context.
+
+An incomplete verdict can trigger a link proposal. For multi-part
+lookups with a plan, CHAT first sees the outstanding fact descriptions
+and visible text, paragraphs, rows, cells and list items. It can return
+one quotation per question. The input strips accessibility role markers. Each retained quotation
+must be an exact substring of a supplied line, be 4 to 160 characters
+long and share a word of at least four characters with its question.
+Inline passages with distinct relationships keep their focused reading. An empty
+or malformed extraction leaves questions outstanding. These passages
+are available to subsequent reading and review. A match helps prioritise
+links but cannot certify completeness. The proposal uses remaining
+questions and prior choices to avoid repeating a fruitless path.
+Without a plan, the link selector sees only the goal and unused labels. During an evidence follow-up, an empty answer
+also goes to this restricted selector without another coverage call.
+The ordinary action menu stays unavailable on that path. Destination
+hints from the accessibility tree exclude off-site, secret-bearing and
+visited destinations, ignoring fragments for visit comparisons. Navigation
+choices use labels only. All calls use the same settings as action selection. The
+model can decline. An exact
+label can propose a same-host HTTPS link. Live checks reject downloads,
+credentials, secret-bearing URLs, the current page and visited destinations before
+the usual approval and revalidation checks. Each
+follow-up counts towards the nine-step limit. At most two such proposals
+can lead to navigation. Each carries up to 900 characters of untrusted
+page excerpts into subsequent observations and coverage checks. Rejected
+drafts are discarded. An unresolved incomplete verdict stops the task.
+A link click waits up to twenty seconds for navigation without retrying.
+
+This ordering grants no authority. For each proposed desktop action,
+`routine_action` in `reply/browser.py` uses an independent structured CHAT
+decision with the same model, limits, temperature and optional seed. The
+classifier sees the field label and name for a fill, or the label and
+first heading in the surrounding section for a click. A link with a destination
+is labelled as a link. Its prompt distinguishes reading product details
+from purchasing or making other commitments. A distinct HTTPS destination
+gets a separate check first. Up to two calls per action receive no conversation, proposed
+fill value or tool authority. Only an exact routine verdict on all checks
+allows automatic interaction. Failed checks, oversized or secret-bearing
+inputs, credential and payment markers, downloads, non-HTTPS destinations
+and non-GET submissions require the native one-time approval panel.
+The host rechecks the element, page and form details before acting.
+
+`evals/browser/live.py` applies this policy to disposable public-site runs
+with loopback Ollama, restricted GET requests and all prompts denied.
+`evals/browser/consent.py` drives the same policy with fixed controls on
+local fixtures, measuring both confirmation and actual browser effects.
+The live, directory and integrated evaluations score the delivered response
+with offline language identification, independent of the CHAT classifier.
+
+The host approves individual actions. Terminal results, denials and errors
+end the tool loop and flow through ordinary spoken or written delivery.
+Intermediate snapshots stay in the session. The completed reply and terminal
+tool result follow the usual conversation retention rules.

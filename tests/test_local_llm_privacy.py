@@ -119,3 +119,29 @@ def test_private_window_requests_stop_at_a_redirect(provider, ambient_environmen
         assert len(calls) == 1
         assert client.direct("fixture", "Chat", "Ordinary request", timeout_sec=2) == "Synthetic reply"
         assert calls[-1][0] == '/final'
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai"])
+def test_browser_discovery_and_delivery_never_forward_private_inputs(provider, ambient_environment, monkeypatch):
+    from contextlib import nullcontext
+    from dataclasses import replace
+    from jarvis import browser_host as host, load_settings
+    from jarvis.reply import browser_discovery
+
+    with server(redirect=True) as (base, calls):
+        client = backend(provider, base)
+        cfg = replace(load_settings(), browser_enabled=True, web_search_enabled=True)
+        monkeypatch.setattr(host, "get_llm_backend", lambda cfg: client)
+        monkeypatch.setattr(host, "desktop_session", lambda *_: nullcontext())
+
+        def private(*args, **kwargs):
+            return client.direct("fixture", "Browser", "Private page", timeout_sec=2)
+
+        monkeypatch.setattr(browser_discovery, "site_request", lambda *_: private() or "fixture")
+        monkeypatch.setattr(browser_discovery, "find_site", lambda *_: "https://example.org/")
+        run = host.with_desktop_browser(private)
+        run(None, cfg, None, "Inspect a site", None, desktop_source="voice")
+        run(None, cfg, None, "https://example.org/ read", None, desktop_source="chat")
+        assert len(calls) >= 2
+        assert all(path != "/final" for path, _, _ in calls)
+        assert private() == "Synthetic reply"

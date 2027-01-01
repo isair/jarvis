@@ -1,0 +1,2 @@
+# Offline language scoring for the public-site and directory evaluations.
+langid==1.1.6

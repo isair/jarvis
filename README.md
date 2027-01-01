@@ -74,6 +74,7 @@ For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/B
 - **Remember beyond one session.** Ask about past conversations, preferences and plans. Browse your local diary and knowledge graph in the Memory Viewer.
 - **Get things done.** Built-in tools cover web search, weather, time, screenshot OCR, file access, optional search across your text and Markdown folders, nutrition tracking, countdown timers (until Jarvis restarts) and optional location awareness.
 - **Ask about the front window.** “Jarvis, which tab is selected?” [Optional Localdive integration](docs/CONFIGURATION.md#read-only-desktop-awareness) reads visible control labels and states with a local model. It cannot click, type or take screenshots.
+- **Browse with Jarvis.** Ask Jarvis to follow links, search and fill forms in a separate Chromium profile. Take control at any time. See [browser setup](#chromium-browser).
 - **Unlimited MCP tools, focused context.** Connect browser automation, smart-home controls and other integrations. Jarvis selects relevant tools for each request and can discover more mid-conversation, keeping unused tools out of the reply context as your toolset grows.
 - **[Local plugins](docs/CONFIGURATION.md#local-plugins).** Install a folder of skills in Settings and review each optional MCP server separately. To remove a server, select **Revoke access**, save and restart Jarvis.
 - **Experimental local skills.** Reuse instructions from local `SKILL.md` packages in voice and text chat. Install one package, choose a bundled skill or add a library folder.
@@ -132,6 +133,7 @@ Open Chat for silent replies in the same conversation. **Pause Voice Listening**
 Jarvis is developed primarily on macOS. Windows and Linux behaviour may differ. See the [evaluation results](EVALS.md) for tested capabilities.
 
 - **Accuracy and speed depend on your models and hardware.** Smaller models can miss parts of complex requests, and slow speech recognition can drop utterances.
+- **Built-in Chromium control is experimental.** Large pages, pop-ups and sites that require WebSockets or multiple tabs may fail. Verify important results on the site. A model can miss a step or misread a page.
 - **Dictation is unavailable on macOS 26+** ([#172](https://github.com/ilyssa-software/jarvis/issues/172)). Linux dictation requires X11, with limited Wayland support.
 - **Spoken “stop” can be mistaken for echo** while Jarvis is speaking ([#24](https://github.com/ilyssa-software/jarvis/issues/24)).
 - **No mobile app** is available ([#17](https://github.com/ilyssa-software/jarvis/issues/17)).
@@ -154,6 +156,56 @@ instructions can influence which enabled tools Jarvis uses, including web search
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
 The guide covers local model servers, speech recognition, Low Power Mode, voices, dictation, location, MCP integrations and troubleshooting.
+
+### Chromium browser
+
+Enable **Settings → Features → Chromium Browser (experimental)**, save and restart Jarvis.
+Use a model on this computer. With **Web Search** enabled, ask in voice or
+chat, for example “Go to Quotes to Scrape and tell me who wrote the first
+quote on the second page.” Jarvis can look up the site and open it in
+Chromium. You can also ask what a particular site says or give a public HTTPS
+link directly. Jarvis can follow additional links on the same site to check
+missing details or compare two entries, such as the release dates of two
+books on Project Gutenberg. It can open a collapsed section to check
+facts. If a connection fails before a read request is sent, Jarvis can
+reconnect once without repeating your click. Long pages and sections
+that fail to open can leave a request unanswered.
+
+Site discovery sends a short query to DuckDuckGo. It can include a site
+name and a product model from your request. If search fails or yields
+no matching sites, Jarvis tries Brave Search if configured, then
+[Mwmbl](https://github.com/mwmbl/mwmbl) without an API key. Jarvis can retry
+a temporary Mwmbl failure once with the same query. Set
+`JARVIS_MWMBL_URL` to a local server such as `http://127.0.0.1:8000`
+or set it to an empty string to disable that fallback. With **Wikipedia
+Fallback** enabled, Jarvis can check a matching English Wikipedia article
+from the public index for an organisation’s homepage. This sends the
+article title to Wikipedia. A local index stays local for this step.
+If Jarvis cannot identify the site, share its public HTTPS link.
+Search can still pick the wrong page. Check the address before approving anything, especially
+when signed in. Jarvis asks before downloading Chromium if needed.
+Jarvis checks public addresses through a temporary local proxy for each new
+HTTPS connection, including redirects. Chromium handles TLS and cookies.
+Websites receive normal browser requests.
+Jarvis keeps site data in `~/.jarvis-chromium` and sends visible page text
+to your configured local model. Your usual browser profile stays separate.
+On Linux, if the system blocks Chromium’s sandbox, Jarvis can ask to use
+an installed Google Chrome for that request. It keeps the sandbox enabled
+and uses a separate `~/.jarvis-chromium-system` profile. If neither browser
+can run sandboxed, browsing stops.
+
+Jarvis navigates and fills ordinary fields automatically. It asks for
+**Allow once** or **Deny** before actions it identifies as sensitive, such
+as placing orders, sending messages or deleting data. Unclear actions and
+non-GET form submissions also need approval. Sites can disguise effects
+and models can misclassify them. Use trusted sites and check the results.
+If the site refuses access or rate limits Jarvis, you have 12 seconds
+to choose **Take over**. Jarvis stops browsing. You can share another
+public link from that site or paste the relevant text in a new request.
+
+Choose **Take over** and wait for **You have control** before interacting. Visible password fields
+trigger handover. **Finish** closes Chromium, as does the 15-minute handover
+limit. Start a new request to continue. Only approve actions you understand.
 
 ### Dictation at a glance
 

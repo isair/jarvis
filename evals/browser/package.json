@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "dependencies": {
+    "camofox-browser": "2.5.0",
+    "camoufox-js": "0.11.5",
+    "playwright": "1.61.1"
+  }
+}

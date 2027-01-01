@@ -1,5 +1,6 @@
 """Line-oriented desktop transport for plain text and terminal download bars."""
 
+import os
 import re
 import threading
 from dataclasses import dataclass
@@ -42,6 +43,24 @@ class LogStream:
         self.emit = emit
         self.buffer = ""
         self.lock = threading.RLock()
+        self._child_output = None
+        self.closed = False
+
+    def fileno(self):
+        # GUI processes can lack an inheritable stderr on Windows. Keep raw
+        # child diagnostics out of the desktop log and the crash report.
+        with self.lock:
+            if self.closed:
+                raise ValueError("Log stream is closed")
+            if self._child_output is None:
+                self._child_output = open(os.devnull, "wb")
+            return self._child_output.fileno()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            if self._child_output is not None:
+                self._child_output.close()
 
     def isatty(self):
         return False

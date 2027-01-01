@@ -1334,6 +1334,16 @@ class TestDaemonSmokeTest:
             monkeypatch.setattr(daemon, name, None)
         return daemon, database, listener, dictation_engine
 
+    def test_smoke_initialises_without_starting_capture_or_global_hotkeys(self, runtime):
+        daemon, _, listener, dictation = runtime
+
+        def unexpected_capture():
+            pytest.fail("Smoke validation cannot request microphone or hotkey access")
+
+        listener.start.side_effect = unexpected_capture
+        dictation.start.side_effect = unexpected_capture
+        daemon.main(smoke_test=True)
+
     def test_smoke_test_prints_marker_and_returns(self, runtime, capsys):
         daemon, database, listener, dictation = runtime
         daemon.main(smoke_test=True)

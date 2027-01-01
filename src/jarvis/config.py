@@ -260,6 +260,7 @@ class Settings:
     location_cgnat_resolve_public_ip: bool
 
     # Web Search
+    browser_enabled: bool
     web_search_enabled: bool
     # Optional Brave Search API key. When set, Brave is used as the primary
     # fallback when DuckDuckGo is rate-limited or returns no usable content.
@@ -681,6 +682,7 @@ def get_default_config() -> Dict[str, Any]:
         "location_cgnat_resolve_public_ip": True,
 
         # Web Search
+        "browser_enabled": False,
         "web_search_enabled": True,
         "brave_search_api_key": "",
         "wikipedia_fallback_enabled": True,
@@ -1038,6 +1040,7 @@ def load_settings() -> Settings:
         location_cgnat_resolve_public_ip=location_cgnat_resolve_public_ip,
 
         # Web Search
+        browser_enabled=merged["browser_enabled"] is True,
         web_search_enabled=web_search_enabled,
         brave_search_api_key=brave_search_api_key,
         wikipedia_fallback_enabled=wikipedia_fallback_enabled,
