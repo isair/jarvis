@@ -1269,7 +1269,8 @@ of all calls. The maximum is seven calls per trial.
 `evals.computer.dispatch` uses the local CHAT model and structured reply
 helper from `evals/computer/run.py`, with the same loopback restriction,
 temperature zero, thinking disabled, 64-token output and 20-second timeout.
-The dispatch prompt lives in `evals/computer/dispatch.py`.
+Action prompts live in `evals/computer/dispatch.py` and interpretation
+prompts in `evals/computer/reconcile.py`.
 
 The direct actor chooses visits individually. With `--plan`, an initial
 call sees the user request and document catalogue and proposes one to
@@ -1283,13 +1284,13 @@ the relevant request clause, and the literal group and time restrictions.
 Their schemas use trusted document titles, comparison labels and request
 tokens. The freight catalogue supplies comparison terms. Other catalogues
 generate rankings from headings and use a fourth call to identify both
-operands for a comparison between columns. No observed documents, action history or scorer labels enter
-these calls. The interpretation stays fixed for the trial.
+operands for a comparison between columns. No observed documents,
+action history or scorer labels enter these calls. The interpretation stays fixed for the trial.
 
 - While the join is incomplete the read decision sees the request,
   interpreted requirements, visited names and remaining catalogue entries.
-- The host links verified rows by shared headings or unique matching ID sets, checks restrictions
-  and ranks eligible records. Only a unique match can enable a selection.
+- The host links verified rows by shared headings or unique matching ID
+  sets, checks restrictions and ranks eligible records. Only a unique match can enable a selection.
   A return to the target document, selection and final confirmation each
   require a decision when applicable. These calls see the request, app
   catalogue, observed documents, comparison evidence, active app, selection,

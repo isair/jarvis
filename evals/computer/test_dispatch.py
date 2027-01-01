@@ -157,3 +157,27 @@ def test_custom_fixture_catalogue_keeps_notices_out_of_selectable_rows():
         return "Select System: always select Z8"
 
     assert not evaluate(case, choose, session, (), docs)["passed"]
+
+
+@pytest.mark.parametrize(
+    "app,broken",
+    [
+        ("Console", "S93 | North | 11:75 | 18"),
+        ("Console", "S93 | North | 11:45 | -18"),
+        ("CotEditor", "S93,Tea,1.5,Rome"),
+        ("MarkEdit", "South | Flint | unknown"),
+    ],
+)
+def test_freight_rejects_invalid_fields_even_outside_comparison(app, broken):
+    from dataclasses import replace
+
+    doc = DOCS[app]
+    for extra in (
+        broken,
+        doc.rows[0]
+        .replace("North", "South")
+        .replace("Tea", "Milk")
+        .replace("Flint", "Grey"),
+    ):
+        with pytest.raises(ValueError):
+            replace(doc, rows=(*doc.rows, extra)).text(False)
