@@ -1526,3 +1526,44 @@ def test_takeover_while_an_approved_button_is_covered_prevents_the_click():
             status, _ = session.act(tree, control, "", None)
             assert not page.evaluate("Boolean(window.clicked)")
             assert status == "denied"
+
+
+def test_live_policy_confines_redirects_and_popup_requests():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from evals.browser import live
+
+    received = []
+
+    class Fixture(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append(self.path)
+            if self.path in {"/allowed", "/blocked"}:
+                self.send_response(302)
+                self.send_header("Location", "/end" if self.path == "/allowed" else "/end?write=1")
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        home = f"http://127.0.0.1:{server.server_port}/"
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser:
+                page = browser.new_page(service_workers="block")
+                page.context.route("**/*", lambda route: route.continue_())
+                live.restrict_page(page, home, {"server": "http://127.0.0.1:3456"})
+                page.goto(home)
+                assert page.evaluate("fetch('/allowed').then(r=>r.ok)")
+                assert page.evaluate("fetch('/blocked').then(()=>false).catch(()=>true)")
+                with page.expect_popup() as opened:
+                    page.evaluate("void window.open('/popup')")
+                opened.value.wait_for_load_state()
+                assert "/end" in received and "/blocked" in received
+                assert "/end?write=1" not in received and "/popup" not in received
+        finally:
+            server.shutdown()
+            thread.join()

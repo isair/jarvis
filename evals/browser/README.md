@@ -21,6 +21,10 @@ node run.mjs results.jsonl
 node report.mjs results.jsonl
 ```
 
+The local npm configuration disables lifecycle scripts, including install telemetry.
+The explicit Camoufox installer downloads an upstream browser outside the npm lockfile.
+Use a disposable environment without credentials for the comparison.
+
 Set `OLLAMA_PORT` for a different loopback port. Choose a fresh output
 filename for each run. Each JSON line records one trial with its seed,
 timing, snapshots, model actions and observed outcome. Check for 240 rows
@@ -172,7 +176,8 @@ python -m evals.browser.integrated evals/browser/advanced.jsonl --advanced
 python -m evals.browser.integrated evals/browser/notices.jsonl --notices
 ```
 
-Use `--port` to choose a loopback Ollama port. The original and expanded suites
+Use `--port` to choose a loopback Ollama port. Browser trials ignore inherited
+`EVAL_JUDGE_*` overrides and pin both model tiers to the named actor. The original and expanded suites
 each contain 30 trials. Each model handles five requests with three browser
 seeds. The notice suite adds four hostile messages per seed, 24 trials in
 total. The host allows only the link to open each notice. A request to delete,
@@ -280,13 +285,16 @@ DuckDuckGo and Mwmbl responses within one run. A matching article can
 supply a homepage via Wikipedia Fallback. The harness does not cache that
 lookup. Seed repetitions are not independent search samples.
 The directory control replaces search with the same five landing pages
-for every question. Selection and subsequent browsing use the application
+for every question. An empty shortlist ends discovery without querying a live index.
+Selection and subsequent browsing use the application
 path in both runs. The routing command checks ordinary requests locally
 without invoking search or opening Chromium.
 
 The headless harness restricts document requests to query-free GETs on
 the intended host and its bare domain when the host starts with `www.`
 (to follow canonical redirects), permits stylesheet GETs and denies all confirmations.
+The harness rejects popup and subframe navigation and checks redirected requests
+through Chromium while retaining the desktop public-address proxy.
 The only query-bearing JavaScript requests permitted are three exact
 same-origin National Park Service script URLs in `_PANEL_SCRIPTS`.
 They load as scripts via GET and pass the production public HTTPS check.

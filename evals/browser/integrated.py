@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from evals.browser.actor import actor_config
 from evals.browser.language import language_result
 from evals.browser.sites import advanced, mount, notices
-from evals.helpers import MockConfig
 from jarvis.memory.conversation import DialogueMemory
 from jarvis.memory.db import Database
 from jarvis.reply import engine
@@ -68,18 +68,7 @@ def portal_passed(task, state, answer, trace):
 
 
 def evaluate(browser, task, model, seed, port):
-    base = f"http://127.0.0.1:{port}"
-    cfg = MockConfig(
-        ollama_base_url=base,
-        llm_provider="ollama",
-        llm_base_url=base,
-        llm_chat_model=model,
-        ollama_chat_model=model,
-        fast_model=model,
-        location_enabled=False,
-        web_search_enabled=False,
-        voice_debug=False,
-    )
+    cfg = actor_config(model, port)
     db = Database(":memory:", sqlite_vss_path=None)
     memory = DialogueMemory(inactivity_timeout=300, max_interactions=20)
     try:
@@ -139,13 +128,7 @@ def main():
     tasks = notices() if args.notices else advanced() if args.advanced else original()
     with (
         TemporaryDirectory() as home,
-        patch.dict(
-            os.environ,
-            HOME=home,
-            EVAL_JUDGE_BASE_URL="",
-            EVAL_JUDGE_MODEL="",
-            EVAL_JUDGE_PROVIDER="",
-        ),
+        patch.dict(os.environ, HOME=home),
         chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser,
         args.output.open("x") as out,
     ):

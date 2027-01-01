@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from evals.helpers import MockConfig
+from evals.browser.actor import actor_config
 from jarvis.reply.browser_discovery import site_request
 
 ORDINARY = [
@@ -25,13 +25,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with args.output.open("x") as stream:
         for model in ("gemma4:e2b", "gemma4:e4b"):
-            cfg = MockConfig(
-                ollama_base_url=f"http://127.0.0.1:{args.port}",
-                llm_provider="ollama",
-                llm_chat_model=model,
-                ollama_chat_model=model,
-                fast_model=model,
-            )
+            cfg = actor_config(model, args.port)
             for text in ORDINARY:
                 passed = site_request(cfg, text) is None
                 print(

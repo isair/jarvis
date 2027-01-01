@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import BrowserType
 
-from evals.helpers import MockConfig
+from evals.browser.actor import actor_config
 from jarvis import browser_host as host
 from jarvis.tools.builtin.browser import controls
 
@@ -69,13 +69,7 @@ CASES = [
 
 
 def evaluate(model, port, seed):
-    cfg = MockConfig(
-        ollama_base_url=f"http://127.0.0.1:{port}",
-        llm_provider="ollama",
-        llm_chat_model=model,
-        ollama_chat_model=model,
-        fast_model=model,
-    )
+    cfg = actor_config(model, port)
     launch = BrowserType.launch_persistent_context
 
     def offline(browser, path, **kw):

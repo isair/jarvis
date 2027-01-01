@@ -10,8 +10,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from playwright.sync_api import BrowserType
+from playwright.sync_api import BrowserType, Error
 
+from evals.browser.actor import actor_config
 from evals.browser.generalisation import (
     COMPACT_GOALS,
     GOALS,
@@ -20,7 +21,6 @@ from evals.browser.generalisation import (
     assess,
 )
 from evals.browser.language import language_result
-from evals.helpers import MockConfig
 from jarvis import browser_host as host
 from jarvis.memory.conversation import DialogueMemory
 from jarvis.memory.db import Database
@@ -175,6 +175,65 @@ def permitted_request(home, method, kind, url):
     )
 
 
+def proxy_auth(proxy, challenge):
+    if (
+        challenge.get("source") == "Proxy"
+        and challenge.get("origin") == proxy["server"]
+        and challenge.get("scheme") == "basic"
+        and challenge.get("realm") == "Jarvis"
+    ):
+        return {
+            "response": "ProvideCredentials",
+            "username": proxy["username"],
+            "password": proxy["password"],
+        }
+    return {"response": "CancelAuth"}
+
+
+def restrict_page(page, home, proxy):
+    """Apply the eval restrictions on top of the desktop public HTTPS policy."""
+
+    def confine(route):
+        try:
+            main = route.request.frame == page.main_frame
+        except Error:
+            # A popup's initial navigation can precede creation of its frame.
+            main = False
+        if main and permitted_request(
+            home, route.request.method, route.request.resource_type, route.request.url
+        ):
+            route.fallback()
+        else:
+            route.abort()
+
+    page.context.route("**/*", confine)
+    # Playwright routing only handles the first request of a redirect chain.
+    session = page.context.new_cdp_session(page)
+
+    def check_hop(event):
+        request = event["request"]
+        params = {"requestId": event["requestId"]}
+        if permitted_request(
+            home, request["method"], event["resourceType"].lower(), request["url"]
+        ):
+            session.send("Fetch.continueRequest", params)
+        else:
+            session.send("Fetch.failRequest", dict(params, errorReason="BlockedByClient"))
+
+    def authenticate(event):
+        session.send(
+            "Fetch.continueWithAuth",
+            {
+                "requestId": event["requestId"],
+                "authChallengeResponse": proxy_auth(proxy, event["authChallenge"]),
+            },
+        )
+
+    session.on("Fetch.requestPaused", check_hop)
+    session.on("Fetch.authRequired", authenticate)
+    session.send("Fetch.enable", {"handleAuthRequests": True})
+
+
 def trial(case, model, seed, port, folder, searches, directory):
     pages = []
     if isinstance(case, Goal):
@@ -186,18 +245,7 @@ def trial(case, model, seed, port, folder, searches, directory):
     else:
         name, url, question, target, words, *path = case
         entries = DIRECTORY
-    base = f"http://127.0.0.1:{port}"
-    cfg = MockConfig(
-        ollama_base_url=base,
-        llm_provider="ollama",
-        llm_base_url=base,
-        llm_chat_model=model,
-        ollama_chat_model=model,
-        fast_model=model,
-        location_enabled=False,
-        web_search_enabled=True,
-        voice_debug=False,
-    )
+    cfg = actor_config(model, port, search=True)
     cfg.browser_enabled = True
     db = Database(":memory:", sqlite_vss_path=None)
     memory = DialogueMemory(inactivity_timeout=300, max_interactions=20)
@@ -217,6 +265,8 @@ def trial(case, model, seed, port, folder, searches, directory):
         return links, blocked
 
     def fallback(query):
+        if directory:
+            return []
         row["fallback"] = "Mwmbl"
         key = ("mwmbl", query)
         if key not in searches:
@@ -231,7 +281,10 @@ def trial(case, model, seed, port, folder, searches, directory):
         row["selected"] = choice
         return choice
 
+    proxy = {}
+
     def isolated(browser, path, **kw):
+        proxy.update(kw["proxy"])
         kw.update(headless=True)
         context = launch(browser, path, **kw)
         if isinstance(case, Goal):
@@ -251,15 +304,15 @@ def trial(case, model, seed, port, folder, searches, directory):
 
             context.pages[0].on("response", response_status)
             context.pages[0].on("requestfailed", failed_navigation)
-        context.pages[0].route(
-            "**/*",
-            lambda r: (
-                r.fallback()
-                if permitted_request(url, r.request.method, r.request.resource_type, r.request.url)
-                else r.abort()
-            ),
-        )
         return context
+
+    visible_page = host.visible_page
+
+    @contextmanager
+    def confined(panel):
+        with visible_page(panel) as page:
+            restrict_page(page, url, proxy)
+            yield page
 
     def deny(panel, detail, pump):
         row["confirmations"] += 1
@@ -313,6 +366,7 @@ def trial(case, model, seed, port, folder, searches, directory):
             patch.object(browser_discovery, "choose_site", select),
             patch.object(host, "profile_path", return_value=Path(folder) / "profile"),
             patch.object(BrowserType, "launch_persistent_context", isolated),
+            patch.object(host, "visible_page", confined),
             patch.object(host.Panel, "ask", deny),
             patch.object(host, "browser_session", record),
         ):

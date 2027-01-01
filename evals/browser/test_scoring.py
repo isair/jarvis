@@ -334,3 +334,54 @@ def test_versioned_scripts_only_load_as_pinned_same_site_assets(method, kind, si
     url = f"https://{site}/common/commonspot/templates/{path}"
     assert permitted_request("https://www.nps.gov/", method, kind, url) == allowed
     assert not permitted_request("https://museum.example/", method, kind, url)
+
+
+def test_directory_trials_pin_both_model_tiers_and_never_query_a_live_index(monkeypatch, tmp_path):
+    from evals.browser import live
+
+    for key, value in (
+        ("MODEL", "unrelated"),
+        ("PROVIDER", "openai_compatible"),
+        ("BASE_URL", "https://other.invalid/v1"),
+    ):
+        monkeypatch.setenv("EVAL_JUDGE_" + key, value)
+
+    def unexpected(*_):
+        pytest.fail("Fixed directory attempted a live search")
+
+    def reply(db, cfg, *args, **kwargs):
+        assert cfg.llm_chat_model == cfg.fast_model == cfg.ollama_chat_model == "gemma4:e4b"
+        assert cfg.llm_provider == "ollama"
+        assert cfg.ollama_base_url == cfg.llm_base_url == "http://127.0.0.1:12345"
+        assert not live.browser_discovery.mwmbl_links("unmatched")
+        return ""
+
+    monkeypatch.setattr(live.browser_discovery, "mwmbl_links", unexpected)
+    monkeypatch.setattr(live.engine, "run_reply_engine", reply)
+    live.trial(live.CASES[0], "gemma4:e4b", 11, 12345, str(tmp_path), {}, True)
+
+
+@pytest.mark.parametrize(
+    "source,origin,authorised",
+    [
+        ("Proxy", "http://127.0.0.1:3456", True),
+        ("Server", "http://127.0.0.1:3456", False),
+        ("Proxy", "http://127.0.0.1:3457", False),
+        ("Server", "https://site.invalid", False),
+    ],
+)
+def test_only_the_session_proxy_receives_credentials(source, origin, authorised):
+    from evals.browser.live import proxy_auth
+
+    proxy = {"server": "http://127.0.0.1:3456", "username": "test", "password": "fixture"}
+    reply = proxy_auth(
+        proxy, {"source": source, "origin": origin, "scheme": "basic", "realm": "Jarvis"}
+    )
+    if authorised:
+        assert reply == {
+            "response": "ProvideCredentials",
+            "username": "test",
+            "password": "fixture",
+        }
+    else:
+        assert reply == {"response": "CancelAuth"}
