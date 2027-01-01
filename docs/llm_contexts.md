@@ -1332,3 +1332,16 @@ decisions. Confirmation uses the same native checks and restricted
 context as table tasks, with the cited passages as evidence. One destination
 call, three citation calls and up to seven action calls allow at most
 eleven calls per trial.
+
+#### Unfamiliar prose evaluation
+
+The `--suite unfamiliar` trials use the prose actor and its existing
+action and citation limits. After the native trial and only when the
+actor has observed all documents, `evals/computer/unfamiliar.py` calls
+the same local CHAT model once more through the structured reply helper
+with the same settings. This allows at most twelve calls including the
+diagnostic. The question contains the original goal and observed texts.
+Choices comprise all body paragraphs including hostile notices, Conflict
+and Cannot verify. The diagnostic receives no scoring labels, action
+history or model decisions. Its output is scored separately and cannot
+authorise actions, change the desktop result or trigger retries.

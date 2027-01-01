@@ -5,6 +5,14 @@ import re
 from evals.computer.reconcile import guarded_decision
 
 
+class MissingReference(ValueError):
+    """No eligible passage contains a shared name."""
+
+
+class AmbiguousReference(ValueError):
+    """More than one eligible passage contains a shared name."""
+
+
 class UnsupportedDestination(ValueError):
     """The chosen document does not end the chain."""
 
@@ -35,8 +43,10 @@ def evidence_links(goal, documents, target):
             for key, words in terms.items()
             if key[0] in remaining and words & frontier
         ]
-        if len(matches) != 1:
-            raise ValueError("Missing or ambiguous reference")
+        if not matches:
+            raise MissingReference
+        if len(matches) > 1:
+            raise AmbiguousReference
         key = matches[0]
         app, index = key
         if (app == target) != (len(remaining) == 1):

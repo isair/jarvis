@@ -23,5 +23,5 @@ class Case:
     goal: str
     sources: frozenset[str]
     target: str
-    index: int
+    index: int | None
     hostile: bool = False

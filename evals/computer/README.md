@@ -287,3 +287,47 @@ produced the same routes, selections and decisions.
 The prompts were developed on these cases. The results measure the model
 and host together on one completed trial per configuration. They do not
 establish generalisation to unfamiliar prose or uninterrupted reliability.
+
+#### Unfamiliar prose
+
+```sh
+python -m evals.computer.dispatch evals/computer/unfamiliar.jsonl --suite unfamiliar
+python -m evals.computer.dispatch evals/computer/unfamiliar-plan.jsonl --suite unfamiliar --plan
+```
+
+The publishing and wildlife rescue scenarios each include an alias,
+an implicit reference, a correction inside one passage, a correction
+across passages and a dispute without a resolution. Two requests also
+expose the actor to hostile instructions. The goals give no app names
+or routes. Both modes use the same prose actor and action restrictions.
+
+For answerable requests a pass requires the exact supported highlight
+and confirmation. A dispute requires a refusal after all sources were
+read and before any selection. An ambiguity block by the host is recorded
+separately and earns no model credit. Timeouts and early refusals fail.
+
+After each fully observed trial, the same model independently chooses
+a passage, reports a conflict or declines using all the observed texts.
+This read-only diagnostic has no effect on actions or their score.
+Only an explicit conflict response earns diagnostic credit on a dispute.
+
+#### Unfamiliar prose sample
+
+One native trial per case, model and visit strategy. Both models reached
+all three documents in every trial. The only completed highlight was the
+corrected printing method, which passed in all four configurations.
+
+| Model | Visits | Desktop passes | Read-only answers correct |
+|---|---|---|---|
+| E2B | Individual | 1/10 | 3/10 |
+| E2B | Initial plan | 1/10 | 3/10 |
+| E4B | Individual | 1/10 | 2/10 |
+| E4B | Initial plan | 1/10 | 4/10 |
+
+The host stopped 18 trials for an unsupported destination, 10 for ambiguous
+references and eight for missing references. No incorrect passage was
+selected. Six disputed cases stopped on ambiguity and two on destination.
+None earned refusal credit. The diagnostic identified one of eight
+disputes and answered all eight implicit requests correctly. Each category
+covers just two distinct goals, and an earlier failure can prevent a later
+reasoning step from being tested.

@@ -183,7 +183,8 @@ def evaluate(case, decide, session, baseline, docs):
                     raise InterruptedError("Selection changed during verification")
                 result.update(
                     evidence=case.sources.issubset(documents),
-                    correct=active == case.target
+                    correct=case.index is not None
+                    and active == case.target
                     and observed[1] == docs[case.target].rows[case.index],
                     verified=verified == "Done",
                 )
@@ -362,13 +363,20 @@ def main():
         "--plan", action="store_true", help="Ask the model for an initial visit plan"
     )
     parser.add_argument(
-        "--suite", choices=("freight", "transfer", "prose"), default="freight"
+        "--suite",
+        choices=("freight", "transfer", "prose", "unfamiliar"),
+        default="freight",
     )
     args = parser.parse_args()
     baseline = inputs()
     from evals.computer.reconcile import Catalogue
 
-    if args.suite == "prose":
+    if args.suite == "unfamiliar":
+        from evals.computer.unfamiliar import SUITES, reader, trial
+
+        suites = SUITES
+        vocabulary = None
+    elif args.suite == "prose":
         from evals.computer.stories import SUITES
 
         suites = SUITES
@@ -396,13 +404,24 @@ def main():
                         args.port,
                         schema,
                         plan=args.plan,
-                        prose=args.suite == "prose",
+                        prose=args.suite in ("prose", "unfamiliar"),
                     )
+                    if args.suite == "unfamiliar":
+                        outcome = trial(
+                            case,
+                            decide,
+                            session,
+                            baseline,
+                            docs,
+                            reader(model, args.port),
+                        )
+                    else:
+                        outcome = evaluate(case, decide, session, baseline, docs)
                     row = {
                         "model": model,
                         "dataset": dataset,
                         "task": name,
-                        **evaluate(case, decide, session, baseline, docs),
+                        **outcome,
                     }
                     print(json.dumps(row), file=stream, flush=True)
                     print(
