@@ -1204,3 +1204,15 @@ The host approves individual actions. Terminal results, denials and errors
 end the tool loop and flow through ordinary spoken or written delivery.
 Intermediate snapshots stay in the session. The completed reply and terminal
 tool result follow the usual conversation retention rules.
+
+## Isolated computer-use evaluation
+
+`python -m evals.computer.run` invokes a test-only CHAT decision in
+`evals/computer/run.py`. Both tiers are fixed to the trial's local Gemma model
+through the browser evaluation's loopback Ollama configuration. A synthetic
+goal, current owned Qt control state, available action descriptions and prior
+choices go to the model as JSON. One schema-constrained choice per call,
+temperature zero, thinking disabled, 64 generated tokens, 20 seconds per
+call and at most eight calls per trial. The host rechecks visible controls
+and stops on sensitive proposals. No desktop capture, conversation memory,
+background routing or production tool registration is involved.
