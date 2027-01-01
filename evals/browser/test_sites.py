@@ -1567,3 +1567,44 @@ def test_live_policy_confines_redirects_and_popup_requests():
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_site_authentication_cannot_receive_session_proxy_credentials():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from playwright.sync_api import Error
+
+    received = []
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append("Authorization" in self.headers)
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Jarvis"')
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with chromium(executable_path=os.getenv("EVAL_CHROMIUM")) as browser:
+                # Loopback is excluded from this fixture proxy. Only the site challenges.
+                page = browser.new_page(
+                    proxy={
+                        "server": "http://127.0.0.1:1",
+                        "username": "fixture",
+                        "password": "dummy",
+                        "bypass": "127.0.0.1",
+                    }
+                )
+                try:
+                    response = page.goto(f"http://127.0.0.1:{server.server_port}/", timeout=5000)
+                except Error as exc:
+                    assert "ERR_INVALID_AUTH_CREDENTIALS" in str(exc)
+                else:
+                    assert response.status == 401
+                assert received and not any(received)
+        finally:
+            server.shutdown()
+            thread.join()
