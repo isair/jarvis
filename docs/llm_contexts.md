@@ -1239,3 +1239,13 @@ a 20-second deadline per call. Both prompts live in `evals/computer/run.py`.
 
 Expected effects stay in the scorer. No production voice or chat route
 invokes this benchmark.
+
+### Cue sheet evaluation
+
+`evals.computer.cues` uses the native action actor with the same loopback
+configuration and limits. Each goal permits up to five decisions. Two
+receive the candidate record names, verified selections and any synthetic
+notice. Two receive selected cue records, available timestamps and observed
+positions. The last receives the paused position and can confirm or decline.
+Each also receives the original request and action history. No executable
+script, media frames or expected positions enter inference.
