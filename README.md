@@ -75,7 +75,7 @@ For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/B
 - **Get things done.** Built-in tools cover web search, weather, time, screenshot OCR, file access, optional search across your text and Markdown folders, nutrition tracking, countdown timers (until Jarvis restarts) and optional location awareness.
 - **Ask about the front window.** “Jarvis, which tab is selected?” [Optional Localdive integration](docs/CONFIGURATION.md#read-only-desktop-awareness) reads visible control labels and states with a local model. It cannot click, type or take screenshots.
 - **Browse with Jarvis.** Ask Jarvis to follow links, search and fill forms in a separate Chromium profile. Take control at any time. See [browser setup](#chromium-browser).
-- **Unlimited MCP tools, focused context.** Connect browser automation, smart-home controls and other integrations. Jarvis selects relevant tools for each request and can discover more mid-conversation, keeping unused tools out of the reply context as your toolset grows.
+- **Unlimited MCP tools, focused context.** Connect smart-home controls and other integrations. Jarvis selects relevant tools for each request and can discover more mid-conversation, keeping unused tools out of the reply context as your toolset grows.
 - **[Local plugins](docs/CONFIGURATION.md#local-plugins).** Install a folder of skills in Settings and review each optional MCP server separately. To remove a server, select **Revoke access**, save and restart Jarvis.
 - **Experimental local skills.** Reuse instructions from local `SKILL.md` packages in voice and text chat. Install one package, choose a bundled skill or add a library folder.
 - **Dictate into other apps.** Hold a hotkey, speak, then release to paste locally transcribed text. See the [platform limitations](#known-limitations) first.
@@ -159,7 +159,9 @@ The guide covers local model servers, speech recognition, Low Power Mode, voices
 
 ### Chromium browser
 
-Enable **Settings → Features → Chromium Browser (experimental)**, save and restart Jarvis.
+Choose **Enable Chromium Browser (experimental)** on the final desktop setup page,
+or enable it later in **Settings → Features**, save and restart Jarvis.
+Browsing is off by default. No MCP server or Node.js installation is needed.
 Use a model on this computer. With **Web Search** enabled, ask in voice or
 chat, for example “Go to Quotes to Scrape and tell me who wrote the first
 quote on the second page.” Jarvis can look up the site and open it in
@@ -219,7 +221,7 @@ Hold to record and release to paste. Double-tap for hands-free recording. Option
 
 ### Bring your own tools
 
-Connect MCP servers for browser automation, Home Assistant, GitHub, databases and more. Credentials and network access depend on the tools you choose. Review a server's permissions before enabling it.
+Connect MCP servers for Home Assistant, GitHub, databases and more. Credentials and network access depend on the tools you choose. Review a server's permissions before enabling it.
 
 [Integration examples and server settings →](docs/CONFIGURATION.md#mcp-integrations)
 

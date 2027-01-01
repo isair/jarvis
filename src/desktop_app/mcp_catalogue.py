@@ -73,16 +73,6 @@ class MCPEntry:
 CATALOGUE: List[MCPEntry] = [
     # -- Wizard-featured (zero-config, genuinely novel capabilities) --
     MCPEntry(
-        name="chrome-devtools",
-        display_name="🌐 Chrome Automation",
-        description="Control Chrome by voice — navigate pages, fill forms, click buttons, "
-                    "inspect network traffic, and read console logs. Uses your existing Chrome installation",
-        command="npx",
-        args=["-y", "chrome-devtools-mcp@latest"],
-        wizard_featured=True,
-        category="automation",
-    ),
-    MCPEntry(
         name="youtube-transcript",
         display_name="📺 YouTube Transcripts",
         description="Extract and summarise transcripts from any YouTube video — "
@@ -104,6 +94,15 @@ CATALOGUE: List[MCPEntry] = [
     ),
 
     # -- Available in settings (may need API keys or extra config) --
+    MCPEntry(
+        name="chrome-devtools",
+        display_name="🛠 Chrome DevTools",
+        description="Debug web pages, inspect network traffic and read console logs. "
+                    "This server controls Chrome independently of Jarvis’s Chromium safeguards.",
+        command="npx",
+        args=["-y", "chrome-devtools-mcp@latest"],
+        category="automation",
+    ),
     MCPEntry(
         name="github",
         display_name="🐙 GitHub",
