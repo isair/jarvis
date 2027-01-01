@@ -1242,10 +1242,24 @@ invokes this benchmark.
 
 ### Cue sheet evaluation
 
-`evals.computer.cues` uses the native action actor with the same loopback
-configuration and limits. Each goal permits up to five decisions. Two
-receive the candidate record names, verified selections and any synthetic
-notice. Two receive selected cue records, available timestamps and observed
-positions. The last receives the paused position and can confirm or decline.
-Each also receives the original request and action history. No executable
-script, media frames or expected positions enter inference.
+`evals.computer.cues` uses the same loopback CHAT settings and call limits
+as the native benchmark. Prompts live in `evals/computer/run.py`.
+
+- Before the first action decision, a structured call sees only the user goal
+  and a schema of named clips, supported moments and clauses from the request.
+  The model selects a moment per clip and the clause specifying order. A sole
+  clip named in that clause is the final destination. Otherwise a second call
+  classifies just that clause by relative time, duration or named destination.
+- Two record decisions see the plan, names, checked intervals and any synthetic
+  notice. Only selections verified against the generated text count. The host
+  binds the fixed plan to these intervals, calculates the requested times and
+  rejects ambiguous comparisons.
+- Two seek decisions receive the plan, derived clip timings, ordered seconds,
+  observed positions and remaining times. Only the next planned time in the
+  available controls can be dispatched. A premature completion fails the trial.
+  A final decision sees the observed paused position and may confirm or decline
+  after both effects match the plan in order.
+
+Each action decision also receives the request, permitted choices and history.
+The independent scoring targets, executable scripts and video frames stay out
+of all calls. The maximum is seven calls per trial.
