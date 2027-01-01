@@ -179,7 +179,10 @@ keys require an unambiguous match across at least two alphanumeric IDs
 containing both letters and digits. Coincidental ID sets can still mislead.
 Missing links, many-to-many joins, ambiguous paths and ties block selection.
 Only a unique result enables selection, subject to model refusal and
-a repeated comparison before confirmation.
+a repeated comparison before confirmation. The model checks the expected
+app, document and row alongside the native selection, with the request,
+interpretation and comparison evidence. The host rechecks the live
+selection after the model responds.
 
 The English fixtures use single-word proper names,
 one comparison and at most one exclusive cutoff (noon or a 24-hour clock
@@ -221,11 +224,10 @@ One trial per goal and model in each listed mode, at temperature zero.
 | Suite and visit strategy | E2B | E4B |
 |---|---|---|
 | Festival and observatory, individual visits | 6/6 | 6/6 |
-| Festival and observatory, initial plan | 6/6 | 5/6 |
-| Freight, individual visits | 4/6 | 6/6 |
+| Festival and observatory, initial plan | 6/6 | 6/6 |
+| Freight, individual visits | 6/6 | 6/6 |
 
-All 36 trials visited the required sources and selected the correct row.
-E4B declined to confirm the equipment selection with an initial plan.
-E2B declined the delayed and over-capacity freight selections. These
-count as failures. Both models passed the curator pair in both modes.
-A single run cannot establish how often a refusal will recur.
+All 36 trials visited the required sources, selected the correct row and
+confirmed it after native readback. Both models passed the curator pair
+in both modes. One run per configuration cannot establish reliability
+across repeated attempts.

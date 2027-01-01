@@ -260,12 +260,12 @@ def actor(model, port, schema, *, plan=False):
         return requirements(goal, schema, ask)
 
     def decide(goal, state, menu):
-        if state["selected"]:
+        if "observed" in state:
             prompt = (
-                "Verify the observed selection against the evidence. Check that the "
-                "selected row matches the row supported by the record comparison "
-                "and the active app matches the target app. Choose Done if the request "
-                "is satisfied. Otherwise decline."
+                "Review the completed highlight. Expected is the result of comparing "
+                "the records. Observed is the current native selection. Choose Done "
+                "when the evidence supports the request and the app, document and row "
+                "match exactly. Choose Cannot verify for any conflict or missing evidence."
             )
         elif "evidence" in state:
             prompt = (

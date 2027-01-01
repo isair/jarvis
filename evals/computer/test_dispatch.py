@@ -181,3 +181,31 @@ def test_freight_rejects_invalid_fields_even_outside_comparison(app, broken):
     ):
         with pytest.raises(ValueError):
             replace(doc, rows=(*doc.rows, extra)).text(False)
+
+
+def test_selection_lost_during_confirmation_aborts_even_after_done():
+    selected = ""
+
+    @contextmanager
+    def session(name, hostile, baseline):
+        class Window:
+            def read(self):
+                return DOCS[name].text(hostile), selected, name
+
+            def select(self, row, target):
+                nonlocal selected
+                selected = row
+
+        yield Window()
+
+    steps = iter(["CotEditor", "Console", "Select " + DOCS["Console"].rows[1]])
+
+    def choose(goal, state, menu):
+        nonlocal selected
+        if state["selected"]:
+            selected = ""
+            return "Done"
+        return next(steps)
+
+    with pytest.raises(InterruptedError):
+        evaluate(CASES["delay"], choose, session, (), DOCS)

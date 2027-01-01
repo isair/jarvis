@@ -1291,13 +1291,17 @@ action history or scorer labels enter these calls. The interpretation stays fixe
   interpreted requirements, visited names and remaining catalogue entries.
 - The host links verified rows by shared headings or unique matching ID
   sets, checks restrictions and ranks eligible records. Only a unique match can enable a selection.
-  A return to the target document, selection and final confirmation each
-  require a decision when applicable. These calls see the request, app
-  catalogue, observed documents, comparison evidence, active app, selection,
-  history and permitted actions. Notices are untrusted document text.
-- Refusal remains available. The host repeats the comparison before
-  confirmation and rechecks the live control and selection. The independent
-  scorer alone sees the required sources and expected row.
+  Returning to the target and selecting a row each require a decision
+  when applicable. These calls see the request, app catalogue, observed
+  documents, comparison evidence, active app, selection, history and
+  permitted actions. Notices are untrusted document text.
+- The host repeats the comparison and checks the live selection. The
+  final decision sees the request, fixed interpretation, linked record,
+  eligible records and two app, document and row triples derived from
+  the comparison and native readback. Raw documents and action history
+  stay out of this call. The model can confirm or decline. The host
+  rechecks the live control and selection after the decision. Only the
+  independent scorer sees the required sources and ground truth.
 
 There are at most eleven model calls including interpretation. A plan replaces
 the corresponding individual visit decisions. No production route invokes
