@@ -1802,6 +1802,7 @@ class JarvisSystemTray:
         self.app.setQuitOnLastWindowClosed(False)
         from desktop_app.browser_controls import start_browser_controls
         self.browser_controls = start_browser_controls()
+        self.feature_dialog = None
 
         # Initialize state
         self.daemon_process: Optional[subprocess.Popen] = None
@@ -2125,6 +2126,8 @@ class JarvisSystemTray:
         # we leave the daemon stopped rather than starting with a
         # potentially incomplete configuration.
         if result == QWizard.DialogCode.Accepted:
+            if self.feature_dialog is not None and self.feature_dialog.isVisible():
+                self.feature_dialog.close()
             self.start_daemon()
 
     def show_settings(self) -> None:
@@ -2135,6 +2138,9 @@ class JarvisSystemTray:
         result = dialog.exec()
 
         if result == QDialog.DialogCode.Accepted:
+            # Settings supersedes pending ticks. Leave unreviewed offers eligible.
+            if self.feature_dialog is not None:
+                self.feature_dialog.hide()
             self._refresh_task_interface()
             self._offer_settings_restart()
 

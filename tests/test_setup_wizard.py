@@ -2344,3 +2344,57 @@ class TestFeatureUpdates:
         assert not retry.features.browser_check.isChecked()
         retry.close()
         dialog.close()
+
+    def test_automation_servers_are_separate_from_builtin_features(self, monkeypatch):
+        from desktop_app.mcp_catalogue import CATALOGUE_BY_NAME
+        from PyQt6.QtWidgets import QLabel
+
+        servers = {name: CATALOGUE_BY_NAME[name].to_config()
+                   for name in ('chrome-devtools', 'macos')}
+        self.path.write_text(json.dumps({'mcps': servers}))
+        monkeypatch.setattr(MCPPage, '_is_node_available', staticmethod(lambda: True))
+        page = MCPPage()
+        assert not set(page._checkboxes).intersection(servers)
+        page._checkboxes[get_wizard_entries()[0].name].click()
+        assert page.validatePage()
+        dialog = self.offer()
+        info = ' '.join(label.text() for label in dialog.findChildren(QLabel))
+        assert 'MCP Servers' in info and 'Chrome DevTools' in info and 'macOS Automation' in info
+        dialog.features.browser_check.click()
+        dialog.save_button.click()
+        assert all(self.read()['mcps'][key] == value for key, value in servers.items())
+
+    def test_completing_wizard_retires_a_visible_update_offer(self, monkeypatch):
+        from desktop_app.app import JarvisSystemTray
+        from PyQt6.QtWidgets import QWizard
+
+        dialog = self.offer()
+        dialog.features.browser_check.click()
+        tray = SimpleNamespace(feature_dialog=dialog, is_listening=False,
+                               _set_face_asleep=lambda: None, start_daemon=lambda: None)
+        monkeypatch.setattr(setup_wizard, 'SetupWizard', lambda: SimpleNamespace(
+            exec=lambda: QWizard.DialogCode.Accepted))
+        JarvisSystemTray.show_setup_wizard(tray)
+        assert not dialog.isVisible()
+        assert self.read() == {'unrelated': 42}
+
+    def test_settings_save_supersedes_stale_offer_without_dismissing_other_features(self, monkeypatch):
+        from desktop_app import settings_window
+        from desktop_app.app import JarvisSystemTray
+        from PyQt6.QtWidgets import QDialog
+
+        dialog = self.offer()
+        tray = SimpleNamespace(feature_dialog=dialog, _refresh_task_interface=lambda: None,
+                               _offer_settings_restart=lambda: None)
+
+        def save_settings():
+            self.path.write_text('{"browser_enabled": true}')
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(settings_window, 'SettingsWindow', lambda: SimpleNamespace(exec=save_settings))
+        JarvisSystemTray.show_settings(tray)
+        assert not dialog.isVisible()
+        later = self.offer()
+        assert later.features.browser_check is None
+        assert later.features.textedit_check is not None
+        later.close()

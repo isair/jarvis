@@ -364,6 +364,8 @@ The desktop wizard offers Chromium and, on macOS, TextEdit navigation. Both are 
 
 If you skipped browsing in a wizard that did not record that choice, you may see the offer once. You can change your choices in **Settings → Features** and restart Jarvis.
 
+Chrome DevTools and macOS Automation are separate third-party tools available in **Settings → MCP Servers**. They have their own permissions. Disabling Chromium or TextEdit navigation leaves those servers unchanged. Neither is needed for the built-in features.
+
 ## TextEdit navigation
 
 On macOS, enable the experimental shortcut under **Settings → Features → TextEdit Find Phrase**. Enter a distinctive phrase in your language, such as `Find in TextEdit`. Save and restart Jarvis. Grant Accessibility permission to the app or terminal running Jarvis. Clear the phrase and restart to turn it off. The JSON setting is `textedit_find_phrase`, empty by default.

@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from desktop_app.mcp_catalogue import CATALOGUE_BY_NAME
 from desktop_app.themes import apply_theme
 from jarvis import config
 from jarvis.debug import debug_log
@@ -69,9 +70,9 @@ class FeatureChoices(QWidget):
             self.browser_check.setChecked(original.get(BROWSER) is True)
             layout.addWidget(self.browser_check)
             explain(
-                "Browse by voice or chat in a separate, persistent profile. Sites receive "
-                "requests and your local model sees page text. Jarvis asks before downloading "
-                "Chromium and before sensitive actions. You can take control at any time."
+                "Use a local model to browse by voice or chat in a separate, persistent profile. "
+                "Sites receive requests and your model sees page text. Web Search enables site discovery. "
+                "You can take over. Jarvis asks before downloading Chromium and before sensitive actions."
             )
         if TEXTEDIT in keys:
             if self.browser_check:
@@ -79,10 +80,10 @@ class FeatureChoices(QWidget):
             self.textedit_check = QCheckBox("Find text in TextEdit (experimental)")
             layout.addWidget(self.textedit_check)
             explain(
-                "Choose a command phrase, then say or type it followed by the words to find. "
-                "Jarvis reads one focused .txt document locally and selects a unique match "
-                "without sending the document to a model. Requires macOS System Settings → "
-                "Privacy & Security → Accessibility permission for Jarvis."
+                "Choose a distinctive phrase and follow it with the words to select. "
+                "Keep one saved .txt file in front. For chat, switch to TextEdit within three seconds. "
+                "Jarvis finds a unique match locally without sending the document to a model. "
+                "Allow Jarvis in System Settings → Privacy & Security → Accessibility."
             )
             self.phrase = QLineEdit()
             self.phrase.setAccessibleName("TextEdit command phrase")
@@ -94,6 +95,19 @@ class FeatureChoices(QWidget):
             self.phrase.setVisible(self.textedit_check.isChecked())
             self.textedit_check.toggled.connect(self.phrase.setVisible)
             layout.addWidget(self.phrase)
+        servers = original.get("mcps")
+        if isinstance(servers, dict):
+            names = [
+                CATALOGUE_BY_NAME[name].display_name
+                for name in ("chrome-devtools", "macos")
+                if name in servers
+            ]
+            if names:
+                layout.addSpacing(8)
+                explain(
+                    "Separate tools in Settings → MCP Servers include " + ", ".join(names)
+                    + ". These choices do not change their permissions."
+                )
         layout.addStretch()
 
     def save(self):
@@ -180,7 +194,7 @@ class FeatureDialog(QDialog):
         self.save_button.clicked.connect(self.accept)
         buttons.addWidget(self.save_button)
         layout.addLayout(buttons)
-        self.resize(550, 180 + 115 * len(features.keys))
+        self.resize(550, 205 + 130 * len(features.keys))
 
     def refresh_save(self):
         options = (self.features.browser_check, self.features.textedit_check)

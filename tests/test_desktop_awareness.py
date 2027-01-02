@@ -432,3 +432,13 @@ def test_desktop_turn_does_not_shift_chat_rewind(settings, io, monkeypatch, qapp
         assert [m['content'] for m in history.get_recent_messages()] == ['first']
     finally:
         window.close()
+
+
+def test_attached_website_never_inspects_the_front_window(settings, io):
+    from jarvis.reply.desktop_awareness import try_desktop_reply
+    from jarvis.tools.builtin.browser import browser_session
+
+    with browser_session(object(), approve=lambda *_: False):
+        assert try_desktop_reply(settings, 'Which tab is selected?', 'voice') is None
+    assert not io[0] and not io[1]
+    assert try_desktop_reply(settings, 'Which tab is selected?', 'voice') is not None

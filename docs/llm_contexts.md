@@ -107,6 +107,7 @@ model contexts. The result uses the desktop display-only path.
 and listener dispatch. With an absolute `localdive_path` and a loopback
 model endpoint, [desktop routing](../src/jarvis/reply/desktop_awareness.py)
 sends the current redacted request alone to FAST, before ordinary routing.
+An attached browser session bypasses Localdive classification and control reads.
 Empty requests and requests over 1,000 characters bypass the feature.
 This classification uses a JSON schema, temperature zero, thinking off,
 24 output tokens and the lower of eight seconds and the tool timeout.

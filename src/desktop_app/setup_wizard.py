@@ -3735,13 +3735,13 @@ class MCPPage(ScrollableWizardPage):
         layout.setContentsMargins(28, 20, 28, 20)
 
         # Header
-        title = QLabel("Give Jarvis more abilities")
+        title = QLabel("Optional MCP servers")
         title.setObjectName("title")
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "MCP (Model Context Protocol) servers give Jarvis extra abilities. "
-            "The optional Chromium browser is on the final page and works without Node.js."
+            "These third-party tools run with your permissions. "
+            "The built-in features on the final page work without MCP or Node.js."
         )
         subtitle.setObjectName("subtitle")
         subtitle.setWordWrap(True)
