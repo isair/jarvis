@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sys
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -366,6 +367,12 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("document_search_enabled", "Local Document Search",
       "Search the text and Markdown folders you choose",
       "features", "bool")
+    if sys.platform == "darwin":
+        f("textedit_find_phrase", "TextEdit Find Phrase (Experimental)",
+          "Leave blank to disable. Set a phrase such as Find in TextEdit, then say or type it "
+          "followed by the words to select in a saved .txt document. Switch to TextEdit "
+          "within three seconds of sending a chat message. Requires Accessibility permission.",
+          "features", "str")
     f("localdive_path", "Localdive Executable",
       "Leave blank to disable desktop awareness. Enter the full path to a trusted Localdive "
       "executable to read visible control labels and states with a local model. "

@@ -92,6 +92,15 @@ control is evaluation-only; raw-context data flow matches the reply path.
 
 ---
 
+## TextEdit navigation
+
+A configured `textedit_find_phrase` reserves matching foreground voice and
+chat requests before browser discovery and front-window classification.
+[Document navigation](../src/jarvis/reply/document_navigation.py) matches
+the literal request locally. A miss, interruption or native error cannot
+delegate the search to a tool or model. The document stays outside all
+model contexts. The result uses the desktop display-only path.
+
 ## Front-window questions
 
 [Foreground admission](../src/jarvis/reply/engine.py) comes only from chat

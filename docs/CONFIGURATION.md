@@ -358,6 +358,19 @@ To import a changed manifest, uninstall and reinstall. Uninstall removes
 the plugin's skill registrations and unchanged approved servers. Servers
 you edited separately stay configured. The original files stay on disk.
 
+## TextEdit navigation
+
+On macOS, enable the experimental shortcut under **Settings → Features → TextEdit Find Phrase**. Enter a distinctive phrase in your language, such as `Find in TextEdit`. Save and restart Jarvis. Grant Accessibility permission to the app or terminal running Jarvis. Clear the phrase and restart to turn it off. The JSON setting is `textedit_find_phrase`, empty by default.
+
+Open one saved `.txt` file in TextEdit and leave the insertion point in the document with no text selected.
+
+- **Voice**. Say “Jarvis, find in TextEdit Oslo harbour” with TextEdit in front.
+- **Chat**. Send `Find in TextEdit "Oslo harbour"` and switch to TextEdit within three seconds.
+
+The shortcut selects one case-insensitive literal match and checks it is visible. Use a longer passage for repeated words. The limit is 256 characters on one line in a document of at most 250,000 UTF-16 units. A change of focus, input or document during the check can interrupt the operation. A selection already dispatched can still finish. Typing replaces selected text, so clear the selection before resuming work.
+
+Jarvis reads the focused document through macOS Accessibility and searches in memory. It never opens a file, edits the text or sends the document to a model. The shortcut runs before browser and model routing, independently of Localdive. The request itself can appear in chat and activity logs. Avoid including secrets.
+
 ## Read-only desktop awareness
 
 Jarvis can describe visible buttons, tabs, switches and similar controls in the front window. Desktop awareness is off until you set a trusted executable path.

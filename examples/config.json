@@ -115,6 +115,7 @@
   "document_search_enabled": false,
   "document_search_paths": [],
   "localdive_path": "",
+  "textedit_find_phrase": "",
   "skills_enabled": false,
   "skills_paths": [],
   "installed_skills": {},
