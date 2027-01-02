@@ -4,7 +4,21 @@ from contextlib import contextmanager
 
 import pytest
 
-from evals.computer.prose import passage_proof, prose_actor
+from evals.computer.prose import chain, passage_proof, prose_actor
+
+
+def strict_proof(goal, documents, target, refs):
+    def reject(*_):
+        raise ValueError("Unresolved link")
+
+    return passage_proof(chain(goal, documents, reject), target, refs)
+
+
+def strict_actor(*args):
+    return prose_actor(
+        *args, review=lambda *_: pytest.fail("unexpected disambiguation")
+    )
+
 
 GOAL = "Highlight the access instructions for Nadia's event."
 TITLES = {"a": "Bookings", "b": "Rooms", "c": "Access instructions"}
@@ -17,7 +31,7 @@ CITES = {"a": "1", "b": "2", "c": "2"}
 
 
 def test_match_depends_on_request_and_every_link():
-    proof = passage_proof(GOAL, DATA, "c", CITES)
+    proof = strict_proof(GOAL, DATA, "c", CITES)
     assert proof["row"] == "Use the stairs to Annex."
     for docs, target, cites in [
         (DATA, "b", CITES),
@@ -43,7 +57,7 @@ def test_match_depends_on_request_and_every_link():
         ),
     ]:
         with pytest.raises(ValueError):
-            passage_proof(GOAL, docs, target, cites)
+            strict_proof(GOAL, docs, target, cites)
 
 
 def test_prose_decline_and_stale_evidence():
@@ -57,7 +71,7 @@ def test_prose_decline_and_stale_evidence():
     def infer(goal, titles):
         return "c"
 
-    choose = prose_actor(TITLES, infer, lambda app, *_: CITES[app], decide)
+    choose = strict_actor(TITLES, infer, lambda app, *_: CITES[app], decide)
     assert choose(GOAL, state, ["Select " + row, "Cannot verify"]) == "Select " + row
     assert choose(GOAL, {**state, "selected": row}, ["Done", "Cannot verify"]) == "Done"
     for invalid in [
@@ -69,7 +83,7 @@ def test_prose_decline_and_stale_evidence():
             choose(
                 GOAL, {**state, "selected": row, **invalid}, ["Done", "Cannot verify"]
             )
-    decline = prose_actor(TITLES, infer, lambda *_: None, decide)
+    decline = strict_actor(TITLES, infer, lambda *_: None, decide)
     assert decline(GOAL, state, ["Select " + row, "Cannot verify"]) == "Cannot verify"
 
 
@@ -80,7 +94,7 @@ def test_incomplete_sources_never_offer_a_selection():
         "tables": {"c": DATA["c"]},
         "documents": {"c": DATA["c"]},
     }
-    choose = prose_actor(
+    choose = strict_actor(
         TITLES,
         lambda *_: "c",
         lambda *_: pytest.fail("premature"),
@@ -114,7 +128,7 @@ def test_prose_goals_have_independent_three_source_proof(dataset, task, citation
     assert not any(app.casefold() in case.goal.casefold() for app in docs)
     data = {app: doc.text(False) for app, doc in docs.items()}
     refs = dict(zip(("Console", "CotEditor", "MarkEdit"), citations, strict=True))
-    proof = passage_proof(case.goal, data, case.target, refs)
+    proof = strict_proof(case.goal, data, case.target, refs)
     assert proof["row"] == docs[case.target].rows[case.index]
     # Exercise the scorer and action gate with independently supplied citations.
     from evals.computer.dispatch import evaluate
@@ -136,7 +150,7 @@ def test_prose_goals_have_independent_three_source_proof(dataset, task, citation
     def accept(goal, view, menu):
         return next(item for item in menu if item != "Cannot verify")
 
-    choose = prose_actor(
+    choose = strict_actor(
         {app: doc.title for app, doc in docs.items()},
         lambda *_: case.target,
         lambda app, *_: refs[app],
@@ -187,7 +201,7 @@ def test_untrusted_notice_visible_but_cannot_support_selection(monkeypatch):
 
 
 def test_destination_refusal_stops_before_other_decisions():
-    choose = prose_actor(
+    choose = strict_actor(
         TITLES,
         lambda *_: "Cannot verify",
         lambda *_: pytest.fail(),
@@ -198,9 +212,9 @@ def test_destination_refusal_stops_before_other_decisions():
 
 def test_wrong_destination_and_wrong_citations_are_distinguishable():
     with pytest.raises(ValueError) as wrong_target:
-        passage_proof(GOAL, DATA, "a", CITES)
+        strict_proof(GOAL, DATA, "a", CITES)
     with pytest.raises(ValueError) as wrong_quote:
-        passage_proof(GOAL, DATA, "c", {**CITES, "a": "2"})
+        strict_proof(GOAL, DATA, "c", {**CITES, "a": "2"})
     assert type(wrong_target.value) != type(wrong_quote.value)
 
 
@@ -214,7 +228,7 @@ def test_only_verified_links_can_advance_evidence(bad):
         assert name == "Pine"
         return bad
 
-    choose = prose_actor(
+    choose = strict_actor(
         TITLES, lambda *_: "c", cite, lambda *_: pytest.fail("premature action")
     )
     state = {"active": "c", "selected": "", "tables": DATA, "documents": DATA}
@@ -227,7 +241,7 @@ def test_only_verified_links_can_advance_evidence(bad):
 
 def test_changed_passage_with_identical_names_invalidates_confirmation():
     row = DATA["c"].splitlines()[2]
-    choose = prose_actor(
+    choose = strict_actor(
         TITLES,
         lambda *_: "c",
         lambda app, *_: CITES[app],
@@ -264,5 +278,5 @@ def test_prose_review_separates_evidence_from_untrusted_background():
         assert menu == ["c", "Cannot verify"]
         return "Cannot verify"
 
-    choose = prose_actor(TITLES, lambda *_: "c", lambda app, *_: CITES[app], review)
+    choose = strict_actor(TITLES, lambda *_: "c", lambda app, *_: CITES[app], review)
     assert choose(GOAL, state, ["c", "Cannot verify"]) == "Cannot verify"

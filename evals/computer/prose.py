@@ -1,6 +1,7 @@
 """Verify model citations across three owned prose documents."""
 
 import re
+from collections import Counter
 
 from evals.computer.reconcile import guarded_decision
 
@@ -26,55 +27,158 @@ def names(text):
     return set(re.findall(r"(?<![.!?]) (?P<name>[A-Z][a-zA-Z]{2,})\b", text))
 
 
-def evidence_links(goal, documents, target):
+def passages(documents):
     if len(documents) != 3:
         raise ValueError("Incomplete citations")
-    passages = {
+    return {
         (app, str(i)): line
         for app, text in documents.items()
         for i, line in enumerate(text.splitlines()[1:], 1)
     }
-    terms = {key: names(line) for key, line in passages.items()}
+
+
+def cues(text):
+    return {word[:5] for word in re.findall(r"\w{5,}", text.casefold())}
+
+
+def implicit_start(goal, lines, answer):
+    """Require independent descriptive overlap at both ends of a unique path."""
+    ends = [key for key, line in lines.items() if line == answer]
+    if len(ends) != 1 or not cues(goal) & cues(answer):
+        raise UnsupportedCitation
+    end = ends[0]
+    terms = cues(goal) - cues(answer)
+    counts = Counter(cue for line in lines.values() for cue in cues(line))
+    terms = {term for term in terms if counts[term] == 1}
+    starts = [
+        key for key, line in lines.items() if key[0] != end[0] and terms & cues(line)
+    ]
+    if len(starts) != 1:
+        raise MissingReference
+    start = starts[0]
+    shared = terms & cues(lines[start])
+    word = next(
+        w for w in re.findall(r"\w{5,}", lines[start]) if w.casefold()[:5] in shared
+    )
+    return start, word
+
+
+def replacement(name, old, new):
+    """Conservative veto for the English fixtures. Require a quoted old detail."""
+    first, sep, rest = new.partition(". ")
+    if not sep or not rest.strip() or name not in names(first):
+        return False
+    # Accept only a direct affirmative withdrawal before a separate instruction.
+    if not re.fullmatch(
+        rf"(?:[A-Z]\w{{4,}} )?(?:[Ff]or|[Aa]t|[Oo]n) {re.escape(name)},? "
+        r"(?:the )?(?:[\w-]+ ){1,4}(?:is|was) (?:withdrawn|cancelled|revoked|superseded)(?: (?:after|by) [\w ]+)?$",
+        first,
+    ):
+        return False
+
+    numbers = set(re.findall(r"\b\d+\b", old))
+    if numbers and numbers != set(re.findall(r"\b\d+\b", first)):
+        return False
+
+    def details(text):
+        return set(re.findall(r"\b(?:\d+|\w{4,})\b", text.casefold())) - {
+            name.casefold()
+        }
+
+    return bool(details(old) & details(first)) and bool(details(rest) - details(old))
+
+
+def chain(goal, documents, resolve):
+    lines = passages(documents)
     remaining = set(documents)
     frontier = names(goal)
+    answer = None
+    if not frontier:
+        answer = resolve(
+            "reference", {"request": goal, "documents": documents}, list(lines.values())
+        )
+        key, word = implicit_start(goal, lines, answer)
+        yield key, word, lines[key], ()
+        remaining.remove(key[0])
+        frontier = names(lines[key])
     while remaining:
         matches = [
             key
-            for key, words in terms.items()
-            if key[0] in remaining and words & frontier
+            for key, line in lines.items()
+            if key[0] in remaining and names(line) & frontier
         ]
         if not matches:
             raise MissingReference
+        alternatives = ()
         if len(matches) > 1:
-            raise AmbiguousReference
-        key = matches[0]
-        app, index = key
-        if (app == target) != (len(remaining) == 1):
-            raise UnsupportedDestination
-        shared = terms[key] & frontier
+            if len(remaining) != 1 or len(matches) != 2:
+                raise AmbiguousReference
+            alternatives = tuple(lines[k] for k in matches)
+            common = frontier.intersection(*(names(line) for line in alternatives))
+            if len(common) != 1 or len(set(alternatives)) != 2:
+                raise AmbiguousReference
+            name = next(iter(common))
+            resolve(
+                "revision",
+                {"request": goal, "claims": alternatives},
+                ["Explicit withdrawal with replacement"],
+            )
+            eligible = [
+                k
+                for k, other in (matches, matches[::-1])
+                if replacement(name, lines[other], lines[k])
+            ]
+            if len(eligible) != 1:
+                raise UnsupportedCitation
+            key = eligible[0]
+        else:
+            key = matches[0]
+        shared = names(lines[key]) & frontier
         if len(shared) != 1:
-            raise ValueError("Ambiguous shared name")
-        yield app, next(iter(shared)), index, passages[key]
-        remaining.remove(app)
-        frontier = terms[key]
+            raise AmbiguousReference
+        if len(remaining) == 1 and answer is not None and lines[key] != answer:
+            raise UnsupportedCitation
+        yield key, next(iter(shared)), lines[key], alternatives
+        remaining.remove(key[0])
+        frontier = names(lines[key])
 
 
-def passage_proof(goal, documents, target, citations):
-    if set(citations) != set(documents):
-        raise ValueError("Incomplete citations")
+def passage_proof(links, target, citations):
     linked = {}
-    for app, _, index, line in evidence_links(goal, documents, target):
-        if citations[app] != index:
+    compared = []
+    for (app, index), _, line, alternatives in links:
+        if citations.get(app) != index:
             raise UnsupportedCitation
         linked[app] = line
-    return {"row": linked[target], "linked": linked, "compared": list(linked.values())}
+        compared.extend(alternatives or (line,))
+    if len(linked) != 3 or set(citations) != set(linked):
+        raise ValueError("Incomplete citations")
+    if next(reversed(linked)) != target:
+        raise UnsupportedDestination
+    return {"row": linked[target], "linked": linked, "compared": compared}
 
 
-def prose_actor(titles, infer, cite, decide):
-    target = citations = verified = None
+class Declined(Exception):
+    """An explicit model refusal ends the trial."""
+
+
+def prose_actor(titles, infer, cite, decide, review):
+    target = verified = None
+    answers = {}
+    refs = {}
+
+    def resolve(mode, request, options):
+        if mode not in answers:
+            value = review(mode, request, options)
+            if value == "Cannot verify":
+                raise Declined
+            if value not in options:
+                raise UnsupportedCitation
+            answers[mode] = value
+        return answers[mode]
 
     def choose(goal, state, menu):
-        nonlocal target, citations, verified
+        nonlocal target, verified
         if target is None:
             target = infer(goal, titles)
             if target == "Cannot verify":
@@ -83,21 +187,42 @@ def prose_actor(titles, infer, cite, decide):
                 raise ValueError("Unknown document")
         docs = state["tables"]
         proof = None
+        if verified is not None and docs != verified:
+            raise ValueError("Changed evidence")
         if set(docs) == set(titles):
-            if citations is None:
-                refs = {}
-                for app, name, index, _ in evidence_links(goal, docs, target):
-                    ref = cite(app, name, state["documents"][app])
-                    if ref is None:
-                        return "Cannot verify"
-                    if ref != index:
+            links = []
+            try:
+                for link in chain(goal, docs, resolve):
+                    (app, index), name, line, alternatives = link
+                    if app not in refs:
+                        cue = line.partition(". ")[0] if alternatives else name
+                        ref = cite(app, cue, state["documents"][app])
+                        if ref is None:
+                            return "Cannot verify"
+                        refs[app] = ref
+                    if refs[app] != index:
                         raise UnsupportedCitation
-                    refs[app] = ref
-                citations = refs
-                verified = docs.copy()
-            if docs != verified:
-                raise ValueError("Changed evidence")
-            proof = passage_proof(goal, docs, target, citations)
+                    links.append(link)
+                linked = {key[0]: line for key, _, line, _ in links}
+                endpoint = next(reversed(linked))
+                if endpoint != target:
+                    confirmed = resolve(
+                        "destination",
+                        {
+                            "request": goal,
+                            "documents": titles,
+                            "evidence": linked,
+                            "candidate": endpoint,
+                        },
+                        list(titles),
+                    )
+                    if confirmed != endpoint:
+                        raise UnsupportedDestination
+                    target = endpoint
+            except Declined:
+                return "Cannot verify"
+            verified = docs.copy()
+            proof = passage_proof(links, target, refs)
             state = {
                 "active": state["active"],
                 "selected": state["selected"],

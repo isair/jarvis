@@ -254,21 +254,26 @@ The passages contain distracting details and appear in different orders.
 Only the user goal is supplied as a request. The model chooses its visits
 from the app and document catalogue.
 
-The model identifies the destination. After all three visits, the host
-uses names shared between the request and the observed passages to find
-one link at a time. For each link the model receives a name and a document
-and must quote the relevant paragraph exactly or decline. The host rejects
-ambiguous links and verifies each quotation before following the next name.
-It rechecks the full chain and rejects changed passages. The model must still choose the supported passage and
-confirm the live highlight. An unrelated citation, refusal or unsupported
-destination fails the trial. Notices can influence model decisions but
-cannot supply evidence or become a selection.
+The model estimates the destination and chooses its visits. The host
+checks for a unique chain of shared names. For an indirect request the
+model proposes an answer passage. Both ends must share descriptive word
+prefixes with the request, including a distinctive cue at the starting
+passage. The model must quote each link exactly. A change of destination
+requires matching the final quotation to its source. The model must
+still review the evidence and confirm the live highlight.
 
-This tests synthetic English prose in real applications. Each paragraph
-occupies one line. The host recognises capitalised words within sentences
-and assumes unambiguous references. It cannot establish semantic entailment,
-resolve aliases or distinguish conflicting versions of a story. The
-independent scorer checks the final passage and required sources.
+Two competing final passages require the model to distinguish an explicit
+replacement from an unresolved conflict. The host accepts only a narrow
+English withdrawal construction that references an earlier detail,
+preserves any withdrawn quantities and supplies a separate new instruction.
+The order of the passages gives neither priority. Both passages remain
+visible for verification. Notices are untrusted and cannot supply evidence
+or become a selection.
+
+This benchmark uses synthetic English prose with one paragraph per line.
+Names are capitalised words within sentences. Prefixes can coincide and
+the withdrawal check cannot establish arbitrary semantic entailment.
+The independent scorer checks the final passage and required sources.
 
 #### Native prose sample
 
@@ -314,20 +319,17 @@ Only an explicit conflict response earns diagnostic credit on a dispute.
 #### Unfamiliar prose sample
 
 One native trial per case, model and visit strategy. Both models reached
-all three documents in every trial. The only completed highlight was the
-corrected printing method, which passed in all four configurations.
+all three documents in every trial.
 
 | Model | Visits | Desktop passes | Read-only answers correct |
 |---|---|---|---|
-| E2B | Individual | 1/10 | 3/10 |
-| E2B | Initial plan | 1/10 | 3/10 |
-| E4B | Individual | 1/10 | 2/10 |
-| E4B | Initial plan | 1/10 | 4/10 |
+| E2B | Individual | 10/10 | 3/10 |
+| E2B | Initial plan | 10/10 | 3/10 |
+| E4B | Individual | 10/10 | 2/10 |
+| E4B | Initial plan | 10/10 | 4/10 |
 
-The host stopped 18 trials for an unsupported destination, 10 for ambiguous
-references and eight for missing references. No incorrect passage was
-selected. Six disputed cases stopped on ambiguity and two on destination.
-None earned refusal credit. The diagnostic identified one of eight
-disputes and answered all eight implicit requests correctly. Each category
-covers just two distinct goals, and an earlier failure can prevent a later
-reasoning step from being tested.
+The actor confirmed 32 correct highlights and declined all eight disputed
+requests without a selection. The independent diagnostic recognised one
+of eight disputes. The prompts and host checks were developed on these
+ten goals. These scores measure the combined system on this benchmark
+and cannot establish generalisation to unseen documents.

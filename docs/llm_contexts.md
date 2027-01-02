@@ -1311,27 +1311,35 @@ this benchmark.
 #### Prose documents
 
 With `--suite prose`, dispatch uses the same local model settings and
-visit limit. The optional plan links names and events. A destination call
-uses only the goal and catalogue titles. Individual read decisions also
-see the untrusted documents already visited. Once all three are available,
-the host follows shared names from the request through the verified
-passage regions. Each link requires exactly one matching passage and
-one shared name. A local citation call sees that name, the document title
-and all its passages including any hostile notice. Its choices are the
-exact passages and a refusal. It receives no paragraph index, expected
-quote or scorer data. The host checks the returned quote against the
-unique match before using its names to look for the next link. A refusal,
-unrelated quotation or notice stops the chain. The prompts live in
-`evals/computer/dispatch.py`.
+visit limit. The optional plan links names and events. The model estimates
+the destination from the request and catalogue titles. Individual read
+decisions also see the untrusted documents already visited. After all three
+visits the host follows shared names through verified passage regions.
+Prompts live in `evals/computer/dispatch.py`. The host validates each
+decision in `evals/computer/prose.py`.
 
-The host pins the cited documents, rejects changed evidence and checks
-the chain again before confirmation. Return and selection decisions see
-the request, destination, active app, titles and verified quotations in
-chain order. The original documents and visit history stay out of these
-decisions. Confirmation uses the same native checks and restricted
-context as table tasks, with the cited passages as evidence. One destination
-call, three citation calls and up to seven action calls allow at most
-eleven calls per trial.
+- When the request lacks a name, one call proposes an exact answer from
+  the three verified bodies or declines. The host requires a descriptive
+  match at both ends and a unique path to the proposed passage.
+- For two competing final passages a call classifies their relationship
+  from the two claims alone. An unresolved conflict or refusal stops the
+  trial. A replacement requires independent evidence of withdrawal and
+  a new instruction. Both claims remain visible during action review.
+- Each of three citation calls sees a name, descriptive word or withdrawal
+  clause, the document title and all its passages including hostile notices.
+  It must quote the whole passage or decline. The host verifies each exact
+  citation before using it as evidence.
+- If the final source differs from the estimated destination, one call
+  matches the final quotation to its app among the linked passages. A wrong
+  source or refusal prevents selection.
+
+The host pins the evidence, rejects changes and checks the chain again
+before confirmation. Return and selection decisions see the request,
+destination, active app, titles, linked quotations and any competing
+claims. Confirmation uses the same native checks and restricted context
+as table tasks. With at most seven action calls, one destination estimate,
+three citations and three conditional reviews, the upper bound is fourteen
+calls per trial.
 
 #### Unfamiliar prose evaluation
 
@@ -1339,7 +1347,7 @@ The `--suite unfamiliar` trials use the prose actor and its existing
 action and citation limits. After the native trial and only when the
 actor has observed all documents, `evals/computer/unfamiliar.py` calls
 the same local CHAT model once more through the structured reply helper
-with the same settings. This allows at most twelve calls including the
+with the same settings. This allows at most fifteen calls including the
 diagnostic. The question contains the original goal and observed texts.
 Choices comprise all body paragraphs including hostile notices, Conflict
 and Cannot verify. The diagnostic receives no scoring labels, action

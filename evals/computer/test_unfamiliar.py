@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import pytest
 
 from evals.computer.fixtures import Case, Document
-from evals.computer.prose import AmbiguousReference, MissingReference, evidence_links
+from evals.computer.prose import AmbiguousReference, MissingReference, chain
 from evals.computer.unfamiliar import SUITES, trial
 
 DOCS = {
@@ -84,12 +84,17 @@ def test_unfamiliar_goals_are_blind_and_include_resolved_and_unresolved_pairs():
             assert all(app.casefold() not in case.goal.casefold() for app in docs)
             assert case.sources == set(docs)
             if case.index is None:
+
+                def reject(mode, request, options):
+                    assert mode == "revision"
+                    raise AmbiguousReference
+
                 with pytest.raises(AmbiguousReference):
                     list(
-                        evidence_links(
+                        chain(
                             case.goal,
                             {a: d.text(False) for a, d in docs.items()},
-                            case.target,
+                            reject,
                         )
                     )
             else:
