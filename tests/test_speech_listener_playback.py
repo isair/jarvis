@@ -84,7 +84,10 @@ def test_stale_playback_finish_cannot_end_a_newer_echo_window(playback):
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed', 'error'])
 def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outcome):
-    import time
+    import threading
+    from types import SimpleNamespace
+    from jarvis.listening import state_manager
+
     listener, engine = playback
     from jarvis.reply import engine as reply
     def respond(*args, **kwargs):
@@ -92,7 +95,16 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
             raise RuntimeError('Owned reply failure')
         return 'first'
     monkeypatch.setattr(reply, 'run_reply_engine', respond)
-    listener.state_manager.echo_tolerance = 0
+    # Observe completion and delayed activation separately, without racing the timer.
+    timers = []
+
+    def manual_timer(delay, callback):
+        timers.append(callback)
+        return SimpleNamespace(start=lambda: None, cancel=lambda: None)
+
+    monkeypatch.setattr(state_manager, "threading", SimpleNamespace(
+        Timer=manual_timer, RLock=threading.RLock,
+    ))
     requests = []
     speak = engine.speak
     def submit(*args, **kwargs):
@@ -107,12 +119,13 @@ def test_only_successful_voice_reply_opens_follow_up(playback, monkeypatch, outc
     if outcome == 'cancelled':
         requests[0].cancel()
     engine._run()
-    deadline = time.monotonic() + .5
-    if outcome == 'completed':
-        while not listener.state_manager.is_hot_window_active() and time.monotonic() < deadline:
-            time.sleep(.001)
-    assert listener.state_manager.is_hot_window_active() is (outcome == 'completed')
     assert activity.get_jarvis_state().state is activity.JarvisState.IDLE
+    if outcome == "completed":
+        timers[0]()
+        assert activity.get_jarvis_state().state is activity.JarvisState.LISTENING
+    else:
+        assert not timers
+    assert listener.state_manager.is_hot_window_active() is (outcome == 'completed')
 
 
 def test_rejected_acknowledgement_releases_presence_without_a_thinking_tune(playback):
@@ -228,3 +241,22 @@ def test_delayed_preparation_stop_remains_bound_to_its_captured_request(playback
         release_second.set()
         worker.join(3)
         assert not worker.is_alive()
+
+
+@pytest.mark.parametrize("outcome", ["completed", "interrupted", "failed"])
+def test_timer_vocabulary_requires_completed_playback(playback, monkeypatch, outcome):
+    from jarvis.listening import tinyasr
+    from jarvis.listening.listener import _TranscriptionJob
+
+    listener, engine = playback
+    monkeypatch.setattr(engine, "is_speaking", lambda: False)
+    monkeypatch.setattr(listener.state_manager, "was_speech_during_hot_window", lambda *args: True)
+    monkeypatch.setattr(tinyasr, "active_labels", lambda: ("Tea",))
+    request = speech.SpeechRequest("Tea is ready")
+    listener.on_playback_started(request, 1.0)
+    listener.on_playback_finished(request, outcome)
+    echo = listener.echo_detector
+    start = echo._last_tts_finish_time + 1
+    job = _TranscriptionJob([], start, start + 2, 0.3, listener._capture_generation, False,
+                            echo._tts_start_time)
+    assert listener._timer_vocabulary(job) == (("Tea",) if outcome == "completed" else ())

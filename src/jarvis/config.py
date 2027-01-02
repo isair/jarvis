@@ -176,7 +176,7 @@ class Settings:
 
     # Whisper Speech Recognition
     whisper_model: str
-    whisper_backend: str  # "auto", "mlx", or "faster-whisper"
+    whisper_backend: str
     whisper_device: str  # "cuda", "auto", or "cpu" (only for faster-whisper)
     whisper_compute_type: str
     whisper_min_confidence: float
@@ -594,7 +594,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Whisper Speech Recognition
         "whisper_model": "medium",
-        "whisper_backend": "auto",  # "auto" (MLX on Apple Silicon, else faster-whisper), "mlx", or "faster-whisper"
+        "whisper_backend": "auto",  # Auto selects a Whisper runtime. TinyASR requires explicit opt-in.
         "whisper_device": "auto",  # "cuda" (recommended if available), "auto", or "cpu" (only for faster-whisper)
         "whisper_compute_type": "int8",
         "whisper_min_confidence": 0.3,  # Filter low-confidence segments (hallucinations)
@@ -819,7 +819,7 @@ def load_settings() -> Settings:
     wake_fuzzy_ratio = float(merged.get("wake_fuzzy_ratio", 0.78))
     whisper_model = _expand_model_reference(merged.get("whisper_model")) or "medium"
     whisper_backend = os.environ.get("JARVIS_WHISPER_BACKEND", "").lower() or str(merged.get("whisper_backend", "auto")).lower()
-    if whisper_backend not in ("auto", "mlx", "faster-whisper"):
+    if whisper_backend not in ("auto", "mlx", "faster-whisper", "tinyasr"):
         whisper_backend = "auto"
     whisper_device = str(merged.get("whisper_device", "auto")).lower()
     if whisper_device not in ("cuda", "auto", "cpu"):
