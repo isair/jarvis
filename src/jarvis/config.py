@@ -276,6 +276,7 @@ class Settings:
 
     # An absolute Localdive executable path enables explicit desktop questions.
     localdive_path: str
+    textedit_find_phrase: str
 
     # Optional background child runs
     background_tasks_enabled: bool
@@ -690,6 +691,7 @@ def get_default_config() -> Dict[str, Any]:
         "document_search_enabled": False,
         "document_search_paths": [],
         "localdive_path": "",
+        "textedit_find_phrase": "",
         "skills_enabled": False,
         "skills_paths": [],
         "installed_skills": {},
@@ -1045,6 +1047,7 @@ def load_settings() -> Settings:
         brave_search_api_key=brave_search_api_key,
         wikipedia_fallback_enabled=wikipedia_fallback_enabled,
         background_tasks_enabled=background_tasks_enabled,
+        textedit_find_phrase=merged["textedit_find_phrase"].strip() if isinstance(merged["textedit_find_phrase"], str) else "",
         localdive_path=merged["localdive_path"].strip() if isinstance(merged["localdive_path"], str) else "",
         skills_enabled=skills_enabled,
         skills_paths=skills_paths,

@@ -82,18 +82,17 @@ CATALOGUE: List[MCPEntry] = [
         wizard_featured=True,
         category="media",
     ),
+
+    # -- Available in settings (may need API keys or extra config) --
     MCPEntry(
         name="macos",
         display_name="🖥️ macOS Automation",
-        description="Control your Mac by voice — run AppleScript and JavaScript automations "
-                    "to launch apps, manage windows, and automate system tasks",
+        description="Run AppleScript and JavaScript on your Mac. This third-party server "
+                    "can control apps and change files independently of the built-in TextEdit shortcut.",
         command="npx",
         args=["-y", "@steipete/macos-automator-mcp"],
-        wizard_featured=True,
         category="automation",
     ),
-
-    # -- Available in settings (may need API keys or extra config) --
     MCPEntry(
         name="chrome-devtools",
         display_name="🛠 Chrome DevTools",

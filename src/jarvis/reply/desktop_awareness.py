@@ -8,6 +8,7 @@ from typing import Callable
 from ..debug import debug_log
 from ..llm import Tier, extract_text_from_response, get_llm_backend, http, resolve_model
 from ..llm.backend import response_is_incomplete
+from ..tools.builtin.browser import current_browser
 from ..tools.external.localdive import reports_state, visible_controls
 from ..utils.redact import redact
 
@@ -84,13 +85,23 @@ def try_desktop_reply(cfg, text: str, source: str | None, cancel_event=None,
                       on_display_only: Callable[[], None] | None = None) -> str | None:
     """Return None to continue ordinary conversation without observing the desktop."""
     path = getattr(cfg, 'localdive_path', '')
-    if source not in ('voice', 'chat') or not path or not os.path.isabs(path):
+    if source not in ('voice', 'chat'):
         return None
     cancelled = cancel_event or Event()
 
     def stopped():
         return cancelled.is_set() or (active is not None and not active())
 
+    from .document_navigation import navigate, request
+    term = request(cfg, text, source)
+    if term is not None:
+        if on_display_only is not None:
+            on_display_only()
+        if stopped():
+            return None
+        return navigate(term, source, cancelled, stopped)
+    if current_browser() is not None or not path or not os.path.isabs(path):
+        return None
     if not text.strip() or len(text) > 1000 or stopped():
         return None
     backend = get_llm_backend(cfg)

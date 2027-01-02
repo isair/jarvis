@@ -74,6 +74,7 @@ For an experimental 27B alternative, see the [Bonsai 2 local setup guide](docs/B
 - **Remember beyond one session.** Ask about past conversations, preferences and plans. Browse your local diary and knowledge graph in the Memory Viewer.
 - **Get things done.** Built-in tools cover web search, weather, time, screenshot OCR, file access, optional search across your text and Markdown folders, nutrition tracking, countdown timers (until Jarvis restarts) and optional location awareness.
 - **Ask about the front window.** “Jarvis, which tab is selected?” [Optional Localdive integration](docs/CONFIGURATION.md#read-only-desktop-awareness) reads visible control labels and states with a local model. It cannot click, type or take screenshots.
+- **Find a passage in TextEdit.** On macOS, [choose a phrase](docs/CONFIGURATION.md#textedit-navigation) to jump to a unique match in your open text document by voice or chat. Experimental and off by default.
 - **Browse with Jarvis.** Ask Jarvis to follow links, search and fill forms in a separate Chromium profile. Take control at any time. See [browser setup](#chromium-browser).
 - **Unlimited MCP tools, focused context.** Connect smart-home controls and other integrations. Jarvis selects relevant tools for each request and can discover more mid-conversation, keeping unused tools out of the reply context as your toolset grows.
 - **[Local plugins](docs/CONFIGURATION.md#local-plugins).** Install a folder of skills in Settings and review each optional MCP server separately. To remove a server, select **Revoke access**, save and restart Jarvis.
@@ -160,6 +161,10 @@ instructions can influence which enabled tools Jarvis uses, including web search
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
 The guide covers local model servers, speech recognition, Low Power Mode, voices, dictation, location, MCP integrations and troubleshooting.
+
+### Optional features after an update
+
+The last setup page offers Chromium browsing and, on macOS, TextEdit navigation. If you already use Jarvis, a **New in Jarvis** window offers new options once without interrupting startup. Choose **Save choices** and restart to enable your selection, or **Keep current settings** to dismiss it. You can revisit both options in **Settings → Features**.
 
 ### Chromium browser
 

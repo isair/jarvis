@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sys
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -350,8 +351,8 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Restart Jarvis to apply changes to background execution.",
       "features", "bool")
     f("browser_enabled", "Chromium Browser (experimental)",
-      "Open sites in a visible, persistent Jarvis profile. Web Search can find sites by name. "
-      "Page text goes to your local model. Review sensitive or uncertain actions in Jarvis.",
+      "Use a local model and a separate, persistent Jarvis profile. Web Search finds sites by name. "
+      "Sites receive requests. Your model sees page text. Review sensitive actions in Jarvis.",
       "features", "bool")
     f("web_search_enabled", "Web Search",
       "Enable web search tool",
@@ -367,8 +368,14 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("document_search_enabled", "Local Document Search",
       "Search the text and Markdown folders you choose",
       "features", "bool")
+    if sys.platform == "darwin":
+        f("textedit_find_phrase", "TextEdit Find Phrase (experimental)",
+          "Leave blank to disable. Choose a distinctive phrase such as Find in TextEdit, then say or type it "
+          "followed by a unique passage in one open, saved .txt document. Switch to TextEdit "
+          "within three seconds of sending a chat message. Requires Accessibility permission.",
+          "features", "str")
     f("localdive_path", "Localdive Executable",
-      "Leave blank to disable desktop awareness. Enter the full path to a trusted Localdive "
+      "Leave blank to disable read-only window questions. Enter the full path to a trusted Localdive "
       "executable to read visible control labels and states with a local model. "
       "Ask about the front window naturally. For chat, switch to it after sending your question.",
       "features", "str")

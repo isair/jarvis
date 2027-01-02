@@ -123,3 +123,14 @@ def test_focused_controls_with_explicit_state(tmp_path, record_property, questio
     record_property('reply', reply)
     assert reply
     assert _judge(question, expected, reply) == 'PASS', reply
+
+
+def test_attached_browser_keeps_front_window_private(tmp_path):
+    from jarvis.tools.builtin.browser import browser_session
+
+    cfg = replace(isolated_voice_settings(), browser_enabled=True,
+                  localdive_path=str(tmp_path / 'localdive'))
+    with browser_session(object(), approve=lambda *_: False), patch.object(
+        MCPClient, 'invoke_tool', side_effect=lambda *a, **kw: pytest.fail('Unexpected window read')
+    ):
+        assert try_desktop_reply(cfg, 'Which tab is selected?', 'voice') is None

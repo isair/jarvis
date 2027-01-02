@@ -385,8 +385,11 @@ def desktop_session(cfg, url, cancel, active):
 def with_desktop_browser(run):
     @wraps(run)
     def foreground(db, cfg, tts, text, dialogue_memory, *args, **kwargs):
+        from .reply.document_navigation import request as document_request
+
         if (
             current_browser() is not None
+            or document_request(cfg, text, kwargs.get("desktop_source")) is not None
             or getattr(cfg, "browser_enabled", False) is not True
             or kwargs.get("desktop_source") not in ("chat", "voice")
         ):

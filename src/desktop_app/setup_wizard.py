@@ -3735,13 +3735,13 @@ class MCPPage(ScrollableWizardPage):
         layout.setContentsMargins(28, 20, 28, 20)
 
         # Header
-        title = QLabel("Give Jarvis more abilities")
+        title = QLabel("Optional MCP servers")
         title.setObjectName("title")
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "MCP (Model Context Protocol) servers give Jarvis extra abilities. "
-            "The optional Chromium browser is on the final page and works without Node.js."
+            "These third-party tools run with your permissions. "
+            "The built-in features on the final page work without MCP or Node.js."
         )
         subtitle.setObjectName("subtitle")
         subtitle.setWordWrap(True)
@@ -4107,21 +4107,12 @@ class CompletePage(ScrollableWizardPage):
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(subtitle)
 
+        from desktop_app.feature_setup import FeatureChoices, available
         from jarvis.config import _load_json, get_config_path
 
-        self._browser_path = get_config_path()
-        self._browser_enabled = _load_json(self._browser_path).get("browser_enabled") is True
-        self.browser_check = QCheckBox("Enable Chromium Browser (experimental)")
-        self.browser_check.setChecked(self._browser_enabled)
-        layout.addWidget(self.browser_check)
-        browser_help = QLabel(
-            "Ask by voice or chat to browse websites in a separate, persistent profile. "
-            "Sites receive requests and your local model sees page text. "
-            "Jarvis asks before downloading Chromium and before sensitive actions. "
-            "You can take control or turn browsing off in Settings."
-        )
-        browser_help.setWordWrap(True)
-        layout.addWidget(browser_help)
+        path = get_config_path()
+        self.features = FeatureChoices(path, _load_json(path), available())
+        layout.addWidget(self.features)
 
         # Tips card
         card = QFrame()
@@ -4174,26 +4165,7 @@ class CompletePage(ScrollableWizardPage):
             wizard.button(QWizard.WizardButton.CancelButton).setVisible(False)
 
     def validatePage(self) -> bool:
-        """Apply the browser choice only when the user finishes setup."""
-        from jarvis.config import _save_json, read_config_for_update
-
-        enabled = self.browser_check.isChecked()
-        if enabled == self._browser_enabled:
-            return True
-        try:
-            config = read_config_for_update(self._browser_path)
-            if enabled:
-                config["browser_enabled"] = True
-            else:
-                config.pop("browser_enabled", None)
-            if _save_json(self._browser_path, config):
-                self._browser_enabled = enabled
-                debug_log(f"Browser choice saved (enabled={enabled})", "setup")
-                return True
-        except Exception as exc:
-            debug_log(f"Cannot save browser choice ({type(exc).__name__})", "setup")
-        QMessageBox.warning(self, "Unable to save", "Check your settings file and try again.")
-        return False
+        return self.features.save()
 
     def nextId(self) -> int:
         """No next page."""

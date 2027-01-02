@@ -1154,7 +1154,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             return True
         return False
 
-    if desktop_source and getattr(cfg, 'localdive_path', ''):
+    if desktop_source and (getattr(cfg, 'localdive_path', '') or getattr(cfg, 'textedit_find_phrase', '')):
         from .desktop_awareness import try_desktop_reply
         reply = try_desktop_reply(cfg, text, desktop_source, cancel_event,
                                   spoken_output or bool(tts and tts.enabled),

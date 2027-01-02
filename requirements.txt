@@ -22,6 +22,7 @@ Pillow==10.4.0
 webrtcvad==2.0.10
 rapidfuzz==3.6.1
 pynput>=1.7.6
+pyobjc-framework-ApplicationServices>=8.0; sys_platform == "darwin"
 geoip2==4.8.0
 tzdata==2026.1; sys_platform == "win32"
 miniupnpc==2.2.8
