@@ -119,7 +119,9 @@ class _Decoder:
             raise ValueError(self.err.value)
         self.set_threads(self.model, 4)
         self.lid = None
-        weakref.finalize(self, self.free, self.model)
+        # A daemon thread can still be in Rust after the bounded shutdown join.
+        # Release unreachable handles normally. Leave live ones to the OS at exit.
+        weakref.finalize(self, self.free, self.model).atexit = False
         lib.tinyasr_gate.argtypes = [p, _CALLBACK]
         lib.tinyasr_gate.restype = None
         self.gate = None
@@ -136,7 +138,7 @@ class _Decoder:
         data = read("tinylid.bin")
         self.lid = lib.tinylid_load(data, len(data))
         if self.lid:
-            weakref.finalize(self, lib.tinylid_free, self.lid)
+            weakref.finalize(self, lib.tinylid_free, self.lid).atexit = False
         if not self.lid or lib.tinylid_set_vad(self.lid, vad, len(vad)):
             raise ValueError("Language detector failed")
 
