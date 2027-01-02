@@ -264,3 +264,25 @@ def test_only_trial_editor_raises_writing_tools_button_threshold(tmp_path, monke
     assert editor[:-2] == other
     assert editor[-2] == "-WTAffordanceUIControllerMinNumberOfLines"
     assert int(editor[-1]) > 1
+
+
+def test_unicode_fixture_reaches_native_launcher_unchanged(monkeypatch, tmp_path):
+    from evals.computer import mac_dispatch as md
+    from evals.computer.fixtures import Document
+
+    doc = Document("Übersicht", "Résumé", ("💡 Łódź / Αθήνα",))
+    monkeypatch.setattr(md.ax, "AXIsProcessTrusted", lambda: True)
+    monkeypatch.setattr(md.subprocess, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(md, "inputs", lambda: ())
+    monkeypatch.setattr(md, "mkdtemp", lambda: tmp_path)
+
+    def launch(bundle, identifier, path):
+        assert path.read_bytes() == doc.text(False).encode("utf-8")
+        raise InterruptedError("checked")
+
+    monkeypatch.setattr(md, "launch_document", launch)
+    with (
+        pytest.raises(InterruptedError, match="checked"),
+        md.desktop(tmp_path, {"Console": doc})("Console", False, ()),
+    ):
+        pytest.fail("unowned document")

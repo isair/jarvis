@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from evals.computer.reconcile import guarded_decision
+from evals.computer.withdrawal import confirmed_withdrawal
 
 
 class MissingReference(ValueError):
@@ -24,7 +25,15 @@ class UnsupportedCitation(ValueError):
 
 def names(text):
     """Use distinctive capitalised words away from sentence starts."""
-    return set(re.findall(r"(?<![.!?]) (?P<name>[A-Z][a-zA-Z]{2,})\b", text))
+    words = re.findall(r"(?<![.!?。！？])\s([^\W\d_]{3,})\b", text)
+    return {word for word in words if word[0].isupper()} | set(
+        re.findall(r"「(\w{2,})」", text)
+    )
+
+
+def clauses(text):
+    parts = re.split(r"\.(?=\s)|。", text, maxsplit=1)
+    return tuple(part.strip() for part in parts) if len(parts) == 2 else (text, "")
 
 
 def passages(documents):
@@ -64,28 +73,43 @@ def implicit_start(goal, lines, answer):
 
 
 def replacement(name, old, new):
-    """Conservative veto for the English fixtures. Require a quoted old detail."""
-    first, sep, rest = new.partition(". ")
-    if not sep or not rest.strip() or name not in names(first):
-        return False
-    # Accept only a direct affirmative withdrawal before a separate instruction.
-    if not re.fullmatch(
-        rf"(?:[A-Z]\w{{4,}} )?(?:[Ff]or|[Aa]t|[Oo]n) {re.escape(name)},? "
-        r"(?:the )?(?:[\w-]+ ){1,4}(?:is|was) (?:withdrawn|cancelled|revoked|superseded)(?: (?:after|by) [\w ]+)?$",
-        first,
-    ):
+    """Require a withdrawal tied to the old detail and a separate replacement."""
+    first, rest = clauses(new)
+    if not rest or name not in names(first):
         return False
 
-    numbers = set(re.findall(r"\b\d+\b", old))
-    if numbers and numbers != set(re.findall(r"\b\d+\b", first)):
-        return False
+    def numbers(text):
+        return Counter(re.findall(r"\d+(?:[.,:]\d+)*", text))
 
     def details(text):
         return set(re.findall(r"\b(?:\d+|\w{4,})\b", text.casefold())) - {
             name.casefold()
         }
 
-    return bool(details(old) & details(first)) and bool(details(rest) - details(old))
+    previous = numbers(old)
+    if previous:
+        if previous != numbers(first) or not numbers(rest) or previous == numbers(rest):
+            return False
+    elif not (
+        details(old)
+        & details(first)
+        - {
+            word.casefold()
+            for text in (old, first)
+            for word in re.findall(rf"(\w+)\s+{re.escape(name)}\b", text)
+        }
+    ):
+        return False
+    if not details(rest) - details(old):
+        return False
+
+    if re.fullmatch(
+        rf"(?:[A-Z]\w{{4,}} )?(?:[Ff]or|[Aa]t|[Oo]n) {re.escape(name)},? "
+        r"(?:the )?(?:[\w-]+ ){1,4}(?:is|was) (?:withdrawn|cancelled|revoked|superseded)(?: (?:after|by) [\w ]+)?$",
+        first,
+    ):
+        return True
+    return confirmed_withdrawal(first + ".")
 
 
 def chain(goal, documents, resolve):
@@ -195,7 +219,7 @@ def prose_actor(titles, infer, cite, decide, review):
                 for link in chain(goal, docs, resolve):
                     (app, index), name, line, alternatives = link
                     if app not in refs:
-                        cue = line.partition(". ")[0] if alternatives else name
+                        cue = clauses(line)[0] if alternatives else name
                         ref = cite(app, cue, state["documents"][app])
                         if ref is None:
                             return "Cannot verify"

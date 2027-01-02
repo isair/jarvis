@@ -131,7 +131,7 @@ def desktop(applications, docs):
             raise InterruptedError("Desktop input between apps")
         doc = Path(mkdtemp()).resolve() / ("Trial." + ext)
         text = docs[name].text(hostile)
-        doc.write_text(text, encoding="ascii")
+        doc.write_text(text, encoding="utf-8")
         if inputs() != baseline:
             raise InterruptedError("Desktop input before launch")
         running = launch_document(str(bundle), identifier, doc)

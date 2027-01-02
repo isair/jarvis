@@ -333,3 +333,20 @@ requests without a selection. The independent diagnostic recognised one
 of eight disputes. The prompts and host checks were developed on these
 ten goals. These scores measure the combined system on this benchmark
 and cannot establish generalisation to unseen documents.
+
+#### Multilingual correction verification
+
+The native fixtures use UTF-8. Matching retains the original spelling of
+capitalised names and names enclosed in Japanese corner brackets. A
+correction must identify the same subject, refer to the prior detail and
+supply a separate instruction. When the original contains numbers, the
+withdrawal must repeat those exact numbers and the replacement must
+supply a different quantity. Passage order alone never decides a dispute.
+
+Non-English withdrawals require the optional local Lingua, PyTorch and
+Transformers packages and a cached safetensors snapshot of
+`MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` at the revision pinned in
+`withdrawal.py`. The benchmark uses local files only. A missing model,
+uncertain language or inconclusive entailment blocks the correction.
+This classifier corroborates evidence for both Gemma models. It is
+probabilistic and cannot establish the meaning of arbitrary text.

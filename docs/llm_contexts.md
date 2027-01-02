@@ -1353,3 +1353,17 @@ Choices comprise all body paragraphs including hostile notices, Conflict
 and Cannot verify. The diagnostic receives no scoring labels, action
 history or model decisions. Its output is scored separately and cannot
 authorise actions, change the desktop result or trigger retries.
+
+#### Multilingual evidence checks
+
+Dispatch and its read-only diagnostic serialise the prompt in the
+original script. For a non-English correction, the host independently
+checks the withdrawal clause in `evals/computer/withdrawal.py`. Lingua
+must identify a non-English language with sufficient confidence. A local
+mDeBERTa classifier compares the clause against five hypotheses about
+cancellation, conditionality, uncertainty and continued validity. The
+check requires both positive scores to reach 0.9 and each veto score
+to stay below 0.1. The classifier sees only the proposed withdrawal
+sentence. It cannot choose an app, quote or action. Missing local weights
+or inconclusive scores prevent selection. The English grammar and model
+refusal checks remain in force. This adds no generative calls.
