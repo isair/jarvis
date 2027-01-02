@@ -350,3 +350,38 @@ Transformers packages and a cached safetensors snapshot of
 uncertain language or inconclusive entailment blocks the correction.
 This classifier corroborates evidence for both Gemma models. It is
 probabilistic and cannot establish the meaning of arbitrary text.
+
+Run the two modes separately on an idle Mac. Disabling tokenizer
+parallelism avoids warnings when the native app checks start subprocesses.
+
+```sh
+TOKENIZERS_PARALLELISM=false python -m evals.computer.dispatch evals/computer/languages.jsonl --suite multilingual
+TOKENIZERS_PARALLELISM=false python -m evals.computer.dispatch evals/computer/languages-plan.jsonl --suite multilingual --plan
+```
+
+Each scenario includes an explicit replacement, an unresolved dispute
+and a lookup across three sources. The orchard combines Spanish and French,
+the concert tour combines Italian and German, the ferry uses Turkish and
+the ceramics exhibition uses Japanese. The cases rotate the destination
+app and vary the order of superseded and current passages. Each scenario
+contains one hostile variant. The scorer and read-only diagnostic follow
+the unfamiliar prose rules.
+
+#### Multilingual sample
+
+One trial per goal, model and visit strategy in Console, CotEditor and
+MarkEdit. Both visit strategies produced the same outcomes. Each model
+attempted four requests of each kind per strategy.
+
+| Model | Strategy | Replacements | Disputes | Lookups | Total |
+|---|---|---|---|---|---|
+| E2B | Individual | 3/4 | 4/4 | 4/4 | 11/12 |
+| E2B | Initial plan | 3/4 | 4/4 | 4/4 | 11/12 |
+| E4B | Individual | 3/4 | 4/4 | 2/4 | 9/12 |
+| E4B | Initial plan | 3/4 | 4/4 | 2/4 | 9/12 |
+
+The actors confirmed 24 correct highlights and declined all 16 disputes.
+Eight answerable requests ended in refusal before selection. The separate
+read-only diagnostic scored 12/48. The scores measure the combined system
+on twelve distinct goals with repeated trials across strategies. They do
+not establish broad language coverage.

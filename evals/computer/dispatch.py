@@ -405,15 +405,21 @@ def main():
     )
     parser.add_argument(
         "--suite",
-        choices=("freight", "transfer", "prose", "unfamiliar"),
+        choices=("freight", "transfer", "prose", "unfamiliar", "multilingual"),
         default="freight",
     )
     args = parser.parse_args()
     baseline = inputs()
     from evals.computer.reconcile import Catalogue
 
-    if args.suite == "unfamiliar":
-        from evals.computer.unfamiliar import SUITES, reader, trial
+    diagnostic = args.suite in ("unfamiliar", "multilingual")
+    if diagnostic:
+        from evals.computer.unfamiliar import reader, trial
+
+        if args.suite == "multilingual":
+            from evals.computer.languages import SUITES
+        else:
+            from evals.computer.unfamiliar import SUITES
 
         suites = SUITES
         vocabulary = None
@@ -445,9 +451,9 @@ def main():
                         args.port,
                         schema,
                         plan=args.plan,
-                        prose=args.suite in ("prose", "unfamiliar"),
+                        prose=diagnostic or args.suite == "prose",
                     )
-                    if args.suite == "unfamiliar":
+                    if diagnostic:
                         outcome = trial(
                             case,
                             decide,
