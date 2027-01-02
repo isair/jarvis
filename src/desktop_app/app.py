@@ -2130,16 +2130,18 @@ class JarvisSystemTray:
     def show_settings(self) -> None:
         """Show the settings window."""
         from desktop_app.settings_window import SettingsWindow
-        from PyQt6.QtWidgets import QMessageBox
 
         dialog = SettingsWindow()
         result = dialog.exec()
 
         if result == QDialog.DialogCode.Accepted:
             self._refresh_task_interface()
+            self._offer_settings_restart()
 
-        # If settings were saved and daemon is running, offer to restart
-        if result == QDialog.DialogCode.Accepted and self.is_listening:
+    def _offer_settings_restart(self) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
+        if self.is_listening:
             reply = QMessageBox.question(
                 None, "🔄 Restart?",
                 "Settings saved. Restart Jarvis now to apply changes?",
@@ -3866,6 +3868,12 @@ def main() -> int:
         # View Logs / Show Face actions are the only controls after this),
         # so the launch windows are opened here explicitly.
         tray_instance.show_launch_windows()
+
+        if not setup_check_result[0]:
+            from desktop_app.feature_setup import show_new_features
+            tray_instance.feature_dialog = show_new_features()
+            if tray_instance.feature_dialog is not None:
+                tray_instance.feature_dialog.accepted.connect(tray_instance._offer_settings_restart)
 
         if crash_log_file:
             # Show notification with log file location

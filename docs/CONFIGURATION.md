@@ -358,6 +358,12 @@ To import a changed manifest, uninstall and reinstall. Uninstall removes
 the plugin's skill registrations and unchanged approved servers. Servers
 you edited separately stay configured. The original files stay on disk.
 
+## Optional desktop setup
+
+The desktop wizard offers Chromium and, on macOS, TextEdit navigation. Both are off by default. After an update, **New in Jarvis** shows only supported options without an explicit setting or a recorded choice. Finishing setup, saving choices or closing the offer records the feature identifiers in a local file beside your configuration (normally `config.json.setup.json`). This file cannot enable features. Closing the offer discards any ticks and leaves settings unchanged.
+
+If you skipped browsing in a wizard that did not record that choice, you may see the offer once. You can change your choices in **Settings → Features** and restart Jarvis.
+
 ## TextEdit navigation
 
 On macOS, enable the experimental shortcut under **Settings → Features → TextEdit Find Phrase**. Enter a distinctive phrase in your language, such as `Find in TextEdit`. Save and restart Jarvis. Grant Accessibility permission to the app or terminal running Jarvis. Clear the phrase and restart to turn it off. The JSON setting is `textedit_find_phrase`, empty by default.

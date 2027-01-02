@@ -2190,11 +2190,11 @@ class TestBrowserOffer:
         path = tmp_path / "config.json"
         monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
         page = setup_wizard.CompletePage()
-        assert not page.browser_check.isChecked()
+        assert not page.features.browser_check.isChecked()
         assert "chrome-devtools" not in {entry.name for entry in get_wizard_entries()}
         assert page.validatePage()
         assert not path.exists()
-        page.browser_check.setChecked(True)
+        page.features.browser_check.setChecked(True)
         assert not path.exists()
         other = {"mcps": {"custom": {"command": "custom"}}, "unknown": 3}
         path.write_text(json.dumps(other))
@@ -2206,8 +2206,8 @@ class TestBrowserOffer:
         monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
         path.write_text('{"browser_enabled": true}')
         page = setup_wizard.CompletePage()
-        assert page.browser_check.isChecked()
-        page.browser_check.setChecked(False)
+        assert page.features.browser_check.isChecked()
+        page.features.browser_check.setChecked(False)
         assert page.validatePage()
         assert not json.loads(path.read_text()).get("browser_enabled")
 
@@ -2216,9 +2216,131 @@ class TestBrowserOffer:
         monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
         path.write_text('{"browser_enabled": "false"}')
         page = setup_wizard.CompletePage()
-        assert not page.browser_check.isChecked()
-        page.browser_check.setChecked(True)
+        assert not page.features.browser_check.isChecked()
+        page.features.browser_check.setChecked(True)
         path.write_text("{")
         with patch.object(setup_wizard.QMessageBox, "warning"):
             assert not page.validatePage()
         assert path.read_text() == "{"
+
+
+@pytest.mark.unit
+class TestFeatureUpdates:
+    @pytest.fixture(autouse=True)
+    def profile(self, tmp_path, monkeypatch, qapp):
+        from desktop_app import feature_setup
+        self.path = tmp_path / 'config.json'
+        self.path.write_text('{"unrelated": 42}')
+        monkeypatch.setenv('JARVIS_CONFIG_PATH', str(self.path))
+        monkeypatch.setattr(feature_setup, 'is_macos', lambda: True)
+        self.offer = feature_setup.show_new_features
+
+    def test_first_run_requires_a_phrase_and_does_not_prompt_again(self):
+        page = setup_wizard.CompletePage()
+        choices = page.features
+        assert not choices.textedit_check.isChecked()
+        choices.textedit_check.click()
+        with patch.object(setup_wizard.QMessageBox, 'warning'):
+            assert not page.validatePage()
+        assert self.read() == {'unrelated': 42}
+        choices.phrase.setText('  Metinde bul  ')
+        assert page.validatePage()
+        assert self.read() == {'unrelated': 42, 'textedit_find_phrase': 'Metinde bul'}
+        assert self.offer() is None
+        reopened = setup_wizard.CompletePage()
+        assert reopened.features.phrase.text() == 'Metinde bul'
+        reopened.features.textedit_check.click()
+        assert reopened.validatePage()
+        assert self.read() == {'unrelated': 42}
+        assert self.offer() is None
+
+    def read(self):
+        return json.loads(self.path.read_text())
+
+    def test_update_dismissal_discards_ticks_and_is_per_feature(self, monkeypatch):
+        from desktop_app import feature_setup
+        monkeypatch.setattr(feature_setup, 'is_macos', lambda: False)
+        dialog = self.offer()
+        assert dialog.isVisible() and not dialog.isModal()
+        assert dialog.features.textedit_check is None
+        dialog.features.browser_check.click()
+        dialog.close()
+        assert self.read() == {'unrelated': 42}
+        assert self.offer() is None
+        monkeypatch.setattr(feature_setup, 'is_macos', lambda: True)
+        dialog = self.offer()
+        assert dialog.features.browser_check is None
+        assert not dialog.features.textedit_check.isChecked()
+        dialog.skip_button.click()
+        assert self.offer() is None
+
+    @pytest.mark.parametrize('enabled', [True, False])
+    def test_configured_browser_is_not_offered_or_overwritten(self, enabled):
+        self.path.write_text(json.dumps({'browser_enabled': enabled}))
+        dialog = self.offer()
+        assert dialog.features.browser_check is None
+        dialog.features.textedit_check.click()
+        dialog.features.phrase.setText('Cherche ici')
+        self.path.write_text(json.dumps({'browser_enabled': enabled, 'other': 7}))
+        dialog.save_button.click()
+        assert self.read() == {'browser_enabled': enabled, 'other': 7,
+                               'textedit_find_phrase': 'Cherche ici'}
+        assert self.offer() is None
+
+    def test_update_can_enable_browser_alone(self):
+        dialog = self.offer()
+        dialog.features.browser_check.click()
+        dialog.save_button.click()
+        assert self.read() == {'unrelated': 42, 'browser_enabled': True}
+        assert self.offer() is None
+
+    def test_update_cannot_override_concurrent_refusal(self):
+        dialog = self.offer()
+        dialog.features.browser_check.click()
+        self.path.write_text('{"browser_enabled": false}')
+        with patch.object(setup_wizard.QMessageBox, 'warning'):
+            dialog.save_button.click()
+        assert dialog.isVisible()
+        assert self.read() == {'browser_enabled': False}
+        dialog.close()
+
+    def test_broken_settings_do_not_interrupt_startup(self):
+        self.path.write_text('{')
+        assert self.offer() is None
+        assert self.path.read_text() == '{'
+
+    def test_restart_is_offered_only_for_saved_opt_ins(self):
+        from desktop_app.app import JarvisSystemTray
+        from PyQt6.QtWidgets import QMessageBox
+        tray = SimpleNamespace(is_listening=True)
+        dialog = self.offer()
+        assert not dialog.save_button.isEnabled()
+        dialog.features.browser_check.click()
+        assert dialog.save_button.isEnabled()
+        dialog.save_button.click()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            JarvisSystemTray._offer_settings_restart(tray)
+        assert self.read()['browser_enabled'] is True
+
+    def test_dismissal_belongs_to_one_settings_file(self, monkeypatch):
+        self.offer().reject()
+        assert self.offer() is None
+        monkeypatch.setenv('JARVIS_CONFIG_PATH', str(self.path.with_name('second.json')))
+        other = self.offer()
+        assert other.isVisible()
+        other.reject()
+
+    def test_failed_save_neither_grants_nor_acknowledges(self, monkeypatch):
+        from jarvis import config
+        dialog = self.offer()
+        dialog.features.browser_check.click()
+        with monkeypatch.context() as scoped:
+            scoped.setattr(config, '_save_json', lambda *args: False)
+            with patch.object(setup_wizard.QMessageBox, 'warning'):
+                dialog.save_button.click()
+        assert dialog.isVisible()
+        assert self.read() == {'unrelated': 42}
+        retry = self.offer()
+        assert not retry.features.browser_check.isChecked()
+        retry.close()
+        dialog.close()

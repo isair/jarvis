@@ -158,6 +158,10 @@ instructions can influence which enabled tools Jarvis uses, including web search
 
 The guide covers local model servers, speech recognition, Low Power Mode, voices, dictation, location, MCP integrations and troubleshooting.
 
+### Optional features after an update
+
+The last setup page offers Chromium browsing and, on macOS, TextEdit navigation. If you already use Jarvis, a **New in Jarvis** window offers new options once without interrupting startup. Choose **Save choices** and restart to enable your selection, or **Keep current settings** to dismiss it. You can revisit both options in **Settings → Features**.
+
 ### Chromium browser
 
 Choose **Enable Chromium Browser (experimental)** on the final desktop setup page,
