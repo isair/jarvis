@@ -1013,7 +1013,10 @@ def _start_services(cfg, *, start_capture: bool) -> None:
     debug_log("daemon started", "jarvis")
     print("✓ Daemon started", flush=True)
     print(f"🧠 Using chat model: {cfg.llm_chat_model}", flush=True)
-    print(f"🎤 Using whisper model: {cfg.whisper_model}", flush=True)
+    if cfg.whisper_backend == "tinyasr":
+        print("🎤 TinyASR selected (experimental)", flush=True)
+    else:
+        print(f"🎤 Using whisper model: {cfg.whisper_model}", flush=True)
 
     # MCP preflight: discover and cache external MCP tools
     mcps = getattr(cfg, "mcps", {}) or {}

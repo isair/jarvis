@@ -17,6 +17,7 @@ pytestmark = pytest.mark.unit
 
 def listener(rate=48000):
     obj = VoiceListener.__new__(VoiceListener)
+    obj._whisper_backend = "faster-whisper"
     defaults = get_default_config()
     obj.cfg = SimpleNamespace(voice_min_energy=0.0045, voice_debug=False,
                               stop_commands=defaults["stop_commands"],

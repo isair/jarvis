@@ -1180,12 +1180,14 @@ class DictationEngine:
             debug_log(f"dictation transcribe/paste error: {exc}", "dictation")
 
     def _transcribe(self, audio) -> str:
-        """Transcribe audio using the shared Whisper model."""
+        """Transcribe audio with the shared recogniser and no conversation context."""
         with self._transcribe_lock:
             backend = self._whisper_backend_ref()
             model = self._whisper_model_ref()
             if backend == "mlx":
                 return self._transcribe_mlx(audio)
+            elif backend == "tinyasr" and model is not None:
+                return model.transcribe(audio)[0]
             elif model is not None:
                 return self._transcribe_faster_whisper(model, audio)
             else:

@@ -707,3 +707,18 @@ def test_mcp_editor_preserves_long_arguments_and_environment(qapp):
     assert edited['env'] == {'DATA': 'w' * 34000, 'MODE': 'private'}
     assert edited['args'] == ['b' * 34000, '--local-only']
     dialog.reject()
+
+
+def test_tinyasr_selection_preserves_whisper_fallback(settings_config_path):
+    from desktop_app import settings_window as sw
+
+    path = settings_config_path
+    path.write_text(json.dumps({"whisper_model": "small"}), encoding="utf-8")
+    window = sw.SettingsWindow()
+    backend = window._widgets["whisper_backend"]
+    backend.setCurrentIndex(backend.findData("tinyasr"))
+    window._on_save()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["whisper_backend"] == "tinyasr"
+    assert saved["whisper_model"] == "small"
+    window.close()

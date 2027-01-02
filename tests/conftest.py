@@ -48,6 +48,7 @@ class MockConfig:
     wake_word: str = "jarvis"
     wake_aliases: list = field(default_factory=list)
     whisper_model: str = "small"
+    whisper_backend: str = field(default_factory=lambda: get_default_config()["whisper_backend"])
     embedding_provider: str = ""
     embedding_base_url: str = ""
     embedding_api_key: str = ""
