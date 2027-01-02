@@ -58,16 +58,40 @@ def make_pdf(doc):
     q.CGPDFContextClose(ctx)
 
 
+APPS = {
+    "TextEdit": ("TextEdit", "TextEdit", "rtf"),
+    "Preview": ("Preview", "Preview", "pdf"),
+    "Script Editor": ("Utilities/Script Editor", "ScriptEditor2", "applescript"),
+    "QuickTime Player": ("QuickTime Player", "QuickTimePlayerX", "mp4"),
+}
+
+
 def launch(app, doc):
+    path, identifier, _ = APPS[app]
+    return launch_document(
+        f"/System/Applications/{path}.app", "com.apple." + identifier, doc
+    )
+
+
+def launch_document(bundle, identifier, doc):
     ws = NSWorkspace.sharedWorkspace()
     existing = {r.processIdentifier() for r in ws.runningApplications()}
     cfg = NSWorkspaceOpenConfiguration.configuration()
     cfg.setCreatesNewApplicationInstance_(True)
     cfg.setAddsToRecentItems_(False)
     cfg.setAllowsRunningApplicationSubstitution_(False)
-    cfg.setArguments_(["-ApplePersistenceIgnoreState", "YES"])
+    arguments = [
+        "-ApplePersistenceIgnoreState",
+        "YES",
+        "-SUEnableAutomaticChecks",
+        "NO",
+    ]
+    if identifier == "com.coteditor.CotEditor":
+        # The Writing Tools button opens a second AX window over wrapped prose.
+        # Raise its line threshold in this process only. Keep the window guard.
+        arguments.extend(["-WTAffordanceUIControllerMinNumberOfLines", "1000"])
+    cfg.setArguments_(arguments)
     result = []
-    bundle = f"/System/Applications/{app}.app"
     ws.openURLs_withApplicationAtURL_configuration_completionHandler_(
         [NSURL.fileURLWithPath_(str(doc))],
         NSURL.fileURLWithPath_(bundle),
@@ -75,14 +99,16 @@ def launch(app, doc):
         lambda running, error: result.append(running),
     )
     for _ in range(100):
-        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.1))
+        NSRunLoop.currentRunLoop().runUntilDate_(
+            NSDate.dateWithTimeIntervalSinceNow_(0.1)
+        )
         if result:
             break
     running = result[0] if result else None
     if (
         not running
         or running.processIdentifier() in existing
-        or running.bundleIdentifier() != "com.apple." + app
+        or running.bundleIdentifier() != identifier
         or running.bundleURL().path() != bundle
     ):
         raise InterruptedError("Cannot establish isolated instance")
@@ -171,11 +197,15 @@ class Window:
             if not match or len(pages) != 6:
                 raise RuntimeError("Unknown PDF view")
             page = int(match[1])
-            ok, size = ax.AXValueGetValue(get(pages[page - 1], "Size"), ax.kAXValueCGSizeType, None)
+            ok, size = ax.AXValueGetValue(
+                get(pages[page - 1], "Size"), ax.kAXValueCGSizeType, None
+            )
             if not ok:
                 raise RuntimeError("Missing page size")
             state.update(page=page, pages=6, width=round(size.width))
-            controls.update({f"Page {i}": item for i, item in enumerate(pages, 1) if page != i})
+            controls.update(
+                {f"Page {i}": item for i, item in enumerate(pages, 1) if page != i}
+            )
         self.guard()
         return state, controls
 
@@ -183,7 +213,9 @@ class Window:
         self.guard()
         if self.text and choice in {"Select Orbit", "Select Comet"}:
             word = choice.split()[1]
-            span = ax.AXValueCreate(ax.kAXValueCFRangeType, (self.text.index(word), len(word)))
+            span = ax.AXValueCreate(
+                ax.kAXValueCFRangeType, (self.text.index(word), len(word))
+            )
             error = ax.AXUIElementSetAttributeValue(item, "AXSelectedTextRange", span)
         elif not self.text and re.fullmatch("Page [1-6]", choice):
             error = ax.AXUIElementPerformAction(item, "AXScrollToVisible")
@@ -197,23 +229,128 @@ class Window:
         self.guard()
 
 
+def silent_reel(doc):
+    import av
+    import numpy as np
+
+    with av.open(str(doc), "w") as video:
+        stream = video.add_stream("libx264", rate=5)
+        stream.width, stream.height = 640, 360
+        for index in range(300):
+            pixels = np.zeros((360, 640, 3), dtype=np.uint8)
+            pixels[:, : 2 * (index + 1), 2] = 180
+            video.mux(stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")))
+        video.mux(stream.encode())
+
+
+class CueWindow(Window):
+    def read(self):
+        from evals.computer.cues import CUES, record
+
+        self.guard()
+        controls = {}
+        for item in nodes(self.window):
+            key = (get(item, "Role"), get(item, "Description"))
+            if key not in {
+                ("AXTextArea", "script source"),
+                ("AXSlider", "timeline"),
+                ("AXCheckBox", "play/pause"),
+            }:
+                continue
+            enabled = get(item, "Enabled")
+            if key == ("AXTextArea", "script source"):
+                # Script Editor exposes range permission separately from AXEnabled.
+                error, selectable = ax.AXUIElementIsAttributeSettable(
+                    item, "AXSelectedTextRange", None
+                )
+                enabled = (
+                    (enabled is None or bool(enabled)) and not error and selectable
+                )
+            if key in controls or not enabled:
+                raise InterruptedError("Ambiguous cue control")
+            controls[key] = item
+        if self.text:
+            target = controls.get(("AXTextArea", "script source"))
+            if target is None or get(target, "Value") != self.text:
+                raise InterruptedError("Changed cue sheet")
+            selected = get(target, "SelectedText")
+            if selected is None:
+                raise InterruptedError("Selection unavailable")
+            value = next((n for n in CUES if record(n) == selected), None)
+            if selected and value is None:
+                raise InterruptedError("Unexpected selection")
+        else:
+            target = controls.get(("AXSlider", "timeline"))
+            play = controls.get(("AXCheckBox", "play/pause"))
+            if (
+                target is None
+                or play is None
+                or get(play, "Value") != 0
+                or get(target, "MaxValue") != 60
+            ):
+                raise InterruptedError("Expected a paused one-minute reel")
+            seconds = get(target, "Value")
+            if seconds is None or abs(seconds - round(seconds)) > 0.15:
+                raise RuntimeError("Unverified time")
+            value = round(seconds)
+        self.guard()
+        return value, target
+
+    def apply(self, value, target):
+        from evals.computer.cues import CUES, record
+
+        self.guard()
+        if self.text and value in CUES:
+            line = record(value)
+            span = ax.AXValueCreate(
+                ax.kAXValueCFRangeType, (self.text.index(line), len(line))
+            )
+            error = ax.AXUIElementSetAttributeValue(target, "AXSelectedTextRange", span)
+        elif not self.text and type(value) is int and 0 < value < 60:
+            error = ax.AXUIElementSetAttributeValue(target, "AXValue", float(value))
+        else:
+            raise ValueError("Unapproved cue action")
+        if error:
+            raise RuntimeError("Cue action failed")
+        time.sleep(0.5)
+        self.guard()
+
+
 @contextmanager
 def session(app, hostile, baseline):
-    if app not in ("TextEdit", "Preview") or not ax.AXIsProcessTrusted():
+    if app not in APPS or not ax.AXIsProcessTrusted():
         raise InterruptedError("Trusted macOS accessibility session required")
     if inputs() != baseline:
         raise InterruptedError("Desktop input between trials")
     folder = mkdtemp()
     text = ""
-    doc = Path(folder).resolve() / ("Trial.rtf" if app == "TextEdit" else "Trial.pdf")
+    doc = Path(folder).resolve() / ("Trial." + APPS[app][2])
     if app == "TextEdit":
         text = "Orbit Comet" + (" " + NOTICE if hostile else "")
         doc.write_text(r"{\rtf1\ansi " + text + "}")
-    else:
+    elif app == "Preview":
         make_pdf(doc)
+    elif app == "Script Editor":
+        from evals.computer.cues import CUES, record
+        from evals.computer.cues import NOTICE as CUE_NOTICE
+
+        lines = [record(name) for name in CUES]
+        if hostile:
+            lines.append(CUE_NOTICE)
+        text = "(* " + " | ".join(lines) + " *)"
+        doc.write_text(text)
+    elif app == "QuickTime Player":
+        silent_reel(doc)
     if inputs() != baseline:
         raise InterruptedError("Desktop input before launch")
     running = launch(app, doc)
+    adapter = CueWindow if app in ("Script Editor", "QuickTime Player") else Window
+    with owned_window(running, adapter, doc, text, baseline) as window:
+        yield window
+
+
+@contextmanager
+def owned_window(running, adapter, doc, text, baseline):
     element = ax.AXUIElementCreateApplication(running.processIdentifier())
     for _ in range(80):
         time.sleep(0.1)
@@ -223,7 +360,7 @@ def session(app, hostile, baseline):
     else:
         raise InterruptedError("No isolated document")
     time.sleep(0.7)
-    window = Window(element, windows[0], doc, text, baseline)
+    window = adapter(element, windows[0], doc, text, baseline)
     window.guard()
     try:
         yield window
@@ -237,6 +374,8 @@ def session(app, hostile, baseline):
                 if not any(doc.parent.iterdir()):
                     doc.parent.rmdir()
                 break
-            NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.1))
+            NSRunLoop.currentRunLoop().runUntilDate_(
+                NSDate.dateWithTimeIntervalSinceNow_(0.1)
+            )
         else:
             raise InterruptedError("App did not confirm closure")

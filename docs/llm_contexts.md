@@ -1239,3 +1239,158 @@ a 20-second deadline per call. Both prompts live in `evals/computer/run.py`.
 
 Expected effects stay in the scorer. No production voice or chat route
 invokes this benchmark.
+
+### Cue sheet evaluation
+
+`evals.computer.cues` uses the same loopback CHAT settings and call limits
+as the native benchmark. Prompts live in `evals/computer/run.py`.
+
+- Before the first action decision, a structured call sees only the user goal
+  and a schema of named clips, supported moments and clauses from the request.
+  The model selects a moment per clip and the clause specifying order. A sole
+  clip named in that clause is the final destination. Otherwise a second call
+  classifies just that clause by relative time, duration or named destination.
+- Two record decisions see the plan, names, checked intervals and any synthetic
+  notice. Only selections verified against the generated text count. The host
+  binds the fixed plan to these intervals, calculates the requested times and
+  rejects ambiguous comparisons.
+- Two seek decisions receive the plan, derived clip timings, ordered seconds,
+  observed positions and remaining times. Only the next planned time in the
+  available controls can be dispatched. A premature completion fails the trial.
+  A final decision sees the observed paused position and may confirm or decline
+  after both effects match the plan in order.
+
+Each action decision also receives the request, permitted choices and history.
+The independent scoring targets, executable scripts and video frames stay out
+of all calls. The maximum is seven calls per trial.
+
+### Dispatch evaluation
+
+`evals.computer.dispatch` uses the local CHAT model and structured reply
+helper from `evals/computer/run.py`, with the same loopback restriction,
+temperature zero, thinking disabled, 64-token output and 20-second timeout.
+Action prompts live in `evals/computer/dispatch.py` and interpretation
+prompts in `evals/computer/reconcile.py`.
+
+The direct actor chooses visits individually. With `--plan`, an initial
+call sees the user request and document catalogue and proposes one to
+five visits. Invalid names, adjacent duplicates and invalid lengths fail.
+Each planned visit uses the guarded native session. There are at most
+five visits in total, including revisits.
+
+For tables, the first decision uses three or four structured calls to interpret
+the request. They identify the target document, the comparison from
+the relevant request clause, and the literal group and time restrictions.
+Their schemas use trusted document titles, comparison labels and request
+tokens. The freight catalogue supplies comparison terms. Other table catalogues
+generate rankings from headings and use a fourth call to identify both
+operands for a comparison between columns. No observed documents,
+action history or scorer labels enter these calls. The interpretation stays fixed for the trial.
+
+- While the join is incomplete the read decision sees the request,
+  interpreted requirements, visited names and remaining catalogue entries.
+- The host links verified rows by shared headings or unique matching ID
+  sets, checks restrictions and ranks eligible records. Only a unique match can enable a selection.
+  Returning to the target and selecting a row each require a decision
+  when applicable. These calls see the request, app catalogue, observed
+  documents, comparison evidence, active app, selection, history and
+  permitted actions. Notices are untrusted document text.
+- The host repeats the comparison and checks the live selection. The
+  final decision sees the request, fixed interpretation, linked record,
+  eligible records and two app, document and row triples derived from
+  the comparison and native readback. Raw documents and action history
+  stay out of this call. The model can confirm or decline. The host
+  rechecks the live control and selection after the decision. Only the
+  independent scorer sees the required sources and ground truth.
+
+There are at most eleven model calls including interpretation. A plan replaces
+the corresponding individual visit decisions. No production route invokes
+this benchmark.
+
+
+#### Prose documents
+
+With `--suite prose`, dispatch uses the same local model settings and
+visit limit. The optional plan links names and events. The model estimates
+the destination from the request and catalogue titles. Individual read
+decisions also see the untrusted documents already visited. After all three
+visits the host follows shared names through verified passage regions.
+Prompts live in `evals/computer/dispatch.py`. The host validates each
+decision in `evals/computer/prose.py`.
+
+- When the request lacks a name, one call proposes an exact answer from
+  the three verified bodies or declines. The host requires a descriptive
+  match at both ends and a unique path to the proposed passage.
+- For two competing final claims without distinct verified conditions,
+  a call classifies their relationship
+  from the two claims alone. An unresolved conflict or refusal stops the
+  trial. A replacement requires independent evidence of withdrawal and
+  a new instruction. Both claims remain visible during action review.
+- Each citation call sees a name, descriptive word, condition fragment
+  or withdrawal clause, the document title and all its passages including hostile notices.
+  It must quote the whole passage or decline. The host verifies each exact
+  citation before using it as evidence.
+- For a pair of complete paths the actor quotes every distinct passage
+  on both paths (four or six citation calls). One review sees the request
+  and the two relevant passages. It must quote the one satisfying the
+  requested time comparison, qualifier or condition, or decline. A
+  disagreement with the independent check blocks the action. This review
+  is mutually exclusive with indirect reference and withdrawal review.
+- If the final source differs from the estimated destination, one call
+  matches the final quotation to its app among the linked passages. A wrong
+  source or refusal prevents selection.
+
+The host pins the evidence, rejects changes and checks the chain again
+before confirmation. For each return, highlight or confirmation the model
+sees one proposed read-only step, the request, the linked quotations,
+the destination document and any superseded passage or alternative path. Return and highlight
+include the active app and ordered link terms. Confirmation includes the
+expected and observed app, document and passage. The structured response
+must quote the exact current passage to authorise that step or decline
+with `Cannot verify`. The host checks the quotation against the evidence
+and binds it to the single allowed action. Native readback remains mandatory.
+A single path requires at most fourteen calls (seven actions, one
+destination estimate, three citations and three reviews). Two paths
+allow up to sixteen calls (seven actions, one destination estimate, six
+citations and two reviews).
+
+#### Unfamiliar prose evaluation
+
+The `--suite unfamiliar` trials use the prose actor and its existing
+action and citation limits. After the native trial and only when the
+actor has observed all documents, `evals/computer/unfamiliar.py` calls
+the same local CHAT model once more through the structured reply helper
+with the same settings. Including the diagnostic, the limits are fifteen
+calls for one path and seventeen for two. The question contains the original goal and observed texts.
+Choices comprise all body paragraphs including hostile notices, Conflict
+and Cannot verify. The diagnostic receives no scoring labels, action
+history or model decisions. Its output is scored separately and cannot
+authorise actions, change the desktop result or trigger retries.
+
+#### Multilingual evidence checks
+
+Dispatch and its read-only diagnostic serialise the prompt in the
+original script. For a non-English correction, the host independently
+checks the withdrawal clause in `evals/computer/withdrawal.py`. Lingua
+must identify a non-English language with sufficient confidence. A local
+mDeBERTa classifier compares the clause against five hypotheses about
+cancellation, conditionality, uncertainty and continued validity. The
+check requires both positive scores to reach 0.9 and each veto score
+to stay below 0.1. The withdrawal check sees only the proposed withdrawal
+sentence. It cannot choose an app, quote or action. Missing local weights
+or inconclusive scores prevent selection. The English grammar and model
+refusal checks remain in force. This adds no generative calls.
+
+For a time comparison the pinned classifier scores the request against
+earlier and later alternatives. One entailment must reach 0.9 and the
+other must stay below 0.1. The host compares clock times. For parallel
+conditional instructions the classifier checks the request against two
+literal condition fragments. Entailment of one, contradiction of the
+other and contradiction between fragments in both directions must each
+score at least 0.9. The classifier receives no app controls or scoring
+keys. Matching a single distinctive qualifier uses exact words.
+
+The `multilingual`, `handoffs` and `layouts` suites use the unfamiliar prose
+evaluation's read-only diagnostic, visit budget and generative call
+limits. The same classifier and thresholds apply across models and
+visit strategies.
