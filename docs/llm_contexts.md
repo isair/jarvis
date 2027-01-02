@@ -1334,10 +1334,15 @@ decision in `evals/computer/prose.py`.
   source or refusal prevents selection.
 
 The host pins the evidence, rejects changes and checks the chain again
-before confirmation. Return and selection decisions see the request,
-destination, active app, titles, linked quotations and any competing
-claims. Confirmation uses the same native checks and restricted context
-as table tasks. With at most seven action calls, one destination estimate,
+before confirmation. For each return, highlight or confirmation the model
+sees one proposed read-only step, the request, the linked quotations,
+the destination document and any superseded passage. Return and highlight
+include the active app and ordered link terms. Confirmation includes the
+expected and observed app, document and passage. The structured response
+must quote the exact current passage to authorise that step or decline
+with `Cannot verify`. The host checks the quotation against the evidence
+and binds it to the single allowed action. Native readback remains mandatory.
+With at most seven action calls, one destination estimate,
 three citations and three conditional reviews, the upper bound is fourteen
 calls per trial.
 

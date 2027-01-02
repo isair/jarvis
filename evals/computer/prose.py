@@ -170,7 +170,9 @@ def chain(goal, documents, resolve):
 def passage_proof(links, target, citations):
     linked = {}
     compared = []
-    for (app, index), _, line, alternatives in links:
+    cues = []
+    for (app, index), name, line, alternatives in links:
+        cues.append(name)
         if citations.get(app) != index:
             raise UnsupportedCitation
         linked[app] = line
@@ -179,7 +181,12 @@ def passage_proof(links, target, citations):
         raise ValueError("Incomplete citations")
     if next(reversed(linked)) != target:
         raise UnsupportedDestination
-    return {"row": linked[target], "linked": linked, "compared": compared}
+    return {
+        "row": linked[target],
+        "linked": linked,
+        "compared": compared,
+        "links": cues,
+    }
 
 
 class Declined(Exception):

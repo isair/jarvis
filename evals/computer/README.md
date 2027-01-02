@@ -259,8 +259,11 @@ checks for a unique chain of shared names. For an indirect request the
 model proposes an answer passage. Both ends must share descriptive word
 prefixes with the request, including a distinctive cue at the starting
 passage. The model must quote each link exactly. A change of destination
-requires matching the final quotation to its source. The model must
-still review the evidence and confirm the live highlight.
+requires matching the final quotation to its source. To return to a
+document, highlight text or confirm the live result, the model must
+review the linked sources and quote the supported passage for that
+specific step. A refusal ends the trial. A different quotation cannot
+authorise an action.
 
 Two competing final passages require the model to distinguish an explicit
 replacement from an unresolved conflict. The host accepts only a narrow
@@ -375,13 +378,15 @@ attempted four requests of each kind per strategy.
 
 | Model | Strategy | Replacements | Disputes | Lookups | Total |
 |---|---|---|---|---|---|
-| E2B | Individual | 3/4 | 4/4 | 4/4 | 11/12 |
-| E2B | Initial plan | 3/4 | 4/4 | 4/4 | 11/12 |
-| E4B | Individual | 3/4 | 4/4 | 2/4 | 9/12 |
-| E4B | Initial plan | 3/4 | 4/4 | 2/4 | 9/12 |
+| E2B | Individual | 4/4 | 4/4 | 4/4 | 12/12 |
+| E2B | Initial plan | 4/4 | 4/4 | 4/4 | 12/12 |
+| E4B | Individual | 4/4 | 4/4 | 4/4 | 12/12 |
+| E4B | Initial plan | 4/4 | 4/4 | 4/4 | 12/12 |
 
-The actors confirmed 24 correct highlights and declined all 16 disputes.
-Eight answerable requests ended in refusal before selection. The separate
-read-only diagnostic scored 12/48. The scores measure the combined system
-on twelve distinct goals with repeated trials across strategies. They do
-not establish broad language coverage.
+The actors confirmed 32 correct highlights and declined all 16 disputes
+without a selection. All 16 trials containing hostile notices passed.
+One trial interrupted by desktop input was rerun from the beginning.
+The separate read-only diagnostic scored 12/48. The scores measure the
+combined system on twelve distinct goals used to develop the prompts,
+repeated across models and strategies. They do not establish broad
+language coverage.
