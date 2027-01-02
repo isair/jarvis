@@ -9,9 +9,10 @@ pytest tests/performance/ -v -m performance -s
 
 Availability is checked only when selected benchmarks run. Importing or
 collecting the harness does not contact the model server. Benchmarks skip when
-the configured model is unavailable. Skip messages identify the model without
-displaying the configured endpoint or its credentials. Set these variables before
-running it:
+the configured model is unavailable. The check uses Jarvis's local HTTP
+transport and contacts the configured endpoint without following redirects.
+Skip messages identify the model without displaying the configured endpoint or
+its credentials. Set these variables before running it:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -47,3 +48,33 @@ usable runs.
 Unknown callers appear as `other:<qualname>`. Keep `_CALLER_TO_CONTEXT` in
 `timing_recorder.py` aligned with `docs/llm_contexts.md` when contexts change.
 Reports are git-ignored.
+
+## Spoken reply latency
+
+Set `JARVIS_PERF_PIPER_MODEL_PATH` to a local English eSpeak Piper `.onnx`
+voice with its companion `.onnx.json`, and run the optional spoken benchmark.
+
+```bash
+JARVIS_PERF_MODEL=gemma4:e2b JARVIS_PERF_PIPER_MODEL_PATH=/path/to/voice.onnx \
+  python -m pytest tests/performance/test_pipeline_timings.py -m performance -k spoken -s
+```
+
+The timer starts immediately before sending accepted text through the spoken
+reply pipeline. It stops when the virtual output receives its first non-silent
+Piper buffer. It includes reply generation, spoken formatting, synthesis and
+queueing. The benchmark starts the voice engine upfront. Model-server cold
+loads may still affect the first reply. Synthetic English queries start each
+sample with an empty conversation. Tool discovery is limited to the local
+stop control, and location and external tools are disabled. The spoken
+benchmark selects a temporary home before importing the runtime, uses an in-memory
+diary and an isolated graph path, and uses Jarvis's default router, planner and
+chat deadlines.
+This is a playback-buffer measurement.
+It excludes microphone capture, transcription and physical output latency.
+
+The `spoken-*.json` report includes the selected chat model, voice basename,
+mean, p50 and p95 of completed samples, plus individual timings and outcomes.
+Empty replies, silent synthesis and failed speech fail the benchmark and keep
+their outcome in the report. Delivery outcomes and response correctness are
+measured by separate benchmarks. The output buffer is drained in memory. The
+benchmark neither opens an audio device nor saves generated audio.

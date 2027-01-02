@@ -22,24 +22,24 @@ def test_benchmark_network_is_deferred_until_selected(tmp_path, mode):
     # Keep every collection target inside the repository.
     control = Path(__file__).resolve()
     script = '''
-import importlib, os
+import importlib, json, os
 from pathlib import Path
 import requests
 marker = Path(os.environ['AVAILABILITY_MARKER'])
-def check(*args, **kwargs):
+def check(_session, method, url, **kwargs):
+    if method != 'GET' or url != os.environ['JARVIS_PERF_OLLAMA_URL'] + '/api/tags':
+        Path(os.environ['NETWORK_MARKER']).write_text('unowned request')
+        raise AssertionError('Unowned transport forbidden')
     marker.write_text('availability checked')
+    response = requests.Response()
+    response.status_code = 503
+    response._content = b''
+    response._content_consumed = True
     if os.environ['PROBE_MODE'] == 'available':
-        class Response:
-            status_code = 200
-            def json(self):
-                return {'models': [{'name': os.environ['JARVIS_PERF_MODEL']}]}
-        return Response()
-    return None
-requests.get = check
-def blocked(*args, **kwargs):
-    Path(os.environ['NETWORK_MARKER']).write_text('unowned request')
-    raise AssertionError('Unowned transport forbidden')
-requests.Session.request = blocked
+        response.status_code = 200
+        response._content = json.dumps({'models': [{'name': os.environ['JARVIS_PERF_MODEL']}]}).encode()
+    return response
+requests.Session.request = check
 if os.environ['PROBE_MODE'] == 'available':
     from jarvis.llm.ollama import OllamaBackend
     from jarvis.reply import engine
