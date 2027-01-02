@@ -18,7 +18,7 @@ cp "$assets/Cargo.lock" .
 patch -p1 -s < "$assets/decoder.patch"
 CARGO_TARGET_DIR="$work/target" RUSTFLAGS="-C target-cpu=native" cargo build --offline --locked --release --features c-api
 clang -dynamiclib -Wl,-force_load,target/release/libtinyasr.a -o models/decoder.dylib
-cp LICENSE "$assets"/{general,prefix,spectral}.npy models/
+cp LICENSE "$assets"/{general,prefix,spectral}.json models/
 if [[ -e "$root/v1" ]]; then echo "ℹ️  Version 1 already installed"; exit 0; fi
 mv models "$root/v1"
 echo "✅ TinyASR installed. Select TinyASR under Speech Recognition settings and restart Jarvis."

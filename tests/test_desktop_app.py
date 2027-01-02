@@ -1344,6 +1344,20 @@ class TestDaemonSmokeTest:
         dictation.start.side_effect = unexpected_capture
         daemon.main(smoke_test=True)
 
+    @pytest.mark.parametrize("backend", ["tinyasr", "mlx"])
+    def test_tinyasr_smoke_requires_native_decoder(self, runtime, capsys, backend):
+        daemon, _, listener, _ = runtime
+        daemon.load_settings.return_value.whisper_backend = "tinyasr"
+        listener._whisper_backend = backend
+        listener.model.transcribe.return_value = ("", None)
+        if backend == "tinyasr":
+            daemon.main(smoke_test=True)
+            assert "TinyASR silence check passed" in capsys.readouterr().out
+        else:
+            with pytest.raises(RuntimeError, match="TinyASR"):
+                daemon.main(smoke_test=True)
+            assert "SMOKE_TEST_INIT_OK" not in capsys.readouterr().out
+
     def test_smoke_test_prints_marker_and_returns(self, runtime, capsys):
         daemon, database, listener, dictation = runtime
         daemon.main(smoke_test=True)

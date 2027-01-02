@@ -57,6 +57,7 @@ def test_completed_follow_up_and_stale_context(monkeypatch):
 
     monkeypatch.setattr(tinyasr, "active_labels", lambda: ("Green Tea", "Supper"))
     listener = VoiceListener.__new__(VoiceListener)
+    listener._completed_playback_start = 1
     listener._capture_generation = 1
     listener._whisper_backend = "tinyasr"
     listener.transcribe_lock = threading.Lock()
@@ -160,3 +161,26 @@ def test_context_is_bounded_and_cannot_match_a_partial_word():
         "soup",
     )
     assert not spoken_labels("coff" + "ee " + "x" * 157, ["ee"])
+
+
+def test_routing_assets_match_decoder_dimensions():
+    from pathlib import Path
+
+    import numpy as np
+
+    from jarvis.listening.tinyasr import load_weights
+
+    assets = Path(__file__).resolve().parents[1] / "scripts" / "tinyasr"
+    for name, features in (("general", 512 * 5), ("prefix", 512 * 5), ("spectral", 24 * 17)):
+        weights = load_weights(assets, name, features)
+        assert weights.shape == (features + 1,)
+        assert np.isfinite(weights).all()
+
+
+@pytest.mark.parametrize("data", ["[0]", "[1, NaN]", "[[1, 0]]"])
+def test_unusable_routing_weights_are_rejected(tmp_path, data):
+    from jarvis.listening.tinyasr import load_weights
+
+    (tmp_path / "spectral.json").write_text(data)
+    with pytest.raises(ValueError):
+        load_weights(tmp_path, "spectral", 1)

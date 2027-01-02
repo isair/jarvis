@@ -9,7 +9,7 @@ a short candidate score and a callback before token search. Keep the callback
 alive until file destruction. Its borrowed arrays are only valid within the call.
 The local build targets this CPU. Keep the installer and runtime version together.
 
-The three float32 NumPy arrays contain linear classifier coefficients with a
+The three JSON arrays of float32 values contain linear classifier coefficients with a
 final bias. Training uses command and conversational scripts read by synthetic
 Mac voices, including speed and noise variants. The spectral screen scores
 408 features from 24 log mel bands over the speech onset. The general command

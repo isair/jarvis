@@ -1184,6 +1184,16 @@ def _start_services(cfg, *, start_capture: bool) -> None:
         voice_thread.start()
     else:
         debug_log("Smoke initialisation skips capture and global hotkeys", "jarvis")
+        if cfg.whisper_backend == "tinyasr":
+            import numpy as np
+
+            voice_thread._load_speech_backend()
+            if voice_thread._whisper_backend != "tinyasr":
+                raise RuntimeError("TinyASR unavailable during smoke test")
+            text, _ = voice_thread.model.transcribe(np.zeros(16000, dtype=np.float32))
+            if text:
+                raise RuntimeError("TinyASR produced text for silence")
+            print("  ✅ TinyASR silence check passed", flush=True)
 
     # Initialize dictation engine (hold-to-dictate)
     dictation = None

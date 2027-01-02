@@ -600,6 +600,7 @@ class VoiceListener(threading.Thread):
         # Thinking tune player
         self._tune_player: Optional = None
         self._feedback_state_owner = None
+        self._completed_playback_start = None
         self._active_playback = None
         if self.tts is not None:
             self.tts.set_playback_callbacks(self.on_playback_started, self.on_playback_finished)
@@ -678,6 +679,7 @@ class VoiceListener(threading.Thread):
     def on_playback_started(self, request, duration: float) -> None:
         """Track the exact utterance entering playback, independently of its source."""
         with self._audio_state_lock:
+            self._completed_playback_start = None
             self._active_playback = request
             energy = self._recent_audio_energy
             baseline = sum(energy) / len(energy) if energy else 0.0045
@@ -689,6 +691,8 @@ class VoiceListener(threading.Thread):
             if self._active_playback is request:
                 self._active_playback = None
                 self.echo_detector.track_tts_finish()
+                if outcome == "completed":
+                    self._completed_playback_start = self.echo_detector._tts_start_time
 
     def activate_hot_window(self) -> None:
         """Activate hot window after TTS completion."""
@@ -2740,7 +2744,7 @@ class VoiceListener(threading.Thread):
         """Only bias an English follow-up to the same completed playback."""
         echo = self.echo_detector
         if (job is None or job.captured_during_tts or not self.tts
-                or not 0 < job.captured_tts_start_time == echo._tts_start_time
+                or not 0 < job.captured_tts_start_time == self._completed_playback_start
                 or not echo._tts_start_time <= echo._last_tts_finish_time <= job.start_time
                 or not self.state_manager.was_speech_during_hot_window(job.start_time, job.end_time)
                 or self.tts.is_speaking()):
@@ -2749,7 +2753,7 @@ class VoiceListener(threading.Thread):
             from .tinyasr import active_labels, spoken_labels
             labels = spoken_labels(echo._last_tts_text or "", active_labels())
             if (job.capture_generation == self._capture_generation
-                    and echo._tts_start_time == job.captured_tts_start_time):
+                    and echo._tts_start_time == job.captured_tts_start_time == self._completed_playback_start):
                 return labels
         except Exception as exc:
             debug_log(f"Timer vocabulary unavailable ({type(exc).__name__})", "voice")

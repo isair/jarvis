@@ -298,6 +298,14 @@ class _Decoder:
             self.gate = None
 
 
+def load_weights(root, name, features):
+    data = json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
+    weights = np.asarray(data, dtype=np.float32)
+    if weights.shape != (features + 1,) or not np.isfinite(weights).all():
+        raise ValueError("Invalid TinyASR routing weights")
+    return weights
+
+
 class TinyASR:
     """Route likely English commands using the first segment's encoder frames."""
 
@@ -306,17 +314,9 @@ class TinyASR:
             raise OSError("The experimental runtime requires an Apple Silicon Mac")
         root = Path.home() / ".jarvis/tinyasr/v1"
         lib = c.CDLL(str(root / "decoder.dylib"))
-        self.spectral, self.general, self.prefix = (
-            np.load(root / (name + ".npy"), allow_pickle=False)
-            for name in ("spectral", "general", "prefix")
-        )
-        for weights, size in (
-            (self.spectral, 409),
-            (self.general, 2561),
-            (self.prefix, 2561),
-        ):
-            if weights.shape != (size,) or not np.isfinite(weights).all():
-                raise ValueError("Invalid TinyASR routing weights")
+        self.spectral = load_weights(root, "spectral", 24 * 17)
+        self.general = load_weights(root, "general", 512 * 5)
+        self.prefix = load_weights(root, "prefix", 512 * 5)
         wake = wake_word.encode()
         self.auto = _Decoder(lib, root, wake, auto=True)
         self.full = _Decoder(lib, root, wake, auto=False)
