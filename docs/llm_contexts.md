@@ -1373,6 +1373,7 @@ sentence. It cannot choose an app, quote or action. Missing local weights
 or inconclusive scores prevent selection. The English grammar and model
 refusal checks remain in force. This adds no generative calls.
 
-The `--suite multilingual` catalogue uses the unfamiliar prose evaluation's
-read-only diagnostic, visit budget and generative call limits. The same
-classifier and thresholds apply across models and visit strategies.
+The `multilingual` and `handoffs` suites use the unfamiliar prose
+evaluation's read-only diagnostic, visit budget and generative call
+limits. The same classifier and thresholds apply across models and
+visit strategies.

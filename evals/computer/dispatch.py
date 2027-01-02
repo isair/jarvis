@@ -449,18 +449,27 @@ def main():
     )
     parser.add_argument(
         "--suite",
-        choices=("freight", "transfer", "prose", "unfamiliar", "multilingual"),
+        choices=(
+            "freight",
+            "transfer",
+            "prose",
+            "unfamiliar",
+            "multilingual",
+            "handoffs",
+        ),
         default="freight",
     )
     args = parser.parse_args()
     baseline = inputs()
     from evals.computer.reconcile import Catalogue
 
-    diagnostic = args.suite in ("unfamiliar", "multilingual")
+    diagnostic = args.suite in ("unfamiliar", "multilingual", "handoffs")
     if diagnostic:
         from evals.computer.unfamiliar import reader, trial
 
-        if args.suite == "multilingual":
+        if args.suite == "handoffs":
+            from evals.computer.handoffs import SUITES
+        elif args.suite == "multilingual":
             from evals.computer.languages import SUITES
         else:
             from evals.computer.unfamiliar import SUITES

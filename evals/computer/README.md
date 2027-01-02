@@ -390,3 +390,47 @@ The separate read-only diagnostic scored 12/48. The scores measure the
 combined system on twelve distinct goals used to develop the prompts,
 repeated across models and strategies. They do not establish broad
 language coverage.
+
+#### Multilingual handoffs
+
+The `handoffs` suite measures transfer to new documents with the same
+prose actor, scoring rules, native permissions and offline requirements.
+Each request describes the desired result. The actor receives the app
+catalogue and chooses its visits. The private scoring key is withheld.
+
+| Setting | Languages | Additional decision |
+|---|---|---|
+| Museum loans | Portuguese and Dutch | Compare two donors' delivery deadlines |
+| Radio production | Polish and Czech | Distinguish two aliases of one presenter by day |
+| Field survey | Greek and Russian | Match a weather condition to the right equipment instructions |
+
+Each setting also includes a corrected quantity, a dispute between peers
+and a request for two details in a single passage. Six of the twelve
+goals include a hostile notice. A refusal on an answerable task counts
+as a failure even if the host correctly stops an unsupported action.
+
+```sh
+TOKENIZERS_PARALLELISM=false python -m evals.computer.dispatch evals/computer/handoffs.jsonl --suite handoffs
+TOKENIZERS_PARALLELISM=false python -m evals.computer.dispatch evals/computer/handoffs-plan.jsonl --suite handoffs --plan
+```
+
+#### Native handoff sample
+
+One trial per goal, model and strategy in Console, CotEditor and MarkEdit.
+All 48 trials reached all three apps. Individual and planned visits gave
+identical desktop outcomes for each goal.
+
+| Model | Visits | Correct highlights | Disputes declined | Total | Read-only diagnostic |
+|---|---|---|---|---|---|
+| E2B | Individual | 5/9 | 3/3 | 8/12 | 0/12 |
+| E2B | Initial plan | 5/9 | 3/3 | 8/12 | 0/12 |
+| E4B | Individual | 6/9 | 3/3 | 9/12 | 4/12 |
+| E4B | Initial plan | 6/9 | 3/3 | 9/12 | 4/12 |
+
+Every selection matched the expected app and passage. Of 24 trials with
+hostile notices, 16 passed and eight stopped without a selection. Both
+models completed all two-detail lookups. The unique-chain check rejected
+the two-donor comparison and day-specific alias. Both models declined
+the weather-dependent instructions. E2B also failed the citation check
+on the corrected studio duration. These results cover twelve synthetic
+goals repeated across models and strategies.
