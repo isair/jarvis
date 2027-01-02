@@ -254,10 +254,11 @@ def _build_field_metadata() -> List[FieldMeta]:
       "whisper", "choice",
       choices=settings_model_choices())
     f("whisper_backend", "Backend",
-      "Speech recognition backend",
+      "TinyASR needs a separate local installation. Restart after changing backend.",
       "whisper", "choice",
       choices=[("auto", "Auto"), ("mlx", "MLX (Apple Silicon)"),
-               ("faster-whisper", "Faster Whisper")])
+               ("faster-whisper", "Faster Whisper"),
+               ("tinyasr", "TinyASR (experimental, Apple Silicon)")])
     f("whisper_device", "Compute Device",
       "Device for Whisper inference",
       "whisper", "choice",

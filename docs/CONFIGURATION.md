@@ -83,7 +83,34 @@ is ready. The first LLM-backed request after startup or idle may be slower.
 </details>
 
 <details>
-<summary><strong>Speech Recognition (Whisper)</strong></summary>
+<summary><strong>Speech Recognition</strong></summary>
+
+#### Experimental TinyASR
+
+Whisper Medium with automatic backend selection is the default. TinyASR is
+available for source builds on Apple Silicon with Git, Rust (stable) and the
+Xcode Command Line Tools. It recognises English, Russian and Ukrainian. Keep
+Whisper for other languages or when exact command wording matters.
+
+From the Jarvis checkout, obtain the [TinyASR source](https://github.com/dkaraush/tinyasr)
+and run the local installer. The clone needs network access. The build uses a
+pinned revision from the supplied checkout and runs offline.
+
+```sh
+git clone https://github.com/dkaraush/tinyasr.git ../tinyasr
+bash scripts/tinyasr/install.sh ../tinyasr
+```
+
+In **Settings → Speech Recognition → Backend**, select **TinyASR (experimental,
+Apple Silicon)** and restart. The equivalent config entry is `"whisper_backend": "tinyasr"`.
+Choose **Auto** and restart to switch back. The setup wizard configures Whisper,
+which remains the fallback if the local runtime cannot load. Keep the selected
+Whisper model cached for offline fallback. TinyASR files live in `~/.jarvis/tinyasr/v1`.
+
+Voice and dictation share one recogniser. During an English follow-up, Jarvis
+can favour up to three active timer names it just said. Dictation and short
+replies under one second receive no timer names. Whisper confidence thresholds
+apply only to Whisper. The usual voice activity, wake and intent checks still apply.
 
 #### Language Modes
 - **Multilingual** (default, 99 languages): `"whisper_model": "medium"`
@@ -179,7 +206,7 @@ Hold a hotkey to record speech, release to paste the transcription into your edi
 | **Linux** | Ctrl + Alt |
 
 - 🔒 **100% offline**: your speech never leaves your machine (unlike cloud dictation services)
-- 🧠 **Shared Whisper model**: uses the same speech recognition as voice input, no extra memory
+- 🧠 **Shared speech model**: uses the same speech recognition as voice input, no extra memory
 - ⚡ **Local transcription**: no remote transcription service required
 - 📋 **Universal paste**: works in any app that accepts `Ctrl+V` / `Cmd+V`
 - 🔇 **Non-intrusive**: main voice listener pauses automatically during dictation

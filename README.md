@@ -141,6 +141,10 @@ Jarvis is developed primarily on macOS. Windows and Linux behaviour may differ. 
 
 ## Configuration
 
+Whisper Medium is the default for voice and dictation. On Apple Silicon,
+[experimental TinyASR](docs/CONFIGURATION.md#experimental-tinyasr) offers a smaller
+local alternative for English, Russian and Ukrainian. It requires a separate build.
+
 Most people can use **Settings** from the tray. If another editor changes a setting while the window is open, reopen Settings before saving. Advanced setups can edit `~/.config/jarvis/config.json`.
 
 Make a sustained “shhh” sound to interrupt a spoken reply. Set `shush_detection_enabled` to `false` to turn off this shortcut. Spoken stop commands remain available.

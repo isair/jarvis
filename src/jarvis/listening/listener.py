@@ -513,7 +513,7 @@ class VoiceListener(threading.Thread):
         self._first_utterance = True  # Suppress turn separator before the very first transcription
 
         # Audio processing components
-        self._whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
+        self._whisper_backend: Optional[str] = None
         self._whisper_device: Optional[str] = None  # "cpu" or "cuda" (resolved from CTranslate2)
         self._mlx_model_repo: Optional[str] = None  # For MLX backend
         self.model: Optional[Any] = None  # WhisperModel for faster-whisper, None for MLX
@@ -600,6 +600,7 @@ class VoiceListener(threading.Thread):
         # Thinking tune player
         self._tune_player: Optional = None
         self._feedback_state_owner = None
+        self._completed_playback_start = None
         self._active_playback = None
         if self.tts is not None:
             self.tts.set_playback_callbacks(self.on_playback_started, self.on_playback_finished)
@@ -678,6 +679,7 @@ class VoiceListener(threading.Thread):
     def on_playback_started(self, request, duration: float) -> None:
         """Track the exact utterance entering playback, independently of its source."""
         with self._audio_state_lock:
+            self._completed_playback_start = None
             self._active_playback = request
             energy = self._recent_audio_energy
             baseline = sum(energy) / len(energy) if energy else 0.0045
@@ -689,6 +691,8 @@ class VoiceListener(threading.Thread):
             if self._active_playback is request:
                 self._active_playback = None
                 self.echo_detector.track_tts_finish()
+                if outcome == "completed":
+                    self._completed_playback_start = self.echo_detector._tts_start_time
 
     def activate_hot_window(self) -> None:
         """Activate hot window after TTS completion."""
@@ -1499,7 +1503,11 @@ class VoiceListener(threading.Thread):
                 continue
             decode_started = time.monotonic()
             try:
-                text, language, low_confidence_events = self._transcribe_audio(job.audio)
+                if self._whisper_backend == "tinyasr":
+                    result = self._transcribe_audio(job.audio, job=job)
+                else:
+                    result = self._transcribe_audio(job.audio)
+                text, language, low_confidence_events = result
             except Exception as exc:
                 debug_log(f"transcription worker error: {exc}", "voice")
                 text, language, low_confidence_events = "", None, ()
@@ -1525,7 +1533,7 @@ class VoiceListener(threading.Thread):
 
     def _report_transcription_performance(self, audio_seconds: float, decode_seconds: float) -> None:
         """Warn once when several usable speech samples decode slower than real time."""
-        if self._slow_transcription_warned:
+        if self._slow_transcription_warned or self._whisper_backend == "tinyasr":
             return
         if audio_seconds < 1.0:
             self._slow_transcription_streak = 0
@@ -1653,10 +1661,31 @@ class VoiceListener(threading.Thread):
         except Exception as exc:
             self._audio_callback_error = str(exc)
 
+    def _load_speech_backend(self) -> None:
+        """Resolve the recogniser before starting the shared transcription worker."""
+        self._whisper_backend = self._determine_whisper_backend()
+
+        if self._whisper_backend == "tinyasr":
+            try:
+                from .tinyasr import TinyASR
+                self.model = TinyASR(self.cfg.wake_word)
+                debug_log("Loaded local TinyASR runtime", "voice")
+                print("  ✅ TinyASR ready (experimental)", flush=True)
+            except Exception as exc:
+                debug_log(f"TinyASR unavailable ({type(exc).__name__})", "voice")
+                print("  ⚠️  Check the TinyASR installation. Using Whisper instead.", flush=True)
+                self._whisper_backend = self._select_whisper("auto")
+
     def _determine_whisper_backend(self) -> str:
         """Determine which Whisper backend to use based on config and availability."""
         backend_pref = getattr(self.cfg, "whisper_backend", "auto")
 
+        if backend_pref == "tinyasr":
+            return "tinyasr"
+        return self._select_whisper(backend_pref)
+
+    @staticmethod
+    def _select_whisper(backend_pref: str) -> str:
         if backend_pref == "mlx":
             if MLX_WHISPER_AVAILABLE:
                 return "mlx"
@@ -2000,12 +2029,11 @@ class VoiceListener(threading.Thread):
         self._llm_warmup_started_at = time.time()
         self._llm_warmup_threads = self._start_llm_warmup()
 
-        # Determine and initialise Whisper backend
-        self._whisper_backend = self._determine_whisper_backend()
+        self._load_speech_backend()
         model_name = getattr(self.cfg, "whisper_model", "small")
 
         # Validate large-v3-turbo support for faster-whisper backend
-        if model_name == "large-v3-turbo" and self._whisper_backend != "mlx":
+        if model_name == "large-v3-turbo" and self._whisper_backend == "faster-whisper":
             if not whisper_capabilities.is_faster_whisper_turbo_supported():
                 debug_log(
                     "faster-whisper does not support large-v3-turbo, "
@@ -2067,7 +2095,7 @@ class VoiceListener(threading.Thread):
                     if is_rate_limited:
                         print("  💡 HuggingFace is rate limiting downloads. Please wait a few minutes and restart.", flush=True)
                     return
-        else:
+        elif self._whisper_backend == "faster-whisper":
             # faster-whisper backend
             if not FASTER_WHISPER_AVAILABLE:
                 debug_log("faster-whisper not available", "voice")
@@ -2665,7 +2693,7 @@ class VoiceListener(threading.Thread):
             self._transcription_jobs_q.put_nowait(job)
         except queue.Full:
             debug_log("transcription backlog full; utterance discarded", "voice")
-            print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)
+            print("  ⚠️  Speech recognition is behind; this utterance was not transcribed.", flush=True)
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
     def _decode_faster_whisper(self, audio):
@@ -2712,11 +2740,35 @@ class VoiceListener(threading.Thread):
             debug_log("Whisper speech guard returned no segments", "voice")
         return decoded, info
 
-    def _transcribe_audio(self, audio) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
-        """Run Whisper and return filtered text, language and rejection events."""
+    def _timer_vocabulary(self, job) -> tuple[str, ...]:
+        """Only bias an English follow-up to the same completed playback."""
+        echo = self.echo_detector
+        if (job is None or job.captured_during_tts or not self.tts
+                or not 0 < job.captured_tts_start_time == self._completed_playback_start
+                or not echo._tts_start_time <= echo._last_tts_finish_time <= job.start_time
+                or not self.state_manager.was_speech_during_hot_window(job.start_time, job.end_time)
+                or self.tts.is_speaking()):
+            return ()
+        try:
+            from .tinyasr import active_labels, spoken_labels
+            labels = spoken_labels(echo._last_tts_text or "", active_labels())
+            if (job.capture_generation == self._capture_generation
+                    and echo._tts_start_time == job.captured_tts_start_time == self._completed_playback_start):
+                return labels
+        except Exception as exc:
+            debug_log(f"Timer vocabulary unavailable ({type(exc).__name__})", "voice")
+        return ()
+
+    def _transcribe_audio(self, audio, *, job=None) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
+        """Return filtered text, language and rejection events."""
         detected = None
         low_confidence_events = []
         try:
+            if self._whisper_backend == "tinyasr":
+                with self.transcribe_lock:
+                    labels = self._timer_vocabulary(job) if job is not None else ()
+                    text, language = self.model.transcribe(audio, labels)
+                    return text, language, ()
             if self._whisper_backend == "mlx":
                 # MLX Whisper transcription
                 with self.transcribe_lock:

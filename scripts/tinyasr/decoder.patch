@@ -1,0 +1,145 @@
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -2217,7 +2217,7 @@
+         lang: usize,
+         beam: usize,
+         ctx: Option<&crate::context::ContextGraph>,
+-    ) -> Vec<Token> {
++    ) -> Vec<Hyp> {
+         let ep = self.joiner.enc.apply(enc, t);
+         let mut ihc = IhCache::default();
+         let (out, ids) = &self.joiner.out[lang];
+@@ -2350,7 +2350,7 @@
+                 h.logp += cg.finalize(h.ctx);
+             }
+         }
+-        Model::best(&done)
++        done
+     }
+
+     fn start_beam(&self, lang: usize) -> Vec<Hyp> {
+@@ -2429,7 +2429,7 @@
+         let search = || {
+             if beam > 1 {
+                 if let Some(dur) = &self.dur {
+-                    return self.beam_tdt(dur, enc, te, lang, beam, ctx);
++                    return Model::best(&self.beam_tdt(dur, enc, te, lang, beam, ctx));
+                 }
+                 let mut hyps = self.start_beam(lang);
+                 self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
+@@ -2764,3 +2764,27 @@
+         assert!(Model::from_bytes(&bad).is_err());
+     }
+ }
++
++impl Model {
++    /// Strongest lexical alternative and its log-score deficit relative to the winner.
++    pub(crate) fn short_candidate(&self, audio: &[f32], lang: usize) -> Option<(String, f32)> {
++        let (enc, te) = self.encode_audio(audio, lang)?;
++        let mut hyps = if let Some(dur) = &self.dur {
++            self.beam_tdt(dur, &enc, te, lang, 8, None)
++        } else {
++            let mut paths = self.start_beam(lang);
++            self.beam_rnnt(&enc, te, lang, &mut paths, 0, 8, None);
++            paths
++        };
++        hyps.sort_by(|a, b| b.logp.total_cmp(&a.logp));
++        let best = hyps.first()?.logp;
++        for hyp in hyps {
++            let text = crate::text::words(&self.pieces, &hyp.toks, 0.0)
++                .into_iter().map(|w| w.w).collect::<Vec<_>>().join(" ");
++            if text.chars().any(char::is_alphanumeric) {
++                return Some((text, best - hyp.logp));
++            }
++        }
++        None
++    }
++}
+--- a/src/file.rs
++++ b/src/file.rs
+@@ -46,6 +46,7 @@
+     pending: alloc::collections::VecDeque<Vec<Word>>, // multi-piece lookahead (~4 pieces) when tinypar is bound
+     ctx_graph: Option<crate::context::ContextGraph>, // context biasing
+     eof: bool,
++    pub(crate) gate: Option<extern "C" fn(*const f32, usize, *const i64, usize) -> i32>,
+ }
+
+ impl<'m> Transcription<'m> {
+@@ -61,7 +62,7 @@
+             vad: VadState::new(), vad_in: false, vad_done: 0,
+             lang, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
+             para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(),
+-            ctx_graph: None, eof: false,
++            ctx_graph: None, eof: false, gate: None,
+         })
+     }
+
+@@ -332,12 +333,24 @@
+             let last = !end && self.audio_eof && b >= n; // the audio ends inside the sentence
+             let a = self.open0.saturating_sub(self.ctx).max(self.base_frame);
+             let cg = self.ctx_graph.as_ref();
+-            let (tk, map) = match pre {
+-                Some((map, (enc, te))) => (self.m.asr.search(&enc, te, self.lang, self.beam, false, cg), map),
++            // Let a single callback inspect the very same frames used by search.
++            let (map, frames) = match pre {
++                Some((map, e)) => (map, Some(e)),
+                 None => {
+                     let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
+-                    (self.m.asr.full(&x, self.lang, self.beam, false, cg), map)
+-                }
++                    (map, self.m.asr.encode_audio(&x, self.lang))
++                }
++            };
++            let tk = if let Some((enc, te)) = frames {
++                if let Some(gate) = self.gate.take() {
++                    if enc.len() != te * 512 || gate(enc.as_ptr(), te, map.as_ptr(), map.len()) == 0 {
++                        self.eof = true;
++                        return None;
++                    }
++                }
++                self.m.asr.search(&enc, te, self.lang, self.beam, false, cg)
++            } else {
++                Vec::new()
+             };
+             let tk: Vec<Token> = if map.is_empty() {
+                 Vec::new()
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -619,3 +619,37 @@
+         );
+     }
+ }
++
++/// Diagnostic candidate for a brief, independently speech-gated recording.
++/// # Safety
++/// f is a live, exclusively borrowed file, pcm points to n floats, and gap is writable.
++/// The returned text belongs to f and is valid until its next call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_short_candidate(
++    f: *mut CFile, pcm: *const f32, n: usize, gap: *mut f32,
++) -> *const c_char {
++    let Some(f) = (unsafe { f.as_mut() }) else { return core::ptr::null() };
++    if gap.is_null() || pcm.is_null() || n > 32000 { return core::ptr::null() }
++    let audio = unsafe { samples(pcm,n) };
++    let Ok(lang) = f.m.one_lang(f.f.lang()) else { return core::ptr::null() };
++    let candidate = f.m.with_threads(|| f.m.asr.short_candidate(audio,lang));
++    if let Some((text, deficit)) = candidate {
++        unsafe { *gap = deficit };
++        return put(&mut f.out, &text);
++    }
++    core::ptr::null()
++}
++
++/// # Safety
++/// The exclusively borrowed file and callback must remain live through the next
++/// pull or destruction. The callback may read the frames and map only while
++/// executing and must not unwind or re-enter this recogniser.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_gate(
++    f: *mut CFile,
++    callback: extern "C" fn(*const f32, usize, *const i64, usize) -> i32,
++) {
++    if let Some(f) = unsafe { f.as_mut() } {
++        f.f.gate = Some(callback);
++    }
++}
