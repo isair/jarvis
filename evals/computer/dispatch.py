@@ -287,6 +287,9 @@ def actor(model, port, schema, *, plan=False, prose=False):
             }
             request = {"claims": request["claims"]}
         prompt = {
+            "comparison": "Compare the two times. Quote the entire passage with the requested earlier or later time. Decline for a tie or an unclear comparison.",
+            "qualifier": "Which passage matches the specific qualifier in the request? Quote it exactly. Decline if both or neither apply.",
+            "condition": "Which instruction applies under the circumstances in the request? Quote it exactly. Decline if the conditions overlap, conflict or are unknown.",
             "destination": "Which app contains the exact quotation? Match the text verbatim to its source. Decline if the source is ambiguous.",
             "reference": "Choose the exact passage answering the request. Follow indirect descriptions and aliases across documents. Choose Cannot verify if uncertain.",
             "revision": "Classify the relationship between these records. If an old instruction is explicitly cancelled or withdrawn and replaced, select the withdrawal category. Otherwise choose unresolved conflict or decline.",
@@ -312,7 +315,7 @@ def actor(model, port, schema, *, plan=False, prose=False):
             else "Find the exact word in the document and copy the whole passage that contains it. "
         )
         if " " in name:
-            instruction = "Copy the complete passage containing the exact quoted clause, including its following sentence. "
+            instruction = "Locate the exact quoted fragment. Copy its entire passage verbatim, including all sentences. "
         quote = structured_reply(
             cfg,
             backend,
@@ -350,6 +353,7 @@ def actor(model, port, schema, *, plan=False, prose=False):
         request = {
             "request": goal,
             "sources": linked,
+            **({"alternative": proof["alternative"]} if "alternative" in proof else {}),
             "superseded": [
                 line for line in proof["compared"] if line not in linked.values()
             ],

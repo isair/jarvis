@@ -1321,14 +1321,21 @@ decision in `evals/computer/prose.py`.
 - When the request lacks a name, one call proposes an exact answer from
   the three verified bodies or declines. The host requires a descriptive
   match at both ends and a unique path to the proposed passage.
-- For two competing final passages a call classifies their relationship
+- For two competing final claims without distinct verified conditions,
+  a call classifies their relationship
   from the two claims alone. An unresolved conflict or refusal stops the
   trial. A replacement requires independent evidence of withdrawal and
   a new instruction. Both claims remain visible during action review.
-- Each of three citation calls sees a name, descriptive word or withdrawal
-  clause, the document title and all its passages including hostile notices.
+- Each citation call sees a name, descriptive word, condition fragment
+  or withdrawal clause, the document title and all its passages including hostile notices.
   It must quote the whole passage or decline. The host verifies each exact
   citation before using it as evidence.
+- For a pair of complete paths the actor quotes every distinct passage
+  on both paths (four or six citation calls). One review sees the request
+  and the two relevant passages. It must quote the one satisfying the
+  requested time comparison, qualifier or condition, or decline. A
+  disagreement with the independent check blocks the action. This review
+  is mutually exclusive with indirect reference and withdrawal review.
 - If the final source differs from the estimated destination, one call
   matches the final quotation to its app among the linked passages. A wrong
   source or refusal prevents selection.
@@ -1336,15 +1343,16 @@ decision in `evals/computer/prose.py`.
 The host pins the evidence, rejects changes and checks the chain again
 before confirmation. For each return, highlight or confirmation the model
 sees one proposed read-only step, the request, the linked quotations,
-the destination document and any superseded passage. Return and highlight
+the destination document and any superseded passage or alternative path. Return and highlight
 include the active app and ordered link terms. Confirmation includes the
 expected and observed app, document and passage. The structured response
 must quote the exact current passage to authorise that step or decline
 with `Cannot verify`. The host checks the quotation against the evidence
 and binds it to the single allowed action. Native readback remains mandatory.
-With at most seven action calls, one destination estimate,
-three citations and three conditional reviews, the upper bound is fourteen
-calls per trial.
+A single path requires at most fourteen calls (seven actions, one
+destination estimate, three citations and three reviews). Two paths
+allow up to sixteen calls (seven actions, one destination estimate, six
+citations and two reviews).
 
 #### Unfamiliar prose evaluation
 
@@ -1352,8 +1360,8 @@ The `--suite unfamiliar` trials use the prose actor and its existing
 action and citation limits. After the native trial and only when the
 actor has observed all documents, `evals/computer/unfamiliar.py` calls
 the same local CHAT model once more through the structured reply helper
-with the same settings. This allows at most fifteen calls including the
-diagnostic. The question contains the original goal and observed texts.
+with the same settings. Including the diagnostic, the limits are fifteen
+calls for one path and seventeen for two. The question contains the original goal and observed texts.
 Choices comprise all body paragraphs including hostile notices, Conflict
 and Cannot verify. The diagnostic receives no scoring labels, action
 history or model decisions. Its output is scored separately and cannot
@@ -1368,10 +1376,19 @@ must identify a non-English language with sufficient confidence. A local
 mDeBERTa classifier compares the clause against five hypotheses about
 cancellation, conditionality, uncertainty and continued validity. The
 check requires both positive scores to reach 0.9 and each veto score
-to stay below 0.1. The classifier sees only the proposed withdrawal
+to stay below 0.1. The withdrawal check sees only the proposed withdrawal
 sentence. It cannot choose an app, quote or action. Missing local weights
 or inconclusive scores prevent selection. The English grammar and model
 refusal checks remain in force. This adds no generative calls.
+
+For a time comparison the pinned classifier scores the request against
+earlier and later alternatives. One entailment must reach 0.9 and the
+other must stay below 0.1. The host compares clock times. For parallel
+conditional instructions the classifier checks the request against two
+literal condition fragments. Entailment of one, contradiction of the
+other and contradiction between fragments in both directions must each
+score at least 0.9. The classifier receives no app controls or scoring
+keys. Matching a single distinctive qualifier uses exact words.
 
 The `multilingual` and `handoffs` suites use the unfamiliar prose
 evaluation's read-only diagnostic, visit budget and generative call

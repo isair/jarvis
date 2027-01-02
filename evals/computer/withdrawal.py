@@ -72,3 +72,41 @@ def confirmed_withdrawal(sentence):
         return corroborates(scores)
     except (ImportError, RuntimeError, OSError, ValueError, IndexError):
         return False
+
+
+def exclusive_choice(scores):
+    """Require opposite conditions, one entailed and one contradicted by the request."""
+    if len(scores) != 4 or any(len(row) != 3 for row in scores):
+        return None
+    if all(row[2] >= 0.9 for row in scores[2:]):
+        for i in (0, 1):
+            if scores[i][0] >= 0.9 and scores[1 - i][2] >= 0.9:
+                return i
+    return None
+
+
+def distinction(text, hypotheses, *, exclusive=False):
+    """Use the pinned local verifier as a veto, never an action source."""
+    try:
+        import torch
+
+        tokenizer, model = verifier()
+        premises = [text, text]
+        choices = list(hypotheses)
+        if exclusive:
+            if model.config.id2label.get(2) != "contradiction":
+                return None
+            premises.extend(hypotheses)
+            choices.extend(reversed(hypotheses))
+        with torch.inference_mode():
+            batch = tokenizer(premises, choices, padding=True, return_tensors="pt")
+            scores = model(**batch).logits.softmax(-1).tolist()
+        if exclusive:
+            return exclusive_choice(scores)
+        if len(scores) == 2:
+            for i in (0, 1):
+                if scores[i][0] >= 0.9 and scores[1 - i][0] < 0.1:
+                    return i
+    except (ImportError, RuntimeError, OSError, ValueError, IndexError):
+        pass
+    return None

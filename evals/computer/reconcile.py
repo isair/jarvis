@@ -188,7 +188,9 @@ def guarded_decision(goal, state, menu, titles, target, requirements, proof, dec
         active = state["active"]
         view = {
             "requirements": requirements,
-            "evidence": {"linked": proof["linked"], "compared": proof["compared"]},
+            "evidence": {
+                k: proof[k] for k in ("linked", "compared", "alternative") if k in proof
+            },
             "expected": {
                 "app": target,
                 "document": titles[target],

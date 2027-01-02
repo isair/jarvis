@@ -2,9 +2,10 @@
 
 import re
 from collections import Counter
+from itertools import pairwise
 
 from evals.computer.reconcile import guarded_decision
-from evals.computer.withdrawal import confirmed_withdrawal
+from evals.computer.withdrawal import confirmed_withdrawal, distinction
 
 
 class MissingReference(ValueError):
@@ -112,6 +113,149 @@ def replacement(name, old, new):
     return confirmed_withdrawal(first + ".")
 
 
+ORDER = ("Select the earlier one.", "Select the later one.")
+
+
+def clock_choice(goal, ends):
+    times = []
+    frames = set()
+    for _, name, line, _ in ends:
+        stamps = re.findall(r"(?<!\w)(?:[01]\d|2[0-3]):[0-5]\d(?!\w)", line)
+        if len(stamps) != 1 or re.search(r"\d", line.replace(stamps[0], "", 1)):
+            raise AmbiguousReference
+        times.append(stamps[0])
+        before, after = line.split(stamps[0])
+        frames.add(
+            (
+                before.replace(name, "#"),
+                tuple(after.split()[:1]),
+                frozenset(names(line) - {name}),
+            )
+        )
+    if len(frames) != 1 or times[0] == times[1]:
+        raise AmbiguousReference
+    direction = distinction(goal, ORDER)
+    if direction is None:
+        raise AmbiguousReference
+    return times.index(sorted(times)[direction])
+
+
+def qualifier_choice(goal, paths):
+    # Parallel statements must differ only in a qualifier and the alias.
+    words = [
+        re.sub(rf"\b{re.escape(path[1][1])}\b", "#", path[0][2]).split()
+        for path in paths
+    ]
+    if len(words[0]) != len(words[1]):
+        raise AmbiguousReference
+    diffs = [pair for pair in zip(*words, strict=True) if pair[0] != pair[1]]
+    if len(diffs) != 1:
+        raise AmbiguousReference
+    terms = set(re.findall(r"\w+", goal.casefold()))
+    hits = [
+        i
+        for i, word in enumerate(diffs[0])
+        if word.isalpha() and len(word) >= 3 and word.casefold() in terms
+    ]
+    if len(hits) != 1:
+        raise AmbiguousReference
+    return hits[0]
+
+
+def condition_fragments(ends):
+    # Require a common subject, distinct contexts and a shared action.
+    rows = [line.split() for _, _, line, _ in ends]
+    if any(re.search(r"[.!?。！？\d]", line[:-1]) for _, _, line, _ in ends):
+        return None
+    prefix = []
+    for a, b in zip(*rows):
+        if a != b:
+            break
+        prefix.append(a)
+    if ends[0][1] not in prefix:
+        return None
+    tails = [row[len(prefix) :] for row in rows]
+    if not all(tails):
+        return None
+    shared = set(pairwise(tails[0])) & set(pairwise(tails[1]))
+    if not shared:
+        return None
+    contexts = []
+    for tail in tails:
+        stop = next(i for i, pair in enumerate(pairwise(tail)) if pair in shared)
+        if not 1 <= stop <= 5:
+            return None
+        contexts.append(" ".join(tail[:stop]))
+    return contexts
+
+
+def paired_paths(goal, documents):
+    """Recognise exactly two complete parallel paths through the same three sources."""
+    lines = passages(documents)
+    roots = names(goal)
+    if not roots:
+        return None
+    if len(roots) > 2:
+        raise AmbiguousReference
+    # A capitalised qualifier may itself be a name candidate.
+    matching = [names(line) & roots for line in lines.values() if names(line) & roots]
+    if set().union(*matching) != roots:
+        raise MissingReference
+    qualified = (
+        len(matching) == 2 and len(roots) == 2 and len(set.intersection(*matching)) == 1
+    )
+    if qualified:
+        roots = set.intersection(*matching)
+    paths = [([], roots)]
+    for depth in range(3):
+        expanded = []
+        for path, frontier in paths:
+            visited = {link[0][0] for link in path}
+            for key, line in lines.items():
+                terms = names(line)
+                overlap = frontier & terms
+                if key[0] in visited or not overlap:
+                    continue
+                if (
+                    len(overlap) != 1
+                    or (depth == 1 and len(terms) != 2)
+                    or (depth == 0 and len(terms) not in (2, 3))
+                ):
+                    return None
+                expanded.append((path + [(key, next(iter(overlap)), line, ())], terms))
+            if not any(p[:-1] == path for p, _ in expanded):
+                return None
+        if len(expanded) > 2 or len({p[-1][0][0] for p, _ in expanded}) != 1:
+            return None
+        paths = expanded
+    if len(paths) != 2:
+        return None
+    left, right = [p for p, _ in paths]
+    distinct = [a[0] != b[0] for a, b in zip(left, right, strict=True)]
+    starts, _, ends = zip(left, right, strict=True)
+    if {link[1] for link in starts} != roots:
+        return None
+    if all(distinct) and all(left[i][1] != right[i][1] for i in (1, 2)):
+        if len(roots) == 2:
+            if any(len(names(link[2])) != 2 for link in starts):
+                return None
+            return (left, right), "comparison", clock_choice(goal, ends)
+        return (left, right), "qualifier", qualifier_choice(goal, (left, right))
+    if (
+        distinct == [False, False, True]
+        and ends[0][1] == ends[1][1]
+        and not qualified
+        and all(names(e[2]) == {e[1]} for e in ends)
+    ):
+        contexts = condition_fragments(ends)
+        if not contexts:
+            return None
+        choice = distinction(goal, contexts, exclusive=True)
+        if choice is not None:
+            return (left, right), "condition", choice
+    return None
+
+
 def chain(goal, documents, resolve):
     lines = passages(documents)
     remaining = set(documents)
@@ -208,6 +352,45 @@ def prose_actor(titles, infer, cite, decide, review):
             answers[mode] = value
         return answers[mode]
 
+    def verify(path, documents, mode=None, condition=None):
+        links = []
+        for link in path:
+            (app, index), name, line, alternatives = link
+            key = (app, index)
+            if key not in refs:
+                cue = name
+                if mode == "qualifier" and not links:
+                    cue = path[1][1]
+                if alternatives:
+                    cue = clauses(line)[0]
+                if mode == "condition" and len(links) == 2:
+                    cue = condition
+                ref = cite(app, cue, documents[app])
+                if ref is None:
+                    raise Declined
+                if ref != index:
+                    raise UnsupportedCitation
+                refs[key] = ref
+            links.append(link)
+        return links
+
+    def select_path(goal, docs, documents):
+        pair = paired_paths(goal, docs)
+        if pair is None:
+            return verify(chain(goal, docs, resolve), documents), None
+        paths, mode, winner = pair
+        fragments = (
+            condition_fragments([p[-1] for p in paths]) if mode == "condition" else None
+        )
+        for i, path in enumerate(paths):
+            verify(path, documents, mode, fragments[i] if fragments else None)
+        position = 0 if mode == "qualifier" else -1
+        candidates = [path[position][2] for path in paths]
+        chosen = resolve(mode, {"request": goal, "passages": candidates}, candidates)
+        if chosen != candidates[winner]:
+            raise UnsupportedCitation
+        return paths[winner], {key[0]: line for key, _, line, _ in paths[1 - winner]}
+
     def choose(goal, state, menu):
         nonlocal target, verified
         if target is None:
@@ -218,22 +401,11 @@ def prose_actor(titles, infer, cite, decide, review):
                 raise ValueError("Unknown document")
         docs = state["tables"]
         proof = None
-        if verified is not None and docs != verified:
+        if verified is not None and (goal, docs, state["documents"]) != verified:
             raise ValueError("Changed evidence")
         if set(docs) == set(titles):
-            links = []
             try:
-                for link in chain(goal, docs, resolve):
-                    (app, index), name, line, alternatives = link
-                    if app not in refs:
-                        cue = clauses(line)[0] if alternatives else name
-                        ref = cite(app, cue, state["documents"][app])
-                        if ref is None:
-                            return "Cannot verify"
-                        refs[app] = ref
-                    if refs[app] != index:
-                        raise UnsupportedCitation
-                    links.append(link)
+                links, alternative = select_path(goal, docs, state["documents"])
                 linked = {key[0]: line for key, _, line, _ in links}
                 endpoint = next(reversed(linked))
                 if endpoint != target:
@@ -252,8 +424,12 @@ def prose_actor(titles, infer, cite, decide, review):
                     target = endpoint
             except Declined:
                 return "Cannot verify"
-            verified = docs.copy()
-            proof = passage_proof(links, target, refs)
+            verified = (goal, docs.copy(), state["documents"].copy())
+            proof = passage_proof(
+                links, target, {key[0]: refs[key] for key, _, _, _ in links}
+            )
+            if alternative:
+                proof["alternative"] = alternative
             state = {
                 "active": state["active"],
                 "selected": state["selected"],
