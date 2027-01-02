@@ -24,9 +24,10 @@ class IssueReportDialog(QDialog):
     """Describe a problem in plain language, then review its public report."""
 
     def __init__(self, logs: str, *, version: tuple[str, str],
-                 metadata: Mapping[str, str], parent=None):
+                 metadata: Mapping[str, str], parent=None, crash: bool = False):
         super().__init__(parent)
-        self.setWindowTitle('Report a problem')
+        self._crash = crash
+        self.setWindowTitle('Jarvis crash report' if crash else 'Report a problem')
         self.setStyleSheet(JARVIS_THEME_STYLESHEET)
         screen = self.screen().availableGeometry()
         self.resize(min(660, screen.width()), min(640, screen.height()))
@@ -78,10 +79,14 @@ class IssueReportDialog(QDialog):
         self.preview.setAccessibleName('Your report')
         review.addWidget(self.preview, 1)
         self.include_logs = QCheckBox('Include troubleshooting details to help us fix it')
-        self.include_logs.setChecked(True)
+        self.include_logs.setChecked(not crash)
         review.addWidget(self.include_logs)
         privacy = QLabel('These details include your computer settings and activity log, which can contain '
                          'things you have said to Jarvis. You can check them below or leave them out.')
+        if crash:
+            self.include_logs.setText('Include crash details')
+            privacy.setText('Check the text above for private details. Automatic redaction can miss them. '
+                            'Opening GitHub sends the draft there before you submit it publicly.')
         privacy.setWordWrap(True)
         review.addWidget(privacy)
         self.details_button = QPushButton('View troubleshooting details')
@@ -123,7 +128,14 @@ class IssueReportDialog(QDialog):
         for field in (self.problem_input, self.expected_input, self.steps_input):
             field.textChanged.connect(self._update_preview)
         self.include_logs.toggled.connect(self._update_preview)
-        self._show_page(0)
+        if crash:
+            self.details_button.hide()
+            self.back_button.setText('Edit')
+            self.problem_input.setPlainText('Jarvis crashed during the previous session.')
+            self.title_input.setText('Crash Report')
+            self._show_page(1)
+        else:
+            self._show_page(0)
 
     @staticmethod
     def _scroll_page():
@@ -184,35 +196,45 @@ class IssueReportDialog(QDialog):
         parts = [f'## {self._title()}', f'**Version:** {self._version}']
         for heading, value in self._sections():
             parts.extend(['', f'### {heading}', value])
-        if self.include_logs.isChecked():
+        if self._crash and self.include_logs.isChecked():
+            parts.extend(['', '### Crash details'])
+            parts.extend(f'{key}: {value}' for key, value in self._metadata.items())
+            parts.extend(['', '```', self._logs, '```'])
+        elif self.include_logs.isChecked():
             parts.extend(['', '<details>', '<summary>📋 Troubleshooting details</summary>', '',
                           '```', self._diagnostics_text(), '```', '', '</details>'])
         else:
             parts.extend(['', 'Troubleshooting details omitted by the reporter.'])
         return scrub_secrets('\n'.join(parts))
 
-    def _report_url(self, body):
-        return _ISSUE_URL + '?' + urllib.parse.urlencode({
-            'title': self._title(), 'body': body, 'labels': 'bug',
-        })
+    def _report_url(self, body=None):
+        params = {'title': self._title(), 'labels': 'bug,crash' if self._crash else 'bug'}
+        if body is not None:
+            params['body'] = body
+        return _ISSUE_URL + '?' + urllib.parse.urlencode(params)
 
     def _valid(self):
         return bool(self.problem_input.toPlainText().strip())
 
     def _update_preview(self):
         self._prepared_report = self._report_body()
-        # User text is escaped, so it cannot introduce images, links or HTML.
-        parts = [f'<h2>{escape(self._title())}</h2>']
-        for heading, value in self._sections():
-            text = escape(value).replace('\n', '<br>')
-            parts.extend([f'<h3>{escape(heading)}</h3>', f'<p>{text}</p>'])
-        self.preview.setHtml(''.join(parts))
-        self.technical_preview.setPlainText(self._diagnostics_text())
-        included = self.include_logs.isChecked()
-        self.details_button.setEnabled(included)
-        if not included:
-            self.details_button.setChecked(False)
-        self.technical_preview.setVisible(included and self.details_button.isChecked())
+        if self._crash:
+            self.preview.setPlainText(self._prepared_report)
+            # Qt normalises line endings. Share the exact text shown for review.
+            self._prepared_report = self.preview.toPlainText()
+        else:
+            # User text is escaped, so it cannot introduce images, links or HTML.
+            parts = [f'<h2>{escape(self._title())}</h2>']
+            for heading, value in self._sections():
+                text = escape(value).replace('\n', '<br>')
+                parts.extend([f'<h3>{escape(heading)}</h3>', f'<p>{text}</p>'])
+            self.preview.setHtml(''.join(parts))
+            self.technical_preview.setPlainText(self._diagnostics_text())
+            included = self.include_logs.isChecked()
+            self.details_button.setEnabled(included)
+            if not included:
+                self.details_button.setChecked(False)
+            self.technical_preview.setVisible(included and self.details_button.isChecked())
         valid = self._valid()
         reviewing = self.pages.currentIndex() == 1
         self.review_button.setEnabled(valid)
@@ -243,7 +265,7 @@ class IssueReportDialog(QDialog):
         if len(url) > _URL_LIMIT:
             if not self._copy_report():
                 return
-            url = _ISSUE_URL + '?' + urllib.parse.urlencode({'title': self._title(), 'labels': 'bug'})
+            url = self._report_url()
         try:
             opened = webbrowser.open(url)
         except Exception as exc:

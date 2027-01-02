@@ -1,6 +1,7 @@
 """People review useful, redacted reports before opening a public issue."""
 
 import urllib.parse
+from pathlib import Path
 
 import pytest
 from PyQt6.QtWidgets import QCheckBox, QDialog, QLineEdit, QPlainTextEdit, QPushButton
@@ -302,3 +303,72 @@ def test_url_credentials_are_scrubbed_from_review_copy_and_browser(qapp, monkeyp
     assert 'alice' not in query['title'][0] and 'short' not in query['title'][0]
     qapp.clipboard().clear()
     dialog.close()
+
+
+def crash_dialog(monkeypatch, logs):
+    from desktop_app.app import show_crash_report_dialog
+
+    opened, dialogs = [], []
+    monkeypatch.setattr('webbrowser.open', lambda url: opened.append(url) or True)
+    monkeypatch.setattr('jarvis.get_version', lambda: ('2.10.1', 'stable'))
+    monkeypatch.setattr(QDialog, 'exec', lambda dialog: dialogs.append(dialog))
+    show_crash_report_dialog(logs)
+    assert not opened
+    return dialogs[0], opened
+
+
+def test_cancel_crash_review_keeps_details_local(qapp, monkeypatch):
+    dialog, opened = crash_dialog(monkeypatch, f'{Path.home()}/trace.txt\nuser@example.com')
+    dialog.include_logs.click()
+    preview = dialog.preview.toPlainText()
+    assert '~/trace.txt' in preview
+    assert str(Path.home()) not in preview
+    assert 'user@example.com' not in preview
+    dialog.reject()
+    assert not opened
+
+
+def test_crash_details_require_opt_in_and_can_be_removed(qapp, monkeypatch):
+    dialog, opened = crash_dialog(monkeypatch, 'Private local diagnostic')
+    assert not dialog.include_logs.isChecked()
+    dialog.include_logs.click()
+    assert 'Private local diagnostic' in dialog.preview.toPlainText()
+    dialog.include_logs.click()
+    preview = dialog.preview.toPlainText()
+    assert 'Private local diagnostic' not in preview
+    assert not opened
+    dialog.open_button.click()
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(opened[0]).query)
+    assert query['body'] == [preview]
+    assert query['labels'] == ['bug,crash']
+
+
+def test_crash_preview_matches_redacted_tail_sent_to_github(qapp, monkeypatch):
+    logs = 'trace line\n' * 550 + 'last frame: user@example.com\nAuthorization: Bearer fake-value\n'
+    dialog, opened = crash_dialog(monkeypatch, logs)
+    dialog.include_logs.click()
+    preview = dialog.preview.toPlainText()
+    assert 'last frame: [REDACTED_EMAIL]' in preview
+    assert 'user@example.com' not in preview
+    assert 'fake-value' not in preview
+    assert 'truncated' in preview
+    assert not opened
+    dialog.open_button.click()
+    assert opened[0].startswith('https://github.com/ilyssa-software/jarvis/issues/new?')
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(opened[0]).query)
+    assert query['body'] == [preview]
+    assert query['labels'] == ['bug,crash']
+
+
+def test_long_crash_report_copies_only_the_reviewed_text(qapp, monkeypatch):
+    dialog, opened = crash_dialog(monkeypatch, '界' * 3200 + '\nuser@example.com')
+    dialog.include_logs.click()
+    preview = dialog.preview.toPlainText()
+    assert 'user@example.com' not in preview
+    assert 'Copy' in dialog.open_button.text()
+    dialog.open_button.click()
+    assert qapp.clipboard().text() == preview
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(opened[0]).query)
+    assert 'body' not in query
+    assert query['labels'] == ['bug,crash']
+    qapp.clipboard().clear()
