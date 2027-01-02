@@ -1390,7 +1390,7 @@ other and contradiction between fragments in both directions must each
 score at least 0.9. The classifier receives no app controls or scoring
 keys. Matching a single distinctive qualifier uses exact words.
 
-The `multilingual` and `handoffs` suites use the unfamiliar prose
+The `multilingual`, `handoffs` and `layouts` suites use the unfamiliar prose
 evaluation's read-only diagnostic, visit budget and generative call
 limits. The same classifier and thresholds apply across models and
 visit strategies.

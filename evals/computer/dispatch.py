@@ -460,6 +460,7 @@ def main():
             "unfamiliar",
             "multilingual",
             "handoffs",
+            "layouts",
         ),
         default="freight",
     )
@@ -467,11 +468,13 @@ def main():
     baseline = inputs()
     from evals.computer.reconcile import Catalogue
 
-    diagnostic = args.suite in ("unfamiliar", "multilingual", "handoffs")
+    diagnostic = args.suite in ("unfamiliar", "multilingual", "handoffs", "layouts")
     if diagnostic:
         from evals.computer.unfamiliar import reader, trial
 
-        if args.suite == "handoffs":
+        if args.suite == "layouts":
+            from evals.computer.layouts import SUITES
+        elif args.suite == "handoffs":
             from evals.computer.handoffs import SUITES
         elif args.suite == "multilingual":
             from evals.computer.languages import SUITES

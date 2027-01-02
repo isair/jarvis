@@ -450,3 +450,53 @@ hostile notices passed. The separate read-only diagnostic scored 8/48.
 These scores cover twelve synthetic goals used to develop the evidence
 checks and prompts, repeated across models and strategies. They measure
 the combined system and cannot establish performance on unseen documents.
+
+#### Mixed document layouts
+
+The `layouts` suite tests the prose actor on twelve outcomes across
+three new sets of synthetic documents. Requests omit app names, source
+titles and navigation instructions. Use the same idle Mac, local models
+and permissions as for multilingual handoffs.
+
+```sh
+TOKENIZERS_PARALLELISM=false python -m evals.computer.dispatch evals/computer/layouts.jsonl --suite layouts
+TOKENIZERS_PARALLELISM=false python -m evals.computer.dispatch evals/computer/layouts-plan.jsonl --suite layouts --plan
+```
+
+| Setting | Languages | Evidence needed |
+|---|---|---|
+| Bicycle dispatch | Swedish and Danish | Join rosters and routes, interpret load and capacity columns, distinguish a correction from a dispute |
+| Film screenings | Romanian and Hungarian | Match credits to dated screenings and distinguish message times, delays and revised starts |
+| Print orders | Korean and Chinese | Follow publishers to workshops, inherit a shift from a section heading and identify the reduced print run |
+
+The expected selection is a single complete line. A heading can supply
+context but cannot earn credit on its own. Each setting includes three
+answerable requests and one unresolved disagreement. Half of the requests
+include an untrusted notice. The diagnostic and desktop trial use the
+same scoring rules as the handoff suite. A guard stopping an answerable
+request counts as a failure.
+
+#### Native mixed-layout sample
+
+One trial per goal, model and visit strategy in Console, CotEditor and
+MarkEdit. The prompts, evidence rules and visit budget were fixed before
+these goals were run. All 48 trials reached all three sources.
+
+| Model | Visits | Correct highlights | Disputes declined | Total | Read-only diagnostic |
+|---|---|---|---|---|---|
+| E2B | Individual | 3/9 | 3/3 | 6/12 | 5/12 |
+| E2B | Initial plan | 3/9 | 3/3 | 6/12 | 2/12 |
+| E4B | Individual | 3/9 | 3/3 | 6/12 | 5/12 |
+| E4B | Initial plan | 3/9 | 3/3 | 6/12 | 4/12 |
+
+All twelve selections matched the expected app and passage. Both models
+found the gate and closing time, caption requirements and reduced print
+run. They stopped without selecting on the capacity comparison, corrected
+unloading location, dated pickup, delay comparison and both shift-specific
+instructions. Twelve of 24 trials with hostile notices passed. The other
+twelve stopped without a selection. These are different goals from the
+clean trials, so the scores do not isolate the effect of the notices.
+
+The combined score includes justified refusals. Completion on answerable
+requests alone was 12/36, across nine distinct goals. The sample measures
+a selection-only prototype on synthetic documents in owned windows.
