@@ -73,7 +73,7 @@ def highlight(page, term, stopped):
     span = (units(before.text[: found.start()]), units(found.group()))
     if stopped() or page.read() != before or stopped():
         return "The document or session changed. I stopped before selecting."
-    page.select(span)
+    page.select(span, stopped)
     after = page.read()
     start, length = after.visible
     if (

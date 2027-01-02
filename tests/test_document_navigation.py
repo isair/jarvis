@@ -42,7 +42,7 @@ class Page:
     def read(self):
         return nav.View(self.identity, self.text, self.span, self.visible)
 
-    def select(self, span):
+    def select(self, span, stopped):
         self.writes.append(span)
         self.span = span
         self.visible = span
@@ -133,7 +133,7 @@ def test_ambiguous_or_stale_target_never_selected(reason):
 def test_never_claim_completion_without_exact_visible_readback(reason):
     page = Page()
 
-    def select(span):
+    def select(span, stopped):
         page.writes.append(span)
         if reason != "wrong":
             page.span = span
@@ -212,6 +212,7 @@ def test_only_local_textedit_documents_are_eligible(url):
         "permission",
         "size",
         "range",
+        "cancel_during_guard",
         "unchanged",
     ],
 )
@@ -278,6 +279,26 @@ def test_only_verified_native_selection_is_writable(change, monkeypatch):
             TextEdit()
     else:
         page = TextEdit()
+        if change == "cancel_during_guard":
+            cancelled = Event()
+            prepared = Event()
+
+            def prepare_range(kind, span):
+                prepared.set()
+                return span
+
+            def read_attribute(element, key, unused):
+                if prepared.is_set():
+                    cancelled.set()
+                return 0, attributes[element, key]
+
+            ax.AXValueCreate = prepare_range
+            ax.AXUIElementCopyAttributeValue = read_attribute
+            monkeypatch.setattr(nav, "open_textedit", lambda: page)
+            nav.navigate("piano", "voice", cancelled, cancelled.is_set)
+            assert cancelled.is_set()
+            assert writes == []
+            return
         if change == "unchanged":
             assert (
                 nav.highlight(page, "piano", lambda: False)

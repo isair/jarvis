@@ -105,9 +105,10 @@ class TextEdit:
         self.guard()
         return View((self.window, self.document, self.area), text, selection, visible)
 
-    def select(self, span):
+    def select(self, span, stopped):
         value = self.ax.AXValueCreate(self.ax.kAXValueCFRangeType, span)
         self.guard()
+        require(not stopped())
         require(
             self.ax.AXUIElementSetAttributeValue(
                 self.area, "AXSelectedTextRange", value
